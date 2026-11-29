@@ -27,7 +27,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     IFullSourceInstallationService? fullSource = null,
     IFullSourcePreparationService? preparation = null,
     ISaveBackupService? saveBackupService = null,
-    IBootConfigSettingsService? bootConfig = null) : IInstallPlanService
+    IBootConfigSettingsService? bootConfig = null,
+    ILogService? diagnostics = null) : IInstallPlanService
 {
     private const string EPIC_PREPATCH_NAME = "Ksp2Redux.Tools.Launcher.Prepatches.epic-prepatch.patch";
     private const string STEAM_PREPATCH_NAME = "Ksp2Redux.Tools.Launcher.Prepatches.steam-prepatch.patch";
@@ -92,6 +93,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     public async Task ApplyToFolder(InstallPlan installPlan, string install, Action<LogMessage> log,
         Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct)
     {
+        using var qos = InstallQualityOfService.Acquire(diagnostics);
         Action<LogMessage> sink = log;
         using var clock = installPlan.IsFullSource && InstallProgressClock.Current is null
             ? new InstallProgressClock(text => sink(LogMessage.Literal(text)))

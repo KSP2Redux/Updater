@@ -27,7 +27,8 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
         switch (settings.Operation)
         {
             case "recover":
-                status = await Task.Run(() => coordinator.Reconcile(entry.Id, installRoot), cancellationToken);
+                using (InstallQualityOfService.Acquire(context.LogService))
+                    status = await Task.Run(() => coordinator.Reconcile(entry.Id, installRoot), cancellationToken);
                 break;
             case "uninstall":
                 if (!coordinator.HasCatalog(installRoot))
@@ -40,8 +41,10 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
                 break;
             case "apply":
             case "repair":
+            {
                 if (string.IsNullOrWhiteSpace(settings.Release))
                     return context.Output.Fail(ExitCode.USAGE_ERROR, "An independently authenticated release identity is required.");
+                using var qos = InstallQualityOfService.Acquire(context.LogService);
                 string channel = settings.Channel ?? entry.ReleaseChannel;
                 bool repair = settings.Operation == "repair";
                 bool hasCatalog = coordinator.HasCatalog(installRoot);
@@ -86,6 +89,7 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
                     line => context.Output.Progress(line.English), (_, _) => { }, (_, _) => { }, cancellationToken);
                 status = coordinator.Reconcile(entry.Id, installRoot);
                 break;
+            }
             default:
                 return context.Output.Fail(ExitCode.USAGE_ERROR, "Choose apply, repair, uninstall or recover.");
         }

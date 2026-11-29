@@ -548,12 +548,25 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 if (PreparePayloadRetirementLocked(entry, CancellationToken.None, generationJustVerified: true) is { } pending)
                 {
                     var progressHold = InstallProgressClock.Current?.Retain();
-                    if (!_cleanup.Enqueue(entry.Id, () =>
+                    var qosHold = InstallQualityOfService.Retain(_log);
+                    bool queued = false;
+                    try
                     {
-                        using (progressHold)
-                            CompletePayloadRetirement(pending, CancellationToken.None, log);
-                    }))
-                        progressHold?.Dispose();
+                        queued = _cleanup.Enqueue(entry.Id, () =>
+                        {
+                            using (qosHold)
+                            using (progressHold)
+                                CompletePayloadRetirement(pending, CancellationToken.None, log);
+                        });
+                    }
+                    finally
+                    {
+                        if (!queued)
+                        {
+                            progressHold?.Dispose();
+                            qosHold?.Dispose();
+                        }
+                    }
                 }
             }
             else
