@@ -1,8 +1,10 @@
+using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Common.Transactions;
@@ -37,12 +39,14 @@ public partial class InstallTransactionEngine
     /// <param name="authorizationSha256">The digest binding the coordinator's durable head and operation authority.</param>
     /// <param name="ct">The cancellation token, leaving a retryable intent on interruption.</param>
     /// <param name="engineStorageWasAbsent">True only when durable independent authority witnessed absent engine storage after terminal rollback.</param>
+    /// <param name="progress">The optional phase and file progress receiver.</param>
     /// <exception cref="InvalidDataException">Thrown when paths, terminal evidence or inventory bytes conflict.</exception>
     /// <exception cref="IOException">Thrown when locking, archive verification or retirement fails.</exception>
     public void RetireTerminalPayloads(InstallTransactionPlan plan, InstallTransactionResult result,
         StockBaselineManifest source, string authorizationSha256, CancellationToken ct = default,
-        bool engineStorageWasAbsent = false)
+        bool engineStorageWasAbsent = false, Action<string>? progress = null)
     {
+        using var timing = RecipePerformance.Measure("install-retirement-total");
         // A virtual Windows filesystem can exercise retirement without enabling it on native Unix disks.
         if (_fileSystem is RealFileSystem && !IsNativeWindows)
             throw new PlatformNotSupportedException("Payload retirement is verified only on Windows.");
@@ -85,6 +89,8 @@ public partial class InstallTransactionEngine
         }
         else
         {
+            using var intentTiming = RecipePerformance.Measure("install-retirement-inventory");
+            progress?.Invoke("Preparing the cleanup inventory...");
             RequireAbsent(Work(plan, RETIREMENT_COMPLETE));
             if (!engineStorageWasAbsent)
             {
@@ -110,14 +116,20 @@ public partial class InstallTransactionEngine
         if (!retainedWork.ToJson().SequenceEqual(intent.Work))
             throw new InvalidDataException("Retirement work inventory is noncanonical.");
         ValidateRetirementWorkContract(plan, result, retainedWork, engineStorageWasAbsent);
-        VerifyRetirementTree(plan.SourceRoot, source, true, ct);
-        VerifyRetirementWork(plan, retainedWork, ct);
+        using (RecipePerformance.Measure("install-retirement-preflight"))
+        {
+            progress?.Invoke("Checking the temporary files and rollback data before cleanup...");
+            VerifyRetirementTree(plan.SourceRoot, source, true, ct);
+            VerifyRetirementWork(plan, retainedWork, ct);
+        }
         byte[] completion = System.Text.Encoding.ASCII.GetBytes(Convert.ToHexString(SHA256.HashData(
             JsonSerializer.SerializeToUtf8Bytes(intent, RETIREMENT_JSON))));
         string completePath = Work(plan, RETIREMENT_COMPLETE);
         // A complete receipt grants no new deletion, so avoid hashing a stock-sized archive again.
         // Every path that can still delete payloads below holds the exact archive read-only.
         bool completionExists = Exists(completePath);
+        if (!completionExists)
+            progress?.Invoke("Cleanup files checked. Rechecking the recovery ZIP before removal...");
         using FileSystemStream? archive = completionExists ? null : OpenVerifiedArchive(plan, ct);
         if (completionExists)
         {
@@ -134,13 +146,19 @@ public partial class InstallTransactionEngine
         }
         else
         {
+            using var deleteTiming = RecipePerformance.Measure("install-retirement-verify-delete");
+            progress?.Invoke("Removing temporary files and rollback data...");
             DeleteRetirementTree(plan.SourceRoot, source, ct);
+            using var files = new FileWorkProgress("Removing rollback data",
+                retainedWork.Files.Count(file => PAYLOAD_DIRECTORIES.Contains(file.Path.Split('/')[0], StringComparer.Ordinal)));
             foreach (string directory in PAYLOAD_DIRECTORIES)
             {
                 string root = Work(plan, directory);
                 foreach (StockBaselineFile file in retainedWork.Files.Where(file => file.Path.StartsWith(directory + "/", StringComparison.Ordinal)))
                 {
+                    using var item = files.BeginFile();
                     DeleteRetirementFile(Work(plan, file.Path), file, ct);
+                    item.Complete();
                 }
                 DeleteRetirementDirectory(root, ct);
             }
@@ -174,9 +192,10 @@ public partial class InstallTransactionEngine
         Dictionary<string, StockBaselineFile> allowed = RetirementWorkFiles(plan, result);
         var files = new List<StockBaselineFile>();
         var directories = new List<string>();
+        var listings = IsNativeWindows ? new StablePathListings() : null;
         foreach (string entry in _fileSystem.Directory.EnumerateFileSystemEntries(plan.TransactionRoot))
         {
-            Safe(entry);
+            Safe(entry, listings);
             string name = _fileSystem.Path.GetFileName(entry);
             if (name == RETIREMENT_CANDIDATE)
             {
@@ -189,12 +208,13 @@ public partial class InstallTransactionEngine
                 directories.Add(name);
                 foreach (string blob in _fileSystem.Directory.EnumerateFileSystemEntries(entry))
                 {
-                    Safe(blob);
+                    Safe(blob, listings);
                     string relative = name + "/" + _fileSystem.Path.GetFileName(blob);
                     if (!allowed.TryGetValue(relative, out StockBaselineFile? expected) || !_fileSystem.File.Exists(blob))
                         throw new InvalidDataException("Unrecognized terminal payload retained.");
                     ct.ThrowIfCancellationRequested();
-                    RequireMatch(blob, expected);
+                    // The inventory carries the contract identity. VerifyRetirementWork checks all
+                    // payload bytes after the intent is durable and before any deletion.
                     files.Add(expected);
                 }
                 continue;
@@ -307,14 +327,16 @@ public partial class InstallTransactionEngine
         RequireDirectory(root);
         var files = manifest.Files.ToDictionary(file => At(root, file.Path), StringComparer.Ordinal);
         var directories = manifest.Directories.Select(path => At(root, path)).ToHashSet(StringComparer.Ordinal);
+        var observed = new List<StockBaselineFile>();
         var pending = new Stack<string>();
+        var listings = IsNativeWindows ? new StablePathListings() : null;
         pending.Push(root);
         while (pending.TryPop(out string? directory))
         {
             foreach (string entry in _fileSystem.Directory.EnumerateFileSystemEntries(directory))
             {
                 ct.ThrowIfCancellationRequested();
-                Safe(entry);
+                Safe(entry, listings);
                 if (directory == root && ignoredRootFiles?.Contains(_fileSystem.Path.GetFileName(entry)) == true)
                 {
                     if (!_fileSystem.File.Exists(entry))
@@ -328,7 +350,7 @@ public partial class InstallTransactionEngine
                 }
                 if (!_fileSystem.File.Exists(entry) || !files.Remove(entry, out StockBaselineFile? file))
                     throw new InvalidDataException("Unrecognized disposable-stage entry retained.");
-                RequireMatch(entry, file);
+                observed.Add(file);
             }
         }
         // Entries left in the inventories were never found during the verified walk.
@@ -339,6 +361,7 @@ public partial class InstallTransactionEngine
             if (missing is not null)
                 throw new InvalidDataException($"Expected disposable-stage entry is missing at '{missing}'.");
         }
+        VerifyFiles(root, observed, ct, "Verifying temporary files for cleanup");
     }
 
     private void PublishRetirementIntent(InstallTransactionPlan plan, byte[] bytes)
@@ -358,9 +381,12 @@ public partial class InstallTransactionEngine
 
     private void DeleteRetirementTree(string root, StockBaselineManifest manifest, CancellationToken ct)
     {
+        using var files = new FileWorkProgress("Removing temporary source files", manifest.Files.Count);
         foreach (StockBaselineFile file in manifest.Files)
         {
+            using var item = files.BeginFile();
             DeleteRetirementFile(At(root, file.Path), file, ct);
+            item.Complete();
         }
         foreach (string directory in manifest.Directories.OrderByDescending(Depth))
         {

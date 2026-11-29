@@ -1,9 +1,12 @@
 using System.ComponentModel;
+using System.IO.Abstractions;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+
+using Ksp2Redux.Tools.Common.Services;
 
 namespace Ksp2Redux.Tools.Common.Transactions;
 
@@ -199,9 +202,15 @@ public partial class InstallTransactionEngine
         if (!IsNativeWindows || (!Exists(Work(plan, WINDOWS_PUBLICATION_AUTHORITY)) && !Exists(Work(plan, WINDOWS_SIBLING_AUTHORITY))))
             return;
         _ = HasWindowsPublicationAuthority(plan, allowPartial);
-        foreach (int index in WindowsPublicationIndices(plan))
+        int[] indices = WindowsPublicationIndices(plan).ToArray();
+        using (var paths = new FileWorkProgress("Checking publication candidates", indices.Length, "paths"))
         {
-            RequireAbsent(WindowsPublicationCandidate(plan, index));
+            foreach (int index in indices)
+            {
+                using var item = paths.BeginFile();
+                RequireAbsent(WindowsPublicationCandidate(plan, index));
+                item.Complete();
+            }
         }
         if (!allowPartial)
             RequireWindowsSecurityCandidatesAbsent(plan);
@@ -212,8 +221,14 @@ public partial class InstallTransactionEngine
         if (!IsNativeWindows || !Exists(Work(plan, WINDOWS_SIBLING_AUTHORITY)))
             return;
         _ = HasWindowsSiblingAuthority(plan, true);
-        foreach (int index in WindowsSecurityIndices(plan))
+        int[] indices = WindowsSecurityIndices(plan).ToArray();
+        using var paths = new FileWorkProgress("Checking rollback candidates", indices.Length, "paths");
+        foreach (int index in indices)
+        {
+            using var item = paths.BeginFile();
             RequireAbsent(WindowsSecurityCandidate(plan, index));
+            item.Complete();
+        }
     }
 
     private void ValidateWindowsSecurityCandidates(InstallTransactionPlan plan, bool preparing,
@@ -307,6 +322,26 @@ public partial class InstallTransactionEngine
     }
 
     [SupportedOSPlatform("windows")]
+    private byte[] ProbeWindowsDestinationSecurity(string probe, int index)
+    {
+        Mutate($"windows-candidate-{index}:inherit", () =>
+        {
+            RequireAbsent(probe);
+            using FileSystemStream empty = _fileSystem.FileStream.New(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        });
+        byte[] inherited = ReadWindowsFileSecurity(probe);
+        Mutate($"windows-candidate-{index}:release-probe", () =>
+        {
+            RequireWindowsFileSecurity(probe, inherited);
+            if (_fileSystem.FileInfo.New(probe).Length != 0)
+                throw new InvalidDataException("The Windows inheritance probe contains unexpected bytes. Evidence retained.");
+            _fileSystem.File.Delete(probe);
+            FlushParent(probe);
+        });
+        return inherited;
+    }
+
+    [SupportedOSPlatform("windows")]
     private void PublishWindowsManagedFile(InstallTransactionPlan plan, string staged, string active,
         Restoration.StockBaselineFile target, Restoration.StockBaselineFile? old, string? undo, int index, CancellationToken ct)
     {
@@ -315,18 +350,23 @@ public partial class InstallTransactionEngine
         byte[]? expected = undo is null ? null : ReadWindowsFileSecurity(undo);
         if (old is null)
             RequireAbsent(active);
-        else
-        {
-            RequireMatch(active, old);
-            RequireWindowsFileSecurity(active, expected!);
-        }
         string candidate = staged;
         if (old is null)
         {
-            candidate = WindowsPublicationCandidate(plan, index);
-            RequireAbsent(candidate);
-            // A fresh file in the destination parent receives that parent's normal inheritance.
-            CopyVerified(staged, candidate, target, ct, $"windows-candidate-{index}");
+            string sibling = WindowsPublicationCandidate(plan, index);
+            if (plan.MovesSourceFile(target))
+            {
+                byte[] inherited = ProbeWindowsDestinationSecurity(sibling, index);
+                if (WindowsFileSecurityMatches(staged, inherited))
+                    expected = inherited;
+            }
+            if (expected is null)
+            {
+                candidate = sibling;
+                RequireAbsent(candidate);
+                // Files whose staged descriptor differs receive normal inheritance through a real sibling copy.
+                CopyVerified(staged, candidate, target, ct, $"windows-candidate-{index}");
+            }
         }
         expected ??= ReadWindowsFileSecurity(candidate);
         Mutate($"install-{index}:publish", () =>
@@ -343,7 +383,7 @@ public partial class InstallTransactionEngine
             Restoration.StockArchive.PublishFile(_fileSystem, candidate, active, old is not null);
             RequireWindowsFileSecurity(active, expected);
         });
-        if (old is null)
+        if (old is null && candidate != staged)
             Mutate($"install-{index}:release-stage", () =>
             {
                 // An unpublished candidate needs the stage for prefix validation. Once the rename

@@ -161,7 +161,8 @@ public partial class FullSourceInstallationServiceTest
         const string preparationInterrupted = "Fixture release could not be downloaded.";
         int preparations = 0;
         fixture.Preparation.Setup(service => service.FetchSelectedPlanAsync(upgrade, fixture.Entry.Id, false, null,
-                It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
+                It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>(),
+                It.IsAny<Action<Ksp2Redux.Tools.Launcher.Localization.LogMessage>?>()))
             .ReturnsAsync(() =>
             {
                 AssertStockBytes();

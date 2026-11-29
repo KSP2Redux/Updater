@@ -904,6 +904,18 @@ public partial class SettingsTabViewModel : ViewModelBase
         await _homeTabViewModel.UninstallRedux();
     }
 
+    /// <summary>Gets the installation actions and their current availability.</summary>
+    public HomeTabViewModel InstallActions => _homeTabViewModel;
+
+    [RelayCommand]
+    private async Task RepairGameFiles()
+    {
+        if (!_homeTabViewModel.IsRepairAvailable || await RefuseWhileBusyAsync())
+            return;
+        _tabNavigatorService.GoToHome();
+        await _homeTabViewModel.RepairReduxCommand.ExecuteAsync(null);
+    }
+
     public async Task InstallFromPatchFile()
     {
         if (await RefuseWhileBusyAsync()) return;

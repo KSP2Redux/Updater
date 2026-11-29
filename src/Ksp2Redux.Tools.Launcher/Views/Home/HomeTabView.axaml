@@ -127,6 +127,19 @@
 			</Grid>
 		</Border>
 
+        <Border x:Name="RepairSuggestion" VerticalAlignment="Bottom"
+                Background="{StaticResource ScrimMediumBrush}"
+                Padding="12,8"
+                IsVisible="{Binding IsRepairSuggested}">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap"
+                           Text="{loc:T Home.Repair.FilesChanged}" />
+                <Button Grid.Column="1" Classes="tonal" VerticalAlignment="Center"
+                        Content="{loc:T Install.Repair.Button}" ToolTip.Tip="{loc:T Install.Repair.Tooltip}"
+                        Command="{Binding RepairReduxCommand}" />
+            </Grid>
+        </Border>
+
         <Border VerticalAlignment="Bottom"
                 Background="{StaticResource ScrimMediumBrush}"
                 Padding="8,2"

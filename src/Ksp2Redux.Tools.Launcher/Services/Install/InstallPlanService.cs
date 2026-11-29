@@ -92,6 +92,13 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     public async Task ApplyToFolder(InstallPlan installPlan, string install, Action<LogMessage> log,
         Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct)
     {
+        Action<LogMessage> sink = log;
+        using var clock = installPlan.IsFullSource && InstallProgressClock.Current is null
+            ? new InstallProgressClock(text => sink(LogMessage.Literal(text)))
+            : null;
+        using var scope = clock?.Enter();
+        if (clock is not null)
+            log = message => clock.Milestone(message.English, () => sink(message));
         Action<string> patchLog = text => log(LogMessage.Literal(text));
         if (installPlan.FullSourceReleaseId is not null)
         {
@@ -122,7 +129,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     {
                         try
                         {
-                            var result = await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress);
+                            var result = await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log);
                             installPlan.RequireFullSourceMatch(result.Target.Identity);
                             return (result.Target with { MayConsumeSource = true }, result.Stock);
                         }
@@ -135,13 +142,30 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 stepsProgress(1, 1);
                 return;
             }
-            var (prepared, stock) = await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress);
-            installPlan.RequireFullSourceMatch(prepared.Identity);
-            if (stock is null && !fullSource.HasCatalog(install))
-                stock = await preparation.FetchStockAsync(entry.Id, prepared, ct);
-            patchLog("Verifying and applying the prepared release...");
-            await Task.Run(() => fullSource.ApplyAsync(entry.Id, prepared with { MayConsumeSource = true },
-                stock, installPlan.IsFullSourceRepair, patchLog, ct, install), ct);
+            var (prepared, stock) = !hasCatalog && preparation is FullSourcePreparationService production &&
+                                    fullSource is FullSourceInstallationService
+                ? await production.FetchSelectedPlanWithBackupAsync(installPlan, entry.Id, ct, downloadProgress, log)
+                : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log);
+            try
+            {
+                installPlan.RequireFullSourceMatch(prepared.Identity);
+                if (stock is null && !fullSource.HasCatalog(install))
+                    stock = await preparation.FetchStockAsync(entry.Id, prepared, ct);
+                patchLog("Verifying and applying the prepared release...");
+                await Task.Run(() => fullSource.ApplyAsync(entry.Id, prepared with { MayConsumeSource = true },
+                    stock, installPlan.IsFullSourceRepair, patchLog, ct, install), ct);
+            }
+            finally
+            {
+                if (prepared.PreparedArchive is { } backup && preparation is FullSourcePreparationService owner)
+                {
+                    try { await owner.DiscardPreparedArchiveAsync(prepared.SourceRoot, backup); }
+                    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+                    {
+                        patchLog($"The unpublished recovery ZIP was retained. {error.Message}");
+                    }
+                }
+            }
             ApplyPublishedBootConfig(entry.Id, install, patchLog);
             stepsProgress(1, 1);
             return;

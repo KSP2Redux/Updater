@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -57,7 +58,12 @@ public record FullSourcePreparedTarget(FullSourceReleaseIdentity Identity, Stock
 
     // The ordinary feed-selected installer owns this prepared stage for a single apply.
     internal bool MayConsumeSource { get; init; }
+
+    internal PreparedStockArchive? PreparedArchive { get; init; }
 }
+
+// A private ZIP produced by the same preparation call as the target stage.
+internal sealed record PreparedStockArchive(StockBaselineFile Pin, string StockManifestSha256);
 
 /// <summary>
 /// The configured installation and complete prior release contract bound to a changed-file stage.
@@ -210,10 +216,11 @@ public interface IFullSourcePreparationService
     /// <param name="installedRelease">The published generation available for update reuse, if any.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <param name="downloadProgress">Bytes received or reused and the planned byte total.</param>
+    /// <param name="reportPreparation">Optional status messages for preparation and release packs.</param>
     /// <returns>The prepared target and any required original stock preparation.</returns>
     async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanAsync(
         InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
-        CancellationToken ct, Action<long, long>? downloadProgress = null)
+        CancellationToken ct, Action<long, long>? downloadProgress = null, Action<LogMessage>? reportPreparation = null)
     {
         string releaseId = plan.FullSourceReleaseId ?? throw new InvalidDataException("The plan has no release selector.");
         string channel = plan.FullSourceChannel ?? throw new InvalidDataException("The plan has no release channel.");

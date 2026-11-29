@@ -90,7 +90,8 @@ public partial class FullSourceInstallationServiceTest
             FullSourceManifestSha256 = fixture.Target3.Identity.ManifestSha256,
         };
         fixture.Preparation.Setup(service => service.FetchSelectedPlanAsync(reinstall, fixture.Entry.Id, false, null,
-            It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>())).ReturnsAsync((fixture.Target3, fixture.Stock));
+            It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>(),
+                It.IsAny<Action<Ksp2Redux.Tools.Launcher.Localization.LogMessage>?>())).ReturnsAsync((fixture.Target3, fixture.Stock));
         var reinstallTarget = fixture.Target3 with { MayConsumeSource = true };
         fixture.Preparation.Setup(service => service.VerifyTargetAsync(reinstallTarget, It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);

@@ -234,6 +234,51 @@ public class ReleaseRecipePipelineTest
     }
 
     /// <summary>
+    /// A projected stage needs only the bindings used by its outputs, including exact copies.
+    /// A complete-source prepare still rejects a missing source file.
+    /// </summary>
+    [Test]
+    public void ProjectedPreparationSkipsInputsUsedOnlyByRetainedOutputs()
+    {
+        byte[] sourceBytes = RandomBytes(650000);
+        byte[] retainedInput = sourceBytes[..250000];
+        byte[] changedInput = sourceBytes[250000..];
+        byte[] copy = [5, 7, 11];
+        byte[] changed = changedInput.Concat(new byte[] { 3 }).ToArray();
+        var baseline = WriteContract(BASELINE, ("a-retained.bin", retainedInput),
+            ("b-copy.bin", copy), ("c-changed.bin", changedInput));
+        var target = WriteContract(TARGET, ("retained.bin", retainedInput.Concat(new byte[] { 2 }).ToArray()),
+            ("renamed.bin", copy), ("changed.bin", changed));
+        var bindings = new[]
+        {
+            new ReleaseRecipeSource("a-retained.bin", BundleRecipeSourceKind.RawFile),
+            new ReleaseRecipeSource("c-changed.bin", BundleRecipeSourceKind.RawFile),
+        };
+        var published = _pipeline.PublishHosted(TARGET, target,
+            [new ReleaseRecipeSourceTree(BASELINE, baseline, bindings)], ARTIFACT);
+        var manifest = _pipeline.Inspect(ARTIFACT, published.ArtifactSha256, published.TargetManifestSha256);
+        var retainedPaths = new HashSet<string>(StringComparer.Ordinal) { "retained.bin" };
+        var retainedRecipe = manifest.Variants[0].Files.Single(file => file.Path == "retained.bin");
+        Assert.That(retainedRecipe.SourceIndices, Does.Contain(0));
+        var changedRecipe = manifest.Variants[0].Files.Single(file => file.Path == "changed.bin");
+        Assert.That(changedRecipe.SourceIndices, Is.EqualTo(new[] { 1 }));
+        _fileSystem.File.Delete(BASELINE + @"\a-retained.bin");
+        Assert.Throws<FileNotFoundException>(() => Prepare(published, baseline));
+        var packs = Enumerable.Range(0, manifest.Packs.Count)
+            .Select(index => ARTIFACT + $@"\pack-{index:D6}.bin").ToArray();
+
+        _pipeline.PrepareDownloadedFromRecipeInputs(ARTIFACT + @"\release.json",
+            published.ArtifactSha256, published.TargetManifestSha256, packs, BASELINE, baseline, STAGE,
+            retainedTargetPaths: retainedPaths);
+
+        Assert.That(ReleaseRecipePipeline.GetRecipeInputContract(manifest, baseline, retainedPaths).Files
+            .Select(file => file.Path), Is.EquivalentTo(new[] { "b-copy.bin", "c-changed.bin" }));
+        Assert.That(_fileSystem.File.Exists(STAGE + @"\retained.bin"), Is.False);
+        Assert.That(_fileSystem.File.ReadAllBytes(STAGE + @"\renamed.bin"), Is.EqualTo(copy));
+        Assert.That(_fileSystem.File.ReadAllBytes(STAGE + @"\changed.bin"), Is.EqualTo(changed));
+    }
+
+    /// <summary>
     /// Reject corrupt or truncated packs before creating a target stage.
     /// </summary>
     /// <param name="truncate">True to truncate the pack, false to corrupt one byte.</param>

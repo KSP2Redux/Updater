@@ -1,3 +1,5 @@
+using Ksp2Redux.Tools.BundleConversion.Bundles;
+using Ksp2Redux.Tools.Common.Services;
 using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -6,6 +8,7 @@ using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Wrappers;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -135,64 +138,124 @@ public partial class FullSourcePreparationService
     }
 
     private async Task<RecipeSource> PreparePrepatchSourceAsync(FullSourceReleaseDescriptor descriptor,
-        StockBaselineManifest prepatch, CancellationToken ct)
+        StockBaselineManifest prepatch, StockBaselineManifest inputs, FullSourceStockPreparation? stockPreparation,
+        CancellationToken ct, Action<LogMessage>? reportPreparation)
     {
+        using var timing = RecipePerformance.Measure("install-prepatch-total");
         if (!_os.IsWindows())
             throw new PlatformNotSupportedException("Embedded prepatch normalization requires Windows.");
         string final = BaselineRoot(prepatch);
         if (await AdoptSupersededBaselineAsync(prepatch, prepatch, final, ct))
         {
             PruneSupersededBaselines(prepatch);
-            return new RecipeSource(prepatch, final);
+            return new RecipeSource(prepatch, final, Projected: true);
         }
-        if (await TreeMatchesAsync(final, prepatch, ct))
+        if (await TreeMatchesAsync(final, inputs, ct))
         {
-            PruneSupersededBaselines(prepatch);
-            return new RecipeSource(prepatch, final);
+            // Only retire a superseded full cache when its replacement still verifies in full.
+            if (SupersededBaselines(prepatch).Count != 0 && await TreeMatchesAsync(final, prepatch, ct))
+                PruneSupersededBaselines(prepatch);
+            return new RecipeSource(prepatch, final, Projected: true);
         }
         if (_fs.Directory.Exists(final))
             throw new InvalidDataException("The prepatch cache differs from its pinned contract and has been preserved.");
-        RecipeSource original = await SelectBaselineAsync(BaselineDefinitions(descriptor), ct);
+        var (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, stockPreparation, ct, reportPreparation);
+        string staging = At(CacheRoot(), "prepatch-" + Guid.NewGuid().ToString("N"));
+        string? backup = await PreparePrepatchWorkingCopyAsync(original, staging, ct, reportPreparation);
+        reportPreparation?.Invoke(Loc.Message("Install.ApplyingPrepatch"));
+        using (RecipePerformance.Measure("install-prepatch-apply"))
+        using (Stream input = OpenVerifiedPrepatch(descriptor, distribution))
+        using (var patch = new Ksp2Patch(_fs, _zip.NewArchive(input, ZipArchiveMode.Read, true)))
+            await patch.AsyncApply(SystemEnvironmentProvider.Instance, staging,
+                error: message => throw new InvalidDataException(message));
+        reportPreparation?.Invoke(Loc.Message("Install.Preparation.VerifyingPrepatch"));
+        bool verified;
+        using (RecipePerformance.Measure("install-prepatch-verify"))
+            verified = await TreeMatchesAsync(staging, prepatch, ct);
+        if (!verified)
+            throw new InvalidDataException("The applied prepatch does not match the release's pinned common baseline. Original baseline and failed stage are preserved.");
+        CreateDirectory(_fs.Path.GetDirectoryName(final)!);
+        _paths.ValidateControlledPath(staging);
+        _paths.ValidateControlledPath(final);
+        _fs.Directory.Move(staging, final);
+        if (backup is not null)
+            PruneSupersededBackups(original.Contract, backup);
+        PruneSupersededBaselines(prepatch);
+        return new RecipeSource(prepatch, final, Projected: true);
+    }
+
+    /// <summary>Select the verified original tree and its matching embedded prepatch.</summary>
+    /// <param name="descriptor">The authenticated release descriptor.</param>
+    /// <param name="prepatch">The complete normalized stock contract.</param>
+    /// <param name="stockPreparation">The stock already admitted for this initial install, if available.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <param name="reportPreparation">Optional stock cache status messages.</param>
+    /// <returns>The source for a private, byte-verified working copy and its distribution.</returns>
+    internal async Task<(RecipeSource Source, string Distribution)> SelectPrepatchOriginalAsync(
+        FullSourceReleaseDescriptor descriptor, StockBaselineManifest prepatch, FullSourceStockPreparation? stockPreparation,
+        CancellationToken ct, Action<LogMessage>? reportPreparation = null)
+    {
+        using var timing = RecipePerformance.Measure("install-prepatch-original-source");
+        ct.ThrowIfCancellationRequested();
+        if (stockPreparation is { ExistingArchive: null, SourceRoot.Length: > 0 })
+        {
+            var admitted = new RecipeSource(stockPreparation.Stock, stockPreparation.SourceRoot);
+            if (MatchPrepatchDistribution(descriptor, prepatch, admitted) is { } admittedDistribution)
+                return (admitted, admittedDistribution);
+        }
+
+        RecipeSource original = await SelectBaselineAsync(BaselineDefinitions(descriptor), ct, reportPreparation: reportPreparation);
+        string distribution = MatchPrepatchDistribution(descriptor, prepatch, original)
+            ?? throw new InvalidDataException("No pinned storefront prepatch matches the verified original stock contract.");
+        return (original, distribution);
+    }
+
+    private string? MatchPrepatchDistribution(FullSourceReleaseDescriptor descriptor, StockBaselineManifest prepatch,
+        RecipeSource original)
+    {
         string? distribution = null;
         var lengths = original.Contract.Files.ToDictionary(file => file.Path, file => file.Length, StringComparer.OrdinalIgnoreCase);
         foreach (string candidate in new[] { "Steam", "Epic", "Portable" })
         {
             var definition = DeriveOriginalBaseline(descriptor, prepatch, candidate, original.Root, lengths);
-            if (definition is not null && SameFiles(StockBaselineManifest.FromJson(definition.Manifest), original.Contract))
-            {
-                if (distribution is not null)
-                    throw new InvalidDataException("Multiple embedded prepatches match the original stock contract.");
-                distribution = candidate;
-            }
+            if (definition is null || !SameFiles(StockBaselineManifest.FromJson(definition.Manifest), original.Contract))
+                continue;
+            if (distribution is not null)
+                throw new InvalidDataException("Multiple embedded prepatches match the original stock contract.");
+            distribution = candidate;
         }
-        if (distribution is null)
-            throw new InvalidDataException("No pinned storefront prepatch matches the verified original stock contract.");
-        string backups = At(CacheRoot(), "prepatch-backups");
-        CreateDirectory(backups);
-        string backup = At(backups, Digest(original.Contract.ToJson()).ToLowerInvariant() + ".zip");
-        if (!_fs.File.Exists(backup) && await AdoptSupersededBackupAsync(original.Contract, backup, ct))
-        {
-            // The archive an earlier build kept for this contract verified and now has its current name.
-        }
-        else if (_fs.File.Exists(backup))
-            await _archive.VerifyAsync(backup, original.Contract, ct);
-        else
-            await _archive.CreateAsync(original.Root, backup, original.Contract, ct);
-        string staging = At(CacheRoot(), "prepatch-" + Guid.NewGuid().ToString("N"));
-        await _archive.RestoreToNewDirectoryAsync(backup, original.Contract, staging, ct);
-        using (Stream input = OpenVerifiedPrepatch(descriptor, distribution))
-        using (var patch = new Ksp2Patch(_fs, _zip.NewArchive(input, ZipArchiveMode.Read, true)))
-            await patch.AsyncApply(SystemEnvironmentProvider.Instance, staging,
-                error: message => throw new InvalidDataException(message));
-        if (!await TreeMatchesAsync(staging, prepatch, ct))
-            throw new InvalidDataException("The applied prepatch does not match the release's pinned common baseline. Original backup and failed stage are preserved.");
-        CreateDirectory(_fs.Path.GetDirectoryName(final)!);
+        return distribution;
+    }
+
+    internal async Task<string?> PreparePrepatchWorkingCopyAsync(RecipeSource original, string staging, CancellationToken ct,
+        Action<LogMessage>? reportPreparation = null)
+    {
+        using var timing = RecipePerformance.Measure("install-prepatch-working-copy");
+        string backup = At(CacheRoot(), $"prepatch-backups/{Digest(original.Contract.ToJson()).ToLowerInvariant()}.zip");
         _paths.ValidateControlledPath(staging);
-        _paths.ValidateControlledPath(final);
-        _fs.Directory.Move(staging, final);
-        // Both the backup and the prepatch tree are verified, so the ones an earlier build kept can go.
-        PruneSupersededBackups(original.Contract, backup);
-        PruneSupersededBaselines(prepatch);
-        return new RecipeSource(prepatch, final);
+        if (_fs.Directory.Exists(staging) || _fs.File.Exists(staging))
+            throw new IOException("The prepatch working directory already exists.");
+        if (_fs.File.Exists(backup) || await AdoptSupersededBackupAsync(original.Contract, backup, ct))
+        {
+            reportPreparation?.Invoke(Loc.Message("Install.Preparation.RestoringPrepatchCopy"));
+            await _archive.RestoreToNewDirectoryAsync(backup, original.Contract, staging, ct);
+            return backup;
+        }
+
+        // The installation coordinator creates its own recovery archive. The temporary prepatch
+        // working tree can be copied straight from the verified stock baseline.
+        long allocationOverhead = checked(4096L * (original.Contract.Files.Count + original.Contract.Directories.Count + 1));
+        EnsureSpace(CacheRoot(), checked(original.Contract.TotalBytes + allocationOverhead));
+        CreateDirectory(staging);
+        CreateBaselineDirectories(staging, original.Contract);
+        reportPreparation?.Invoke(Loc.Message("Install.Preparation.CopyingPrepatchStock", original.Contract.Files.Count));
+        using var files = new FileWorkProgress("Copying and verifying stock files for prepatch", original.Contract.Files.Count);
+        foreach (var file in original.Contract.Files)
+        {
+            using var item = files.BeginFile();
+            await CopyFileAsync(At(original.Root, file.Path), At(staging, file.Path), file, ct);
+            item.Complete();
+        }
+        return null;
     }
 }

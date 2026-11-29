@@ -1,3 +1,4 @@
+using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.Buffers.Binary;
 using System.IO.Abstractions;
 using System.IO.Compression;
@@ -77,7 +78,7 @@ public partial class StockArchive
     /// Thrown when cancellation is requested before publication.
     /// </exception>
     public Task CreateAsync(string sourceRoot, string archivePath, StockBaselineManifest expected,
-        CancellationToken ct = default) => CreateCoreAsync(sourceRoot, archivePath, expected, false, ct);
+        CancellationToken ct = default) => CreateCoreAsync(sourceRoot, archivePath, expected, false, ct, null);
 
     /// <summary>
     /// Creates a verified stock archive at an absent destination and returns the byte pin captured before publication.
@@ -86,14 +87,16 @@ public partial class StockArchive
     /// <param name="archivePath">The archive destination with an existing parent directory.</param>
     /// <param name="expected">The independently supplied baseline contract.</param>
     /// <param name="ct">The cancellation token.</param>
+    /// <param name="progress">The optional phase and file progress receiver.</param>
     /// <returns>The verified archive length and hash, with the publication path.</returns>
     public async Task<StockBaselineFile> CreateWithPinAsync(string sourceRoot, string archivePath,
-        StockBaselineManifest expected, CancellationToken ct = default) =>
-        (await CreateCoreAsync(sourceRoot, archivePath, expected, true, ct).ConfigureAwait(false))!;
+        StockBaselineManifest expected, CancellationToken ct = default, Action<string>? progress = null) =>
+        (await CreateCoreAsync(sourceRoot, archivePath, expected, true, ct, progress).ConfigureAwait(false))!;
 
     private async Task<StockBaselineFile?> CreateCoreAsync(string sourceRoot, string archivePath,
-        StockBaselineManifest expected, bool capturePin, CancellationToken ct)
+        StockBaselineManifest expected, bool capturePin, CancellationToken ct, Action<string>? progress)
     {
+        using var timing = RecipePerformance.Measure("install-archive-create-total");
         byte[] manifestBytes = ValidateContract(expected);
         ct.ThrowIfCancellationRequested();
         string root = DiskPath(sourceRoot);
@@ -126,56 +129,60 @@ public partial class StockArchive
         bool ownsStaging = false;
         try
         {
-            await using (FileSystemStream output = _fileSystem.FileStream.New(staging, FileMode.CreateNew,
-                             FileAccess.ReadWrite, FileShare.None, _limits.BufferBytes, FileOptions.Asynchronous))
+            using (RecipePerformance.Measure("install-archive-compress-write"))
             {
-                ownsStaging = true;
-                using (IZipArchive archive = _zipFileService.NewArchive(ArchiveOutput(output, parent), ZipArchiveMode.Create, true))
+                await using (FileSystemStream output = _fileSystem.FileStream.New(staging, FileMode.CreateNew,
+                                 FileAccess.ReadWrite, FileShare.None, _limits.BufferBytes, FileOptions.Asynchronous))
                 {
-                    foreach (string directory in expected.Directories)
+                    ownsStaging = true;
+                    using (IZipArchive archive = _zipFileService.NewArchive(ArchiveOutput(output, parent), ZipArchiveMode.Create, true))
                     {
-                        if (expected.HasUnixMetadata)
-                            RequireNativeUnixMode(ContainedPath(root, directory), expected.UnixDirectoryModes[directory]);
-                    }
-                    var snapshots = new Dictionary<string, (long Length, DateTime LastWrite)>();
-                    await WriteContentsAsync(archive, expected, manifestBytes, file =>
-                    {
-                        string path = ContainedPath(root, file.Path);
-                        EnsureSafePath(path, false);
-                        RequireNativeUnixMode(path, file.UnixMode);
-                        var before = _fileSystem.FileInfo.New(path);
-                        if (before.Length != file.Length)
-                            throw new InvalidDataException($"Source length differs from the baseline: '{file.Path}'.");
-                        snapshots.Add(file.Path, (before.Length, before.LastWriteTimeUtc));
-                        FileSystemStream stream = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read,
-                            FileShare.Read, _limits.BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                        try
+                        foreach (string directory in expected.Directories)
                         {
+                            if (expected.HasUnixMetadata)
+                                RequireNativeUnixMode(ContainedPath(root, directory), expected.UnixDirectoryModes[directory]);
+                        }
+                        var snapshots = new Dictionary<string, (long Length, DateTime LastWrite)>();
+                        await WriteContentsAsync(archive, expected, manifestBytes, file =>
+                        {
+                            string path = ContainedPath(root, file.Path);
                             EnsureSafePath(path, false);
-                            return stream;
-                        }
-                        catch
+                            RequireNativeUnixMode(path, file.UnixMode);
+                            var before = _fileSystem.FileInfo.New(path);
+                            if (before.Length != file.Length)
+                                throw new InvalidDataException($"Source length differs from the baseline: '{file.Path}'.");
+                            snapshots.Add(file.Path, (before.Length, before.LastWriteTimeUtc));
+                            FileSystemStream stream = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read,
+                                FileShare.Read, _limits.BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                            try
+                            {
+                                EnsureSafePath(path, false);
+                                return stream;
+                            }
+                            catch
+                            {
+                                stream.Dispose();
+                                throw;
+                            }
+                        }, file =>
                         {
-                            stream.Dispose();
-                            throw;
-                        }
-                    }, file =>
-                    {
-                        string path = ContainedPath(root, file.Path);
-                        var after = _fileSystem.FileInfo.New(path);
-                        EnsureSafePath(path, false);
-                        if (after.Length != snapshots[file.Path].Length || after.LastWriteTimeUtc != snapshots[file.Path].LastWrite)
-                            throw new IOException($"Source changed while being archived: '{file.Path}'.");
-                    }, ct);
+                            string path = ContainedPath(root, file.Path);
+                            var after = _fileSystem.FileInfo.New(path);
+                            EnsureSafePath(path, false);
+                            if (after.Length != snapshots[file.Path].Length || after.LastWriteTimeUtc != snapshots[file.Path].LastWrite)
+                                throw new IOException($"Source changed while being archived: '{file.Path}'.");
+                        }, ct);
+                    }
+                    if (output.Length > _limits.MaxArchiveBytes)
+                        throw new InvalidDataException("Created ZIP exceeds the byte budget.");
+                    await output.FlushAsync(ct);
+                    output.Flush(true);
                 }
-                if (output.Length > _limits.MaxArchiveBytes)
-                    throw new InvalidDataException("Created ZIP exceeds the byte budget.");
-                await output.FlushAsync(ct);
-                output.Flush(true);
             }
+            progress?.Invoke("Recovery ZIP written. Verifying its stock entries...");
             StockBaselineFile? pin = null;
             if (capturePin)
-                pin = await VerifyAndPinAsync(staging, expected, ct);
+                pin = await VerifyAndPinAsync(staging, expected, ct, progress);
             else
                 await VerifyAsync(staging, expected, ct);
             EnsureSourceCaseUniqueness(root, expected, ct);
@@ -213,10 +220,9 @@ public partial class StockArchive
     {
         string path = DiskPath(archivePath);
         EnsureSafePath(path, false);
-        await using FileSystemStream input = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read,
-            FileShare.Read, _limits.BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using FileSystemStream input = OpenVerificationInput(path, expected, out var handle);
         EnsureSafePath(path, false);
-        await VerifyAsync(input, expected, ct);
+        await VerifyFileAsync(input, handle, expected, ct);
     }
 
     /// <summary>
@@ -226,16 +232,22 @@ public partial class StockArchive
     /// <param name="expected">The independently supplied baseline contract.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>The path, length and hash of the verified archive.</returns>
-    public async Task<StockBaselineFile> VerifyAndPinAsync(string archivePath, StockBaselineManifest expected,
-        CancellationToken ct = default)
+    public Task<StockBaselineFile> VerifyAndPinAsync(string archivePath, StockBaselineManifest expected,
+        CancellationToken ct = default) => VerifyAndPinAsync(archivePath, expected, ct, null);
+
+    private async Task<StockBaselineFile> VerifyAndPinAsync(string archivePath, StockBaselineManifest expected,
+        CancellationToken ct, Action<string>? progress)
     {
         string path = DiskPath(archivePath);
         EnsureSafePath(path, false);
-        await using FileSystemStream input = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read,
-            FileShare.Read, _limits.BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using FileSystemStream input = OpenVerificationInput(path, expected, out var handle);
         EnsureSafePath(path, false);
-        await VerifyAsync(input, expected, ct).ConfigureAwait(false);
-        byte[] hash = await SHA256.HashDataAsync(input, ct).ConfigureAwait(false);
+        await VerifyFileAsync(input, handle, expected, ct).ConfigureAwait(false);
+        progress?.Invoke("Stock ZIP entries verified. Checking the recovery ZIP checksum...");
+        byte[] hash;
+        using (InstallProgressClock.TrackActivity("Checking the recovery ZIP checksum"))
+        using (RecipePerformance.Measure("install-archive-pin-hash"))
+            hash = await SHA256.HashDataAsync(input, ct).ConfigureAwait(false);
         return new StockBaselineFile(path, input.Length, Convert.ToHexString(hash));
     }
 
@@ -517,10 +529,13 @@ public partial class StockArchive
     {
         var entries = InspectCanonicalEntries(archive, expected, manifestBytes, ct, out _);
         var buffer = new byte[_limits.BufferBytes];
+        using var files = new FileWorkProgress("Verifying stock ZIP entries", expected.Files.Count);
         foreach (StockBaselineFile file in expected.Files)
         {
+            using var item = files.BeginFile();
             using Stream content = entries[file.Path].Open();
             await CopyVerifiedAsync(content, null, file, buffer, ct);
+            item.Complete();
         }
         return entries;
     }

@@ -1,3 +1,4 @@
+using Ksp2Redux.Tools.Common.Transactions;
 namespace Ksp2Redux.Tools.Common.ReleasePreparation;
 
 public partial class ReleaseRecipePipeline
@@ -7,13 +8,13 @@ public partial class ReleaseRecipePipeline
     private sealed class NativeSourcePool : IDisposable
     {
         private readonly ReleaseRecipePipeline _owner;
-        private readonly Dictionary<string, string[]> _listings;
+        private readonly InstallTransactionEngine.StablePathListings _listings;
         private readonly Dictionary<string, Stream> _open = new(StringComparer.Ordinal);
         private readonly LinkedList<string> _recent = new();
-        internal NativeSourcePool(ReleaseRecipePipeline owner, Dictionary<string, string[]>? listings = null)
+        internal NativeSourcePool(ReleaseRecipePipeline owner, InstallTransactionEngine.StablePathListings? listings = null)
         {
             _owner = owner;
-            _listings = listings ?? new Dictionary<string, string[]>(StringComparer.Ordinal);
+            _listings = listings ?? new InstallTransactionEngine.StablePathListings();
         }
 
         internal Stream Create(string path, long length)

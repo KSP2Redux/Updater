@@ -1,5 +1,7 @@
+using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.Buffers;
 using System.IO.Abstractions;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -73,7 +75,7 @@ public partial class InstallTransactionEngine
     /// Leaf attributes, native identity and stream checks remain active. This grants no ownership.</remarks>
     /// <param name="path">The canonical absolute local path.</param>
     /// <param name="listings">Directory listings scoped to this stable read phase.</param>
-    public void ValidateStableControlledPath(string path, Dictionary<string, string[]> listings)
+    public void ValidateStableControlledPath(string path, StablePathListings listings)
     {
         DiskPath(path);
         Safe(path, listings);
@@ -103,19 +105,24 @@ public partial class InstallTransactionEngine
     /// </remarks>
     /// <param name="plan">The independently trusted immutable ownership and backup contract.</param>
     /// <param name="ct">The cancellation token.</param>
+    /// <param name="progress">The optional phase and file progress receiver.</param>
     /// <returns>The committed durable result.</returns>
     /// <exception cref="InvalidDataException">Thrown when contracts, paths, ownership or bytes conflict.</exception>
     /// <exception cref="IOException">Thrown when locking, storage, native publication or journaling fails.</exception>
     /// <exception cref="OperationCanceledException">Thrown when cancellation is requested.</exception>
-    public InstallTransactionResult Apply(InstallTransactionPlan plan, CancellationToken ct = default)
+    public InstallTransactionResult Apply(InstallTransactionPlan plan, CancellationToken ct = default,
+        Action<string>? progress = null)
     {
         ValidateRoots(plan, true);
         using FileSystemStream installationLock = AcquireLock(plan);
         if (Exists(Active(plan)) || Exists(plan.TransactionRoot))
             throw new IOException("An active marker or stale transaction exists. Recover it explicitly first.");
+        progress?.Invoke("Checking the recovery ZIP checksum...");
         using FileSystemStream archive = OpenVerifiedArchive(plan, ct);
         using StockArchive.PinnedEntries? stockSource = plan.UsesStockArchiveSource ? OpenStockEntries(plan, archive, ct) : null;
-        VerifyInitial(plan, ct);
+        progress?.Invoke("Recovery ZIP verified. Checking current game files...");
+        using (RecipePerformance.Measure("install-transaction-current-check"))
+            VerifyInitial(plan, ct);
         // Windows copies at most one new file beside its staged blob, then retires that blob.
         long required = checked(plan.Target.Files.Where(file => plan.RequiresTargetBlob(file) && !plan.MovesSourceFile(file)).Sum(file => file.Length) +
             plan.Current.Files.Where(plan.RequiresUndoBlob).Sum(file => file.Length) +
@@ -141,47 +148,27 @@ public partial class InstallTransactionEngine
             {
                 Mutate($"create-{directory}", () => CreateDirectory(Work(plan, directory)));
             }
-            Dictionary<string, int>? windowsCurrentIndices = IsNativeWindows
-                ? plan.Current.Files.Select((file, index) => (file.Path, Index: index))
-                    .ToDictionary(file => file.Path, file => file.Index, StringComparer.Ordinal)
-                : null;
-            for (int index = 0; index < plan.Target.Files.Count; index++)
-            {
-                StockBaselineFile file = plan.Target.Files[index];
-                if (!plan.RequiresTargetBlob(file))
-                    continue;
-                if (plan.MovesSourceFile(file))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    string source = At(plan.SourceRoot, file.Path);
-                    string staged = Blob(plan, "target", index);
-                    Mutate($"stage-{index}:move", () => MoveVerifiedFile(source, staged, file));
-                    continue;
-                }
-                StockBaselineFile? old = plan.CurrentFile(file.Path);
-                string? securitySource = old is not null && old != file ? At(plan.InstallRoot, file.Path) : null;
-                using Stream input = stockSource is null ? OpenFileSource(At(plan.SourceRoot, file.Path)) : stockSource.Open(file);
-                CopyVerified(input, Blob(plan, "target", index), file, ct, $"stage-{index}", securitySource,
-                    IsNativeWindows && securitySource is not null ? (plan, windowsCurrentIndices![file.Path]) : null);
-            }
-            for (int index = 0; index < plan.Current.Files.Count; index++)
-            {
-                StockBaselineFile file = plan.Current.Files[index];
-                if (!plan.RequiresUndoBlob(file))
-                    continue;
-                string active = At(plan.InstallRoot, file.Path);
-                CopyVerified(active, Blob(plan, "undo", index), file, ct, $"undo-{index}", active,
-                    IsNativeWindows ? (plan, index) : null);
-            }
-            VerifyInitial(plan, ct);
+            progress?.Invoke("Staging target and rollback files...");
+            PrepareFileSlots(plan, stockSource, ct);
+            progress?.Invoke("Transaction staging complete. Rechecking the current game files...");
+            using (RecipePerformance.Measure("install-transaction-current-check"))
+                VerifyInitial(plan, ct);
             AppendState(plan, "prepared");
             ct.ThrowIfCancellationRequested();
             AppendState(plan, "mutating");
-            CreateTargetDirectories(plan, ct);
-            ApplyFiles(plan, ct);
-            RemoveOldEmptyDirectories(plan);
-            VerifyGeneration(plan, true, ct);
-            VerifyWindowsReplacementSecurity(plan);
+            progress?.Invoke("Publishing the verified game files...");
+            using (RecipePerformance.Measure("install-transaction-publish"))
+            {
+                CreateTargetDirectories(plan, ct);
+                ApplyFiles(plan, ct);
+                RemoveOldEmptyDirectories(plan);
+            }
+            progress?.Invoke("Files published. Verifying the installed game...");
+            using (RecipePerformance.Measure("install-transaction-target-check"))
+            {
+                VerifyGeneration(plan, true, ct);
+                VerifyWindowsReplacementSecurity(plan);
+            }
             ct.ThrowIfCancellationRequested();
             AppendState(plan, "committed");
             ClearActive(plan);
@@ -414,6 +401,11 @@ public partial class InstallTransactionEngine
 
     private void ApplyFiles(InstallTransactionPlan plan, CancellationToken ct)
     {
+        int filesToPublish = InstallProgressClock.Current is null ? 0 :
+            plan.Current.Files.Count(file => plan.TargetFile(file.Path) is null) +
+            plan.Target.Files.Count(file => !plan.RetainedUnownedFiles.Contains(file.Path) &&
+                plan.CurrentFile(file.Path) != file);
+        using var publication = new FileWorkProgress("Publishing game files", filesToPublish);
         Dictionary<string, int>? windowsUndoIndices = IsNativeWindows
             ? plan.Current.Files.Select((file, index) => (file.Path, Index: index))
                 .ToDictionary(file => file.Path, file => file.Index, StringComparer.Ordinal)
@@ -426,6 +418,7 @@ public partial class InstallTransactionEngine
                 continue;
             string active = At(plan.InstallRoot, old.Path);
             string removed = Blob(plan, "removed", index);
+            using var item = publication.BeginFile();
             Mutate($"remove-{index}", () =>
             {
                 if (plan.IsMovedUndo(old))
@@ -437,6 +430,7 @@ public partial class InstallTransactionEngine
                 RequireAbsent(removed);
                 StockArchive.PublishFile(_fileSystem, active, removed, false);
             });
+            item.Complete();
         }
         for (int index = 0; index < plan.Target.Files.Count; index++)
         {
@@ -449,9 +443,9 @@ public partial class InstallTransactionEngine
                 continue;
             string active = At(plan.InstallRoot, target.Path);
             string staged = Blob(plan, "target", index);
+            using var item = publication.BeginFile();
             Mutate($"install-{index}", () =>
             {
-                RequireMatch(staged, target);
                 Safe(active);
                 if (IsNativeWindows)
                 {
@@ -459,6 +453,7 @@ public partial class InstallTransactionEngine
                     PublishWindowsManagedFile(plan, staged, active, target, old, undo, index, ct);
                     return;
                 }
+                RequireMatch(staged, target);
                 if (old is null)
                 {
                     RequireAbsent(active);
@@ -470,6 +465,7 @@ public partial class InstallTransactionEngine
                     StockArchive.PublishFile(_fileSystem, staged, active, true);
                 }
             });
+            item.Complete();
         }
     }
 
@@ -496,11 +492,7 @@ public partial class InstallTransactionEngine
     private void VerifyGeneration(InstallTransactionPlan plan, bool target, CancellationToken ct)
     {
         StockBaselineManifest manifest = target ? plan.Target : plan.Current;
-        foreach (StockBaselineFile file in manifest.Files)
-        {
-            ct.ThrowIfCancellationRequested();
-            RequireMatch(At(plan.InstallRoot, file.Path), file);
-        }
+        VerifyFiles(plan.InstallRoot, manifest.Files, ct);
         foreach (string directory in manifest.Directories)
         {
             RequireDirectory(At(plan.InstallRoot, directory));
@@ -520,6 +512,39 @@ public partial class InstallTransactionEngine
         foreach (string directory in plan.ExistingUnownedDirectories)
         {
             RequireDirectory(At(plan.InstallRoot, directory));
+        }
+    }
+
+    private void VerifyFiles(string root, IReadOnlyList<StockBaselineFile> files, CancellationToken ct,
+        string phase = "Verifying game files")
+    {
+        using var verified = new FileWorkProgress(phase, files.Count);
+        if (IsNativeWindows && files.Count >= 64)
+        {
+            // Only independent readers run in parallel. Publication and recovery journals stay ordered.
+            var listings = new StablePathListings();
+            try
+            {
+                Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
+                    file =>
+                    {
+                        using var item = verified.BeginFile();
+                        RequireMatch(At(root, file.Path), file, listings);
+                        item.Complete();
+                    });
+            }
+            catch (AggregateException failure)
+            {
+                ExceptionDispatchInfo.Capture(failure.Flatten().InnerExceptions[0]).Throw();
+            }
+            return;
+        }
+        foreach (StockBaselineFile file in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var item = verified.BeginFile();
+            RequireMatch(At(root, file.Path), file);
+            item.Complete();
         }
     }
 
@@ -712,7 +737,9 @@ public partial class InstallTransactionEngine
         FileSystemStream stream = _fileSystem.FileStream.New(plan.Archive.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
-            VerifyStream(stream, null, plan.Archive, ct);
+            using (InstallProgressClock.TrackActivity("Checking the recovery ZIP checksum"))
+            using (RecipePerformance.Measure("install-open-archive-hash"))
+                VerifyStream(stream, null, plan.Archive, ct);
             return stream;
         }
         catch
@@ -816,9 +843,9 @@ public partial class InstallTransactionEngine
         }
     }
 
-    private bool Matches(string path, StockBaselineFile file)
+    private bool Matches(string path, StockBaselineFile file, StablePathListings? listings = null)
     {
-        Safe(path);
+        Safe(path, listings);
         if (!_fileSystem.File.Exists(path))
             return false;
         // Buffer the hash reader's small reads without allocating a large buffer for small files.
@@ -831,9 +858,9 @@ public partial class InstallTransactionEngine
             (!IsNativeLinux || file.UnixMode is null || StockArchive.LinuxModeMatches(path, file.UnixMode.Value));
     }
 
-    private void RequireMatch(string path, StockBaselineFile file)
+    private void RequireMatch(string path, StockBaselineFile file, StablePathListings? listings = null)
     {
-        if (!Matches(path, file))
+        if (!Matches(path, file, listings))
             throw new InvalidDataException($"Expected bytes are absent or changed at '{path}'.");
     }
 
@@ -1213,7 +1240,24 @@ public partial class InstallTransactionEngine
         return full;
     }
 
-    private void Safe(string path, Dictionary<string, string[]>? listings = null)
+    private void RequireUnlistedPathAbsent(string parent, string path)
+    {
+        try
+        {
+            _ = _fileSystem.File.GetAttributes(path);
+            throw new InvalidDataException($"An existing path is not explained by its enumerated name: '{path}'.");
+        }
+        catch (FileNotFoundException)
+        {
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+        if (_fileSystem is RealFileSystem)
+            ValidateNativePathIdentity(parent);
+    }
+
+    private void Safe(string path, StablePathListings? listings = null)
     {
         string root = _fileSystem.Path.GetPathRoot(path)!;
         string current = root;
@@ -1223,62 +1267,24 @@ public partial class InstallTransactionEngine
         {
             if (!_fileSystem.Directory.Exists(current))
                 throw new InvalidDataException($"A path ancestor is a file: '{current}'.");
-            IEnumerable<string> entries;
-            if (listings is null)
+            string next = _fileSystem.Path.Combine(current, segment);
+            if (listings is not null && listings.TryGetEntry(_fileSystem, current, segment, out string? entry))
             {
-                entries = _fileSystem.Directory.EnumerateFileSystemEntries(current);
-            }
-            else if (listings.TryGetValue(current, out var cached))
-            {
-                entries = cached;
+                if (entry != next)
+                    throw new InvalidDataException($"Case alias or collision at '{next}'.");
             }
             else
             {
-                long remaining = 16 * 1024 * 1024 - listings.Values.Sum(names => names.Sum(entry => 40L + entry.Length * 2L));
-                var snapshot = new List<string>();
-                bool fits = true;
-                foreach (string entry in _fileSystem.Directory.EnumerateFileSystemEntries(current))
+                var matches = _fileSystem.Directory.EnumerateFileSystemEntries(current)
+                    .Where(path => _fileSystem.Path.GetFileName(path).Equals(segment, StringComparison.OrdinalIgnoreCase))
+                    .Take(2).ToArray();
+                if (matches.Length > 1 || (matches.Length == 1 && matches[0] != next))
+                    throw new InvalidDataException($"Case alias or collision at '{next}'.");
+                if (matches.Length == 0)
                 {
-                    remaining -= 40L + entry.Length * 2L;
-                    if (remaining < 0)
-                    {
-                        fits = false;
-                        break;
-                    }
-                    snapshot.Add(entry);
+                    RequireUnlistedPathAbsent(current, next);
+                    return;
                 }
-                if (fits)
-                {
-                    string[] names = snapshot.ToArray();
-                    listings.Add(current, names);
-                    entries = names;
-                }
-                else
-                {
-                    entries = _fileSystem.Directory.EnumerateFileSystemEntries(current);
-                }
-            }
-            string[] matches = entries
-                .Where(entry => _fileSystem.Path.GetFileName(entry).Equals(segment, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
-            string next = _fileSystem.Path.Combine(current, segment);
-            if (matches.Length > 1 || (matches.Length == 1 && matches[0] != next))
-                throw new InvalidDataException($"Case alias or collision at '{next}'.");
-            if (matches.Length == 0)
-            {
-                try
-                {
-                    _ = _fileSystem.File.GetAttributes(next);
-                    throw new InvalidDataException($"An existing path is not explained by its enumerated name: '{next}'.");
-                }
-                catch (FileNotFoundException)
-                {
-                }
-                catch (DirectoryNotFoundException)
-                {
-                }
-                if (_fileSystem is RealFileSystem)
-                    ValidateNativePathIdentity(current);
-                return;
             }
             if ((_fileSystem.File.GetAttributes(next) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException($"Reparse point at '{next}'.");

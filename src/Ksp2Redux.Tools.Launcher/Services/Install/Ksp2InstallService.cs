@@ -50,7 +50,7 @@ public interface IKsp2InstallService
 public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IFileSystem fileSystem,
     IModuleDefinitionService moduleDefinitionService, ILogService logService,
     IInstallationStateService installationStateService, IFullSourceInstallationService? fullSource = null,
-    IBootConfigSettingsService? bootConfig = null) : IKsp2InstallService
+    IBootConfigSettingsService? bootConfig = null, InstallCleanupQueue? cleanup = null) : IKsp2InstallService
 {
     private readonly HashSet<Guid> _checkedThisSession = [];
     private Guid? _targetId;
@@ -132,7 +132,7 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
                 ? ActiveEntry?.ReleaseChannel ?? "beta"
                 : string.IsNullOrEmpty(launcherConfigService.Config.ReleaseChannel) ? "beta" : launcherConfigService.Config.ReleaseChannel
         };
-        launcherConfigService.Config.Ksp2Installs.Add(entry);
+        ChangeProfileRoots(() => launcherConfigService.Config.Ksp2Installs.Add(entry));
 
         var becomesActive = launcherConfigService.Config.Ksp2Installs.Count == 1;
         if (becomesActive)
@@ -158,7 +158,7 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
 
         using var lease = fullSource?.AcquireProfileChangeLease(id);
         var wasActive = launcherConfigService.Config.ActiveKsp2InstallId == id;
-        launcherConfigService.Config.Ksp2Installs.Remove(entry);
+        ChangeProfileRoots(() => launcherConfigService.Config.Ksp2Installs.Remove(entry));
 
         if (wasActive)
         {
@@ -252,10 +252,17 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         using var lease = folderChanged ? fullSource?.AcquireProfileChangeLease(id) : null;
         if (folderChanged)
         {
-            entry.BootConfigOriginals = [];
-            entry.BootConfigReleaseSettings = null;
+            ChangeProfileRoots(() =>
+            {
+                entry.BootConfigOriginals = [];
+                entry.BootConfigReleaseSettings = null;
+                entry.ExePath = newExePath;
+            });
         }
-        entry.ExePath = newExePath;
+        else
+        {
+            entry.ExePath = newExePath;
+        }
         launcherConfigService.Save();
         if (id == launcherConfigService.Config.ActiveKsp2InstallId)
         {
@@ -267,6 +274,14 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         {
             InstallsChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    private void ChangeProfileRoots(Action change)
+    {
+        if (cleanup is null)
+            change();
+        else
+            cleanup.ChangeProfileRoots(change);
     }
 
     public void UpdateInstallDisableGraphicsJobs(Guid id, bool value)

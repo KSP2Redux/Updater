@@ -98,6 +98,10 @@ public partial class HomeTabViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool IsRepairAvailable { get; set; }
 
+    [ObservableProperty]
+    public partial bool IsRepairSuggested { get; set; }
+
+    private string? _repairSuggestedExe;
     private readonly List<InstallLogEntry> _pendingLogEntries = [];
 
     /// <summary>The install log as timestamped lines, for showing each kind of line in its own colour.</summary>
@@ -377,6 +381,7 @@ public partial class HomeTabViewModel : ViewModelBase
         _ksp2InstallService.TryLoadKsp2Install();
         if (_ksp2InstallService.Ksp2 is not { IsValid: true })
         {
+            UpdateMainButtonState();
             await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"],
                 _localization["Home.LaunchFailed.NotDetected"], windowStartupLocation: WindowStartupLocation.CenterOwner);
             return;
@@ -444,13 +449,16 @@ public partial class HomeTabViewModel : ViewModelBase
     private async Task<bool> TryStartGame(ProcessStartInfo startInfo, string failureLog, Func<Exception, string> failureMessage,
         TimeSpan startTimeout, CancellationToken cancellationToken)
     {
+        var install = _ksp2InstallService.Ksp2!;
         try
         {
-            string root = _ksp2InstallService.Ksp2!.InstallDir!;
+            string root = install.InstallDir;
             _ksp2InstallService.ApplyActiveInstallBootConfig();
             using IDisposable? lease = await Task.Run(
                 () => _installationStateService.AcquireLaunchLease(root, cancellationToken), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
+            if (_repairSuggestedExe == install.ExePath)
+                _repairSuggestedExe = null;
             _gameProcessService.Start(startInfo);
             await TrackRunningGame(startTimeout, root, lease);
             return true;
@@ -462,7 +470,14 @@ public partial class HomeTabViewModel : ViewModelBase
         catch (Exception ex)
         {
             _log.Error(failureLog, ex);
-            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"], failureMessage(ex),
+            string message = failureMessage(ex);
+            if (FullSourceInstallationService.IsManagedFileMismatch(ex))
+            {
+                _repairSuggestedExe = install.ExePath;
+                if (GetRepairPlan(install) is not null)
+                    message += $"{_environmentProvider.NewLine}{_environmentProvider.NewLine}{_localization["Home.Repair.FilesChanged"]}";
+            }
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"], message,
                 windowStartupLocation: WindowStartupLocation.CenterOwner);
             return false;
         }
@@ -609,10 +624,10 @@ public partial class HomeTabViewModel : ViewModelBase
 
     private void UpdateMainButtonState()
     {
-
         if (_gameSession is not null)
         {
             IsRepairAvailable = false;
+            IsRepairSuggested = false;
             MainButtonShown = MainButtonState.Cancel;
             MainButtonEnabled = !_stoppingGame;
             MainButtonTooltip = _localization[_stoppingGame ? "Home.Tooltip.Stopping" : "Home.Tooltip.Stop"];
@@ -622,6 +637,7 @@ public partial class HomeTabViewModel : ViewModelBase
         if (_cancelCurrentOperation is not null)
         {
             IsRepairAvailable = false;
+            IsRepairSuggested = false;
             MainButtonShown = MainButtonState.Cancel;
             MainButtonEnabled = true;
             MainButtonTooltip = null;
@@ -630,7 +646,9 @@ public partial class HomeTabViewModel : ViewModelBase
 
         _ksp2InstallService.TryLoadKsp2Install();
         var ksp2 = _ksp2InstallService.Ksp2;
-        IsRepairAvailable = GetRepairPlan(ksp2, SelectedVersion) is not null;
+        IsRepairAvailable = GetRepairPlan(ksp2) is not null;
+        IsRepairSuggested = IsRepairAvailable && ksp2 is not null &&
+            (!ksp2.IsValid || _repairSuggestedExe == ksp2.ExePath);
         if (ksp2 is null || !ksp2.IsValid)
         {
             MainButtonEnabled = false;
@@ -715,18 +733,44 @@ public partial class HomeTabViewModel : ViewModelBase
         return install.IsInstalledVersion(selection.Version, plan);
     }
 
-    private InstallPlan? GetRepairPlan(Ksp2Install? install, GameVersionViewModel? selection)
+    private InstallPlan? GetRepairPlan(Ksp2Install? install)
     {
-        if (InstallationDisabled || !_operatingSystemService.IsWindows() || install?.ManagedRelease is not { } installed || selection is null)
+        if (InstallationDisabled || !_operatingSystemService.IsWindows() ||
+            install?.ManagedRelease is not { } installed || install.GameVersion is not { } installedVersion)
             return null;
 
-        bool repairInstalled = selection.Channel == "installed";
-        string channel = repairInstalled ? installed.Channel : selection.Channel;
-        if (!_releasesFeedService.ReleasesFeed.TryGetValue(channel, out var feed))
-            return null;
+        if (_releasesFeedService.ReleasesFeed.TryGetValue(installed.Channel, out var installedFeed) &&
+            installedFeed.GetFullSourcePlan(installedVersion, repair: true) is { } installedPlan &&
+            install.IsInstalledVersion(installedVersion, installedPlan))
+            return installedPlan;
 
-        var plan = feed.GetFullSourcePlan(selection.Version, repair: true);
-        return repairInstalled && (plan is null || !install.IsInstalledVersion(selection.Version, plan)) ? null : plan;
+        var selection = SelectedVersion;
+        return selection is not null && selection.Channel != "installed" &&
+            _releasesFeedService.ReleasesFeed.TryGetValue(selection.Channel, out var selectedFeed)
+            ? selectedFeed.GetFullSourcePlan(selection.Version, repair: true)
+            : null;
+    }
+
+    private async Task<bool> ConfirmRepairVersionSwitch(Ksp2Install install, InstallPlan plan)
+    {
+        if (install.IsInstalledVersion(install.GameVersion!, plan))
+            return true;
+
+        var active = _ksp2InstallService.ActiveEntry;
+        if (active is null)
+            return false;
+        Guid installId = active.Id;
+        string exePath = active.ExePath;
+        var answer = await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Confirm.Title"],
+            _localization.Format("Home.Repair.SwitchVersion", install.ManagedRelease!.Version,
+                ReleaseChannels.DisplayName(install.ManagedRelease.Channel), plan.FullSourceVersion,
+                ReleaseChannels.DisplayName(plan.FullSourceChannel)),
+            ButtonEnum.YesNo, windowStartupLocation: WindowStartupLocation.CenterOwner);
+        if (answer != ButtonResult.Yes || _cancelCurrentOperation is not null || _gameSession is not null || InstallationDisabled ||
+            _ksp2InstallService.ActiveEntry is not { } now || now.Id != installId || now.ExePath != exePath)
+            return false;
+        _ksp2InstallService.TryLoadKsp2Install();
+        return _ksp2InstallService.Ksp2?.ManagedRelease == install.ManagedRelease;
     }
 
     private void RebuildVersionsCollection()
@@ -792,10 +836,10 @@ public partial class HomeTabViewModel : ViewModelBase
         _ksp2InstallService.TryLoadKsp2Install();
         var ksp2 = _ksp2InstallService.Ksp2;
         var selectedVersion = SelectedVersion;
-        if (ksp2 is null || await BlockIfLauncherInsideInstallDir(ksp2) || selectedVersion is null)
+        if (ksp2 is null || (!repair && selectedVersion is null) || await BlockIfLauncherInsideInstallDir(ksp2))
             return;
-        var repairPlan = repair ? GetRepairPlan(ksp2, selectedVersion) : null;
-        if (repair && repairPlan is null)
+        var repairPlan = repair ? GetRepairPlan(ksp2) : null;
+        if (repair && (repairPlan is null || !await ConfirmRepairVersionSwitch(ksp2, repairPlan)))
             return;
 
         if (!repair && ksp2.GameVersion is null)
@@ -816,11 +860,11 @@ public partial class HomeTabViewModel : ViewModelBase
         {
             while (true)
             {
-                var plan = repairPlan ?? _releasesFeedService.ReleasesFeed[selectedVersion.Channel]
+                var plan = repairPlan ?? _releasesFeedService.ReleasesFeed[selectedVersion!.Channel]
                     .GetPatchListToVersion(ksp2.GameVersion!, selectedVersion.Version);
                 if (plan.Steps.Count == 0 && !plan.IsFullSource)
                 {
-                    LogError(_localization.Message("Home.Log.NoRoute", selectedVersion.Version));
+                    LogError(_localization.Message("Home.Log.NoRoute", selectedVersion?.Version));
                     LogOutcome(_localization.Message("Home.Log.NothingChanged"), InstallLogKind.Notice);
                     return;
                 }
@@ -851,6 +895,8 @@ public partial class HomeTabViewModel : ViewModelBase
                     Log(_localization.Message("Home.Log.Retrying", alternateSource));
                 }
             }
+            if (_repairSuggestedExe == ksp2.ExePath)
+                _repairSuggestedExe = null;
             RecordInstalledVersion();
             LogOutcome(_localization.Message("Home.Log.Installed"), InstallLogKind.Success);
         }
@@ -873,7 +919,16 @@ public partial class HomeTabViewModel : ViewModelBase
         catch (Exception e)
         {
             LogError(_localization.Message("Home.Log.UpdateError", e.ToLogMessage()), e);
-            LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
+            if (FullSourceInstallationService.IsManagedFileMismatch(e))
+            {
+                _repairSuggestedExe = ksp2.ExePath;
+                if (GetRepairPlan(ksp2) is not null)
+                    LogOutcome(_localization.Message("Home.Repair.FilesChanged"), InstallLogKind.Notice);
+            }
+            else
+            {
+                LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
+            }
         }
         finally
         {

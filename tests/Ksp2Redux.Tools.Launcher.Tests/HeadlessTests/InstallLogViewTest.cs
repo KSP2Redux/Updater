@@ -7,7 +7,9 @@ using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CodeHollow.FeedReader;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 using Ksp2Redux.Tools.Launcher.ViewModels;
 using Ksp2Redux.Tools.Launcher.ViewModels.Home;
 using Ksp2Redux.Tools.Launcher.Views;
@@ -57,6 +59,35 @@ public class InstallLogViewTest
         var lines = LogList(window).GetVisualDescendants().OfType<TextBlock>().Where(t => t.Classes.Contains("log-line")).ToList();
         Assert.That(lines.Single(t => t.Text == "Patch failed").Foreground, Is.SameAs(window.FindResource("ErrorBrush")));
         Assert.That(lines.Single(t => t.Text == "✓ Installed").Foreground, Is.SameAs(window.FindResource("SuccessHoverBrush")));
+    }
+
+    [AvaloniaTest]
+    public async Task ASlowFileReportsFromTheWorkerToTheInstallLog()
+    {
+        var (window, home) = Start();
+        var time = new InstallProgressClockTest.ManualTime();
+        using var clock = new InstallProgressClock(line => home.Log(LogMessage.Literal(line)), time);
+        using var context = clock.Enter();
+        using var files = new FileWorkProgress("Verifying the staged game files", 1);
+        using var item = files.BeginFile();
+
+        for (int second = 10; second <= 60; second += 10)
+        {
+            await Task.Run(() => time.Advance(10));
+            Pump();
+            Assert.That(home.InstallLogEntries[^1].Text,
+                Is.EqualTo($"Verifying the staged game files (0/1 files, 1 in flight, longest active {second}s)."));
+        }
+        item.Complete();
+        clock.Milestone("The staged game files are verified",
+            () => home.Log(LogMessage.Literal("The staged game files are verified.")));
+        clock.Dispose();
+        await Task.Run(() => time.Advance(20));
+        Pump();
+
+        Assert.That(LogList(window).ItemCount, Is.EqualTo(7));
+        foreach (var line in home.InstallLogEntries)
+            TestContext.Out.WriteLine(line.Text);
     }
 
     [AvaloniaTest]

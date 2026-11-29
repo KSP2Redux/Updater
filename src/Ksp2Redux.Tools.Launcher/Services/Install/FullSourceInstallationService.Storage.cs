@@ -11,34 +11,87 @@ public partial class FullSourceInstallationService
     // A saved published head remains evidence after later generations replace installation.json.
     private record RetirementAuthority(int FormatVersion, byte[] PublishedHead, string OperationSha256,
         string PlanSha256, byte[] Source, bool EngineStorageWasAbsent);
+    private record PendingPayloadRetirement(InstallTransactionPlan Plan, InstallTransactionResult Result,
+        StockBaselineManifest Source, string AuthorityDigest, bool EngineStorageWasAbsent);
 
     /// <inheritdoc />
-    public Task<bool> RetireCompletedPayloadsAsync(Guid installationId, CancellationToken ct)
+    public async Task<bool> RetireCompletedPayloadsAsync(Guid installationId, CancellationToken ct)
     {
         if (!_os.IsWindows())
             throw new PlatformNotSupportedException("Terminal payload retirement is verified only on Windows.");
+        if (_cleanup is not null)
+            await _cleanup.ForInstallation(installationId).WaitAsync(ct).ConfigureAwait(false);
         Ksp2InstallEntry entry = Entry(installationId);
         using FileSystemStream lease = Lock(entry);
         EnsureMutationAllowed(entry);
-        return Task.FromResult(RetireCompletedPayloadsLocked(entry, ct));
+        return RetireCompletedPayloadsLocked(entry, ct);
     }
 
-    private bool RetireCompletedPayloadsLocked(Ksp2InstallEntry entry, CancellationToken ct)
+    internal void QueueUnfinishedPayloadRetirement()
+    {
+        if (_cleanup is null || !_os.IsWindows())
+            return;
+        foreach (Guid id in _configuration.Config.Ksp2Installs.Select(entry => entry.Id).ToArray())
+        {
+            _cleanup.Enqueue(id, () =>
+            {
+                var entry = _configuration.Config.Ksp2Installs.SingleOrDefault(profile => profile.Id == id);
+                if (entry is null || !Exists(ProfileCatalogDirectory(id)) || !Exists(HeadPath(entry)))
+                    return;
+                PendingPayloadRetirement? pending;
+                using (Lock(entry))
+                {
+                    Catalog? head = ReadCatalog(entry);
+                    if (head is not { Pending: null, LastTransaction: { } last } ||
+                        HasFinishedPayloadRetirement(entry, last))
+                        return;
+                    pending = PreparePayloadRetirementLocked(entry, CancellationToken.None);
+                }
+                if (pending is not null)
+                    CompletePayloadRetirement(pending, CancellationToken.None);
+            });
+        }
+    }
+
+    private bool HasFinishedPayloadRetirement(Ksp2InstallEntry entry, Guid transactionId)
+    {
+        string work = WorkRoot(entry, transactionId);
+        string complete = At(work, "payload-retirement.complete");
+        _engine.ValidateControlledPath(complete);
+        if (!_fs.File.Exists(complete) || _fs.FileInfo.New(complete).Length != 64)
+            return false;
+        // A torn completion is retried. A full-size receipt only skips startup work if no payload remains.
+        return !Exists(SourceRoot(entry, transactionId)) &&
+            new[] { "target", "undo", "removed", "rollback" }.All(path => !Exists(At(work, path)));
+    }
+
+    private bool RetireCompletedPayloadsLocked(Ksp2InstallEntry entry, CancellationToken ct, bool generationJustVerified = false,
+        Action<string>? progress = null)
+    {
+        if (PreparePayloadRetirementLocked(entry, ct, generationJustVerified) is not { } pending)
+            return false;
+        EnsureMutationAllowed(entry);
+        CompletePayloadRetirement(pending, ct, progress);
+        return true;
+    }
+
+    private PendingPayloadRetirement? PreparePayloadRetirementLocked(Ksp2InstallEntry entry, CancellationToken ct,
+        bool generationJustVerified = false)
     {
         Catalog? catalog = ReadCatalog(entry);
         if (catalog is null)
-            return false;
+            return null;
         if (catalog.Pending is not null || Exists(_fs.Path.Combine(Root(entry), ".redux-transaction.active")))
             throw new IOException("Pending transaction authority prevents payload retirement. Evidence retained.");
         if (catalog.ReleaseIdentityMigrationPending)
-            return false;
+            return null;
         if (catalog.LastTransaction is not { } id || catalog.LastResult is not { } result)
-            return false;
+            return null;
         Operation operation = Read<Operation>(OperationPath(entry, id));
         // A preparing operation never ran the engine. An earlier build's ready operation that was rolled back before the
         // engine started stays as it was written, and has no engine storage either.
         if (operation.Phase == "preparing" || (operation.Phase == "ready" && result == InstallTransactionResult.RolledBack))
-            return false;
+            return null;
         if (operation.FormatVersion != FORMAT_VERSION || operation.TransactionId != id ||
             operation.InstallationId != entry.Id || operation.InstallRoot != Root(entry) ||
             operation.SourceRoot != SourceRoot(entry, id) || operation.WorkRoot != WorkRoot(entry, id) ||
@@ -51,7 +104,7 @@ public partial class FullSourceInstallationService
         if (new[] { operation.Current, operation.Target, operation.ReleaseManifest }.Any(bytes => !NormalizeContract(bytes).SequenceEqual(bytes)))
         {
             _log.Info($"Payload retirement was skipped for transaction {id:N}, which an earlier launcher build wrote.");
-            return false;
+            return null;
         }
         _engine.ValidateControlledPath(operation.SourceRoot);
         _engine.ValidateControlledPath(operation.WorkRoot);
@@ -82,7 +135,7 @@ public partial class FullSourceInstallationService
                 throw new InvalidDataException("Terminal generation was not durably published by this head.");
         }
         // A completed receipt grants no further deletion. Later user drift still needs explicit repair.
-        if (!Exists(_fs.Path.Combine(operation.WorkRoot, "payload-retirement.complete")))
+        if (!generationJustVerified && !Exists(_fs.Path.Combine(operation.WorkRoot, "payload-retirement.complete")))
         {
             StockBaselineManifest published = Manifest(catalog.Ownership);
             StockBaselineManifest observed = result == InstallTransactionResult.Committed ? published : Manifest(operation.Current);
@@ -149,13 +202,26 @@ public partial class FullSourceInstallationService
         if (!JsonSerializer.SerializeToUtf8Bytes(persisted, JSON_OPTIONS)
                 .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(authority, JSON_OPTIONS)))
             throw new InvalidDataException("Retirement authority conflicts with its published head. Evidence retained.");
-        // The original archive reference was published only after complete StockArchive verification.
-        // The engine rehashes and holds those exact immutable bytes throughout deletion.
-        EnsureMutationAllowed(entry);
-        _engine.RetireTerminalPayloads(plan, result, source,
-            Digest(JsonSerializer.SerializeToUtf8Bytes(authority, JSON_OPTIONS)), ct, storageWasAbsent);
-        _log.Info($"Verified terminal payload retirement for installation {entry.Id}, transaction {id}.");
-        return true;
+        return new PendingPayloadRetirement(plan, result, source,
+            Digest(JsonSerializer.SerializeToUtf8Bytes(authority, JSON_OPTIONS)), storageWasAbsent);
+    }
+
+    private void CompletePayloadRetirement(PendingPayloadRetirement pending, CancellationToken ct, Action<string>? progress = null)
+    {
+        if (_cleanup is not null)
+        {
+            // Recheck after enqueue. Profile-root changes and queued work are admitted by the same gate.
+            foreach (Ksp2InstallEntry profile in _configuration.Config.Ksp2Installs.ToArray())
+            {
+                if (OverlapsProfile(pending.Plan.SourceRoot, profile) || OverlapsProfile(pending.Plan.TransactionRoot, profile))
+                    throw new InvalidDataException("A configured installation overlaps disposable storage. Payloads retained.");
+            }
+        }
+        // The published archive was verified against stock. The engine holds those exact bytes during deletion.
+        _engine.RetireTerminalPayloads(pending.Plan, pending.Result, pending.Source,
+            pending.AuthorityDigest, ct, pending.EngineStorageWasAbsent, progress);
+        progress?.Invoke("Install cleanup complete.");
+        _log.Info($"Verified terminal payload retirement for transaction {pending.Plan.TransactionId}.");
     }
 
     private static string[] ReadPlanPaths(JsonElement root, string property)

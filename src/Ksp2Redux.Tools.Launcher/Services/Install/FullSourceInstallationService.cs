@@ -1,3 +1,4 @@
+using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.Buffers;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
@@ -36,6 +37,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private readonly StockArchive _archive;
     private readonly InstallTransactionEngine _engine;
     private readonly Action<string, bool>? _boundary;
+    private readonly InstallCleanupQueue? _cleanup;
 
     /// <summary>
     /// Construct the shared coordinator using normal launcher filesystem, configuration and logging services.
@@ -52,11 +54,12 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     /// <param name="operationBoundary">The optional interruption observer for standalone verification.</param>
     /// <param name="engine">The optional transaction engine for filesystem fault verification.</param>
     /// <param name="bootConfig">The launcher service that applies stock boot configuration after publication.</param>
+    /// <param name="cleanup">The window's committed cleanup queue. CLI callers complete cleanup inline.</param>
     public FullSourceInstallationService(IFileSystem fileSystem, ILauncherConfigService configuration,
         IZipFileService zipFileService, IDiskSpaceService diskSpace, IFullSourcePreparationService preparation,
         IOperatingSystemService operatingSystem, ILogService log, IGameProcessService gameProcesses,
         IInstallFileLockService fileLocks, Action<string, bool>? operationBoundary = null,
-        InstallTransactionEngine? engine = null, IBootConfigSettingsService? bootConfig = null)
+        InstallTransactionEngine? engine = null, IBootConfigSettingsService? bootConfig = null, InstallCleanupQueue? cleanup = null)
     {
         _fs = fileSystem;
         _configuration = configuration;
@@ -67,6 +70,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         _fileLocks = fileLocks;
         _bootConfig = bootConfig;
         _boundary = operationBoundary;
+        _cleanup = cleanup;
         _archive = new StockArchive(fileSystem, zipFileService, availableSpace: diskSpace.GetAvailableFreeSpace,
             compressEntries: operatingSystem.IsWindows());
         _engine = engine ?? new InstallTransactionEngine(fileSystem, diskSpace.GetAvailableFreeSpace);
@@ -75,6 +79,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     /// <inheritdoc />
     public IDisposable? AcquireProfileChangeLease(Guid installationId)
     {
+        if (_cleanup?.ForInstallation(installationId).IsCompleted == false)
+            throw new IOException("The launcher is cleaning up a finished install. Try changing its profile after cleanup finishes.");
         string directory = ProfileCatalogDirectory(installationId);
         if (!Exists(directory))
             return null;
@@ -219,7 +225,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         {
             if (EnsureReadyLocked(entry) is { } catalog)
             {
-                VerifyTree(Root(entry), Manifest(catalog.Ownership), ct);
+                VerifyTree(Root(entry), Manifest(catalog.Ownership), ct, managedInstall: true);
                 ct.ThrowIfCancellationRequested();
                 ApplyPublishedBootConfigLocked(entry, catalog);
             }
@@ -259,6 +265,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         string? expectedInstallRoot = null)
     {
         EnsureSupported();
+        if (_cleanup is not null)
+            await _cleanup.ForInstallation(installationId).WaitAsync(ct).ConfigureAwait(false);
         Ksp2InstallEntry entry = Entry(installationId, expectedInstallRoot);
         using FileSystemStream lease = Lock(entry);
         return await ApplyLockedAsync(entry, target, stock, repair, log, ct);
@@ -270,6 +278,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         Action<string> log, CancellationToken ct, string expectedInstallRoot)
     {
         EnsureSupported();
+        if (_cleanup is not null)
+            await _cleanup.ForInstallation(installationId).WaitAsync(ct).ConfigureAwait(false);
         Ksp2InstallEntry entry = Entry(installationId, expectedInstallRoot);
         using FileSystemStream lease = Lock(entry);
         EnsureMutationAllowed(entry);
@@ -329,6 +339,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private async Task<FullSourceInstallationStatus> ApplyLockedAsync(Ksp2InstallEntry entry,
         FullSourcePreparedTarget target, FullSourceStockPreparation? stock, bool repair, Action<string> log, CancellationToken ct)
     {
+        using var timing = RecipePerformance.Measure("install-apply-total");
         EnsureMutationAllowed(entry);
         FullSourceInstallationStatus? reconciled = ReconcileLocked(entry);
         if (reconciled?.ArchiveFailure is { } backupFailure && ReadCatalog(entry)?.Archive is not null)
@@ -391,7 +402,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
 
         StockBaselineManifest current = repair ? ObserveOwned(catalog, ct) : Manifest(catalog.Ownership);
-        VerifyTree(Root(entry), current, ct);
+        if (!isInitialConversion)
+            VerifyTree(Root(entry), current, ct, managedInstall: !repair);
         VerifyCollisions(catalog, current, target.Manifest, ct);
         StockBaselineManifest preparedLayout = target.Manifest;
         if (!fullPreparedStage)
@@ -420,7 +432,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         try
         {
             log("Preparing the verified original backup and release files...");
-            StockBaselineFile archive = await EnsureArchiveAsync(entry, catalog, stock, ct).ConfigureAwait(false);
+            StockBaselineFile archive = await EnsureArchiveAsync(entry, catalog, stock, target, log, ct).ConfigureAwait(false);
             Boundary("stage-create", () =>
             {
                 _engine.ValidateControlledPath(operation.SourceRoot);
@@ -438,6 +450,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             });
             if (!moveSource)
                 CopyTree(target.SourceRoot, operation.SourceRoot, SourceContract(catalog, operation), ct);
+            log("Release files staged. Checking the files in transaction storage...");
             operation = operation with { Archive = archive };
             return ApplyPrepared(entry, catalog, operation, log, ct);
         }
@@ -453,6 +466,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         string? expectedInstallRoot = null)
     {
         EnsureSupported();
+        if (_cleanup is not null)
+            await _cleanup.ForInstallation(installationId).WaitAsync(ct).ConfigureAwait(false);
         Ksp2InstallEntry entry = Entry(installationId, expectedInstallRoot);
         using FileSystemStream lease = Lock(entry);
         return await UninstallLockedAsync(entry, log, ct);
@@ -505,7 +520,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private FullSourceInstallationStatus ApplyPrepared(Ksp2InstallEntry entry, Catalog catalog, Operation operation,
         Action<string> log, CancellationToken ct)
     {
-        VerifyTree(operation.SourceRoot, SourceContract(catalog, operation), ct);
+        using (RecipePerformance.Measure("install-operation-source-verify"))
+            VerifyTree(operation.SourceRoot, SourceContract(catalog, operation), ct, "Verifying the transaction source files");
         InstallTransactionPlan plan = BuildPlan(entry, catalog, operation);
         Operation preparing = ReadOperation(entry, catalog);
         // Archive creation and source staging can outlast the first use check.
@@ -514,15 +530,38 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-ready", preparing);
         log("Applying the verified game generation...");
         InstallTransactionResult result = default;
-        Boundary("engine-apply", () => result = _engine.Apply(plan, ct));
+        using (RecipePerformance.Measure("install-transaction-total"))
+            Boundary("engine-apply", () => result = _engine.Apply(plan, ct, log));
         Operation ready = operation;
         operation = operation with { Phase = "terminal", Result = result };
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-result", ready);
         Catalog published = Publish(entry, catalog, operation, result);
-        log("The game generation was verified and saved.");
-        // Defer optional cleanup when cancellation is already known after publication.
-        if (_os.IsWindows() && !ct.IsCancellationRequested)
-            RetireCompletedPayloadsLocked(entry, ct);
+        log(_os.IsWindows()
+            ? "The game generation was verified and saved. Checking cleanup candidates..."
+            : "The game generation was verified and saved.");
+        using var retirementTiming = RecipePerformance.Measure("install-postcommit-total");
+        if (_os.IsWindows())
+        {
+            if (_cleanup is not null && operation.Release is not null)
+            {
+                // The engine just verified the live tree under this lease. Persist authority before returning.
+                if (PreparePayloadRetirementLocked(entry, CancellationToken.None, generationJustVerified: true) is { } pending)
+                {
+                    var progressHold = InstallProgressClock.Current?.Retain();
+                    if (!_cleanup.Enqueue(entry.Id, () =>
+                    {
+                        using (progressHold)
+                            CompletePayloadRetirement(pending, CancellationToken.None, log);
+                    }))
+                        progressHold?.Dispose();
+                }
+            }
+            else
+            {
+                RetireCompletedPayloadsLocked(entry, CancellationToken.None,
+                    generationJustVerified: _fs is RealFileSystem && _boundary is null, progress: log);
+            }
+        }
         return Status(published, null);
     }
 
@@ -789,7 +828,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private async Task<StockBaselineFile> EnsureArchiveAsync(Ksp2InstallEntry entry, Catalog catalog,
-        FullSourceStockPreparation? stock, CancellationToken ct)
+        FullSourceStockPreparation? stock, FullSourcePreparedTarget target, Action<string> log, CancellationToken ct)
     {
         // Recovery or initial stock admission checked this pin. Apply reopens and verifies it before any mutation.
         if (catalog.Archive is { } existing)
@@ -807,10 +846,28 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             if (stock is null)
                 throw new InvalidDataException("Verified original stock source preparation is required.");
             _boundary?.Invoke("archive-create", false);
-            StockBaselineFile pin = await _archive.CreateWithPinAsync(stock.SourceRoot, path, expected, ct)
-                .ConfigureAwait(false);
+            StockBaselineFile pin;
+            if (target.MayConsumeSource && target.PreparedArchive is { } prepared &&
+                _preparation is FullSourcePreparationService production)
+            {
+                production.ValidatePreparedArchivePath(target.SourceRoot, prepared);
+                if (prepared.StockManifestSha256 != Digest(catalog.Stock))
+                    throw new InvalidDataException("The prepared recovery ZIP belongs to a different stock manifest.");
+                log("Checking and publishing the recovery ZIP prepared during reconstruction...");
+                RequireBackupPin(prepared.Pin, ct);
+                _engine.ValidateControlledPath(path);
+                ct.ThrowIfCancellationRequested();
+                // The pending catalog can verify and adopt the live ZIP if interrupted after the move.
+                StockArchive.PublishFile(_fs, prepared.Pin.Path, path, overwrite: false);
+                pin = prepared.Pin with { Path = path };
+            }
+            else
+            {
+                pin = await _archive.CreateWithPinAsync(stock.SourceRoot, path, expected, ct, log).ConfigureAwait(false);
+            }
             _boundary?.Invoke("archive-create", true);
-            RequireBackupPin(pin, ct);
+            log("The original stock recovery ZIP is verified and published.");
+            // The engine opens and hashes the published archive before its first write.
             return pin;
         }
 
@@ -827,20 +884,26 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         _ = StockBaselineManifest.FromJson(stock.CurrentOwned.ToJson());
         ValidatePaths(stock.RetainedUnownedFiles.ToArray());
         ValidatePaths(stock.UnownedDirectories.ToArray(), true);
-        VerifyTree(Root(entry), stock.CurrentOwned, ct);
+        bool productionVerified = _preparation.GetType() == typeof(FullSourcePreparationService);
+        if (!productionVerified || stock.ExistingArchive is not null)
+            VerifyTree(Root(entry), stock.CurrentOwned, ct);
         if (stock.ExistingArchive is { } backup)
         {
             if (!_os.IsWindows() || stock.SourceRoot != "")
                 throw new InvalidDataException("Existing-backup preparation requires the Windows archive source path.");
             ValidateArchiveReference(entry, backup);
-            RequireBackupPin(backup, ct);
-            await _archive.VerifyAsync(backup.Path, stock.Stock, ct).ConfigureAwait(false);
+            if (!productionVerified)
+            {
+                RequireBackupPin(backup, ct);
+                await _archive.VerifyAsync(backup.Path, stock.Stock, ct).ConfigureAwait(false);
+            }
             return true;
         }
         bool installedSource = _os.IsWindows() && stock.InstallationId == entry.Id && stock.SourceRoot == Root(entry);
         if (!installedSource)
             ValidateInputRoot(entry, stock.SourceRoot);
-        VerifyTree(stock.SourceRoot, stock.Stock, ct);
+        if (!productionVerified)
+            VerifyTree(stock.SourceRoot, stock.Stock, ct);
         return false;
     }
 
@@ -852,26 +915,54 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             throw new InvalidDataException("Prepared input must be separate from installation, catalog and owned operation storage.");
     }
 
-    private void VerifyTree(string root, StockBaselineManifest manifest, CancellationToken ct)
+    private const string MANAGED_FILE_MISMATCH = "ManagedFileMismatch";
+
+    internal static InvalidDataException ManagedFileMismatch(string message)
+    {
+        var failure = new InvalidDataException(message);
+        failure.Data[MANAGED_FILE_MISMATCH] = true;
+        return failure;
+    }
+
+    internal static bool IsManagedFileMismatch(Exception failure) => failure.Data[MANAGED_FILE_MISMATCH] is true;
+
+    private void VerifyTree(string root, StockBaselineManifest manifest, CancellationToken ct,
+        string phase = "Verifying files on disk", bool managedInstall = false)
     {
         if (_os.IsLinux() && !manifest.HasUnixMetadata)
             throw new InvalidDataException("Linux generation contracts require complete version-two Unix metadata.");
+        var listings = _os.IsWindows() && _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
         foreach (string directory in manifest.Directories)
         {
             ct.ThrowIfCancellationRequested();
             string path = At(root, directory);
             _engine.ValidateControlledPath(path);
             if (!_fs.Directory.Exists(path))
-                throw new InvalidDataException($"An expected generation directory is missing: '{directory}'.");
+                throw Mismatch($"An expected generation directory is missing: '{directory}'.");
             if (manifest.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fs, path, manifest.UnixDirectoryModes[directory]))
                 throw new InvalidDataException($"Generation directory permissions differ from their contract: '{directory}'.");
         }
+        using var files = new FileWorkProgress(phase, manifest.Files.Count);
         foreach (StockBaselineFile file in manifest.Files)
         {
-            StockBaselineFile actual = ObserveFile(At(root, file.Path), file.Path, ct, file.UnixMode);
+            using var item = files.BeginFile();
+            StockBaselineFile actual;
+            try
+            {
+                actual = ObserveFile(At(root, file.Path), file.Path, ct, file.UnixMode, listings);
+            }
+            catch (IOException cause) when (managedInstall && cause is (FileNotFoundException or DirectoryNotFoundException))
+            {
+                cause.Data[MANAGED_FILE_MISMATCH] = true;
+                throw;
+            }
             if (actual != file)
-                throw new InvalidDataException($"Generation bytes differ from their independently expected contract: '{file.Path}'.");
+                throw Mismatch($"Generation bytes differ from their independently expected contract: '{file.Path}'.");
+            item.Complete();
         }
+
+        InvalidDataException Mismatch(string message) =>
+            managedInstall ? ManagedFileMismatch(message) : new InvalidDataException(message);
     }
 
     private void VerifyCollisions(Catalog catalog, StockBaselineManifest current, StockBaselineManifest target, CancellationToken ct)
@@ -912,9 +1003,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
     }
 
-    private StockBaselineFile ObserveFile(string path, string relative, CancellationToken ct, int? expectedUnixMode = null)
+    private StockBaselineFile ObserveFile(string path, string relative, CancellationToken ct, int? expectedUnixMode = null,
+        InstallTransactionEngine.StablePathListings? listings = null)
     {
-        _engine.ValidateControlledPath(path);
+        if (listings is null)
+            _engine.ValidateControlledPath(path);
+        else
+            _engine.ValidateStableControlledPath(path, listings);
         using FileSystemStream input = _fs.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(OBSERVATION_BUFFER_BYTES);

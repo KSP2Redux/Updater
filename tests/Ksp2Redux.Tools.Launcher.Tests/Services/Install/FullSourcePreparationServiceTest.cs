@@ -248,6 +248,44 @@ public partial class FullSourcePreparationServiceTest
     private static string At(IFileSystem fs, string root, string path) => fs.Path.Combine(root, path.Replace('/', fs.Path.DirectorySeparatorChar));
     private static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
+    /// <summary>The install log distinguishes local preparation from pack downloads and reconstruction.</summary>
+    [Test]
+    public async Task FreshInstallReportsLocalPreparationBetweenManifestAndPacks()
+    {
+        Fixture fixture = Create();
+        var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        fixture.ResponseOverride = (url, offset, _) =>
+        {
+            string name = new Uri(url).Segments.Last();
+            events.Enqueue(name.StartsWith("pack-", StringComparison.Ordinal) ? "pack" : name);
+            return fixture.Response(url, offset);
+        };
+        InstallPlan plan = await fixture.Preparation.ResolveInstallPlanAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+
+        var (target, _) = await fixture.Preparation.FetchSelectedPlanAsync(plan, fixture.Entry.Id, false, null,
+            CancellationToken.None, reportPreparation: message => events.Enqueue(message.English));
+
+        string[] order = events.ToArray();
+        Assert.That(order[0], Is.EqualTo("Checking the original game files on disk..."));
+        int manifest = Array.IndexOf(order, "release.json");
+        int stock = Array.IndexOf(order, "Release manifest verified. Preparing local game files before fetching release packs...");
+        int fetching = Array.IndexOf(order, "Fetching release packs and reusing cached packs where available...");
+        int firstPack = Array.IndexOf(order, "pack");
+        int reconstruction = Array.FindIndex(order, line => line.StartsWith("Release packs ready", StringComparison.Ordinal));
+        Assert.Multiple(() =>
+        {
+            Assert.That(manifest, Is.GreaterThan(0));
+            Assert.That(stock, Is.GreaterThan(manifest));
+            Assert.That(fetching, Is.GreaterThan(stock));
+            Assert.That(firstPack, Is.GreaterThan(fetching));
+            Assert.That(reconstruction, Is.GreaterThanOrEqualTo(firstPack + 1));
+            Assert.That(reconstruction, Is.GreaterThan(Array.LastIndexOf(order, "pack")));
+            Assert.That(order.Count(line => line.StartsWith("Release packs ready", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(order[reconstruction], Does.EndWith("Reconstructing and verifying the release files on disk..."));
+        });
+        AssertTree(fixture.Fs, target.SourceRoot, fixture.Target);
+    }
+
     /// <summary>
     /// Fresh authority metadata drives exact staged files and real coordinator update, repair and uninstall.
     /// </summary>
@@ -537,12 +575,14 @@ public partial class FullSourcePreparationServiceTest
     /// <param name="separate">True for an independently downloaded update artifact.</param>
     /// <returns>The verification task.</returns>
     [TestCase("update", false)]
+    [TestCase("drift-during-download", false)]
     [TestCase("legacy", false)]
     [TestCase("legacy-missing-journal", false)]
     [TestCase("unsupported", false)]
     [TestCase("damaged", false)]
     [TestCase("repair", false)]
     [TestCase("update", true)]
+    [TestCase("drift-during-download", true)]
     [TestCase("legacy", true)]
     [TestCase("legacy-missing-journal", true)]
     [TestCase("unsupported", true)]
@@ -637,7 +677,17 @@ public partial class FullSourcePreparationServiceTest
             IsFullSourceRepair = scenario == "repair",
         };
         var progress = new List<(long Bytes, long Total)>();
-        void RecordProgress(long bytes, long total) => progress.Add((bytes, total));
+        bool changedDuringDownload = false;
+        long updateMarkerBytes = fixture.Fs.FileInfo.New(At(fixture.Fs, updateArtifactRoot, "release.json")).Length;
+        void RecordProgress(long bytes, long total)
+        {
+            progress.Add((bytes, total));
+            if (scenario == "drift-during-download" && !changedDuringDownload && bytes > updateMarkerBytes)
+            {
+                Put(fixture.Fs, fixture.Install, BUNDLE, Encoding.UTF8.GetBytes("changed while downloading"));
+                changedDuringDownload = true;
+            }
+        }
         if (scenario == "damaged")
         {
             var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
@@ -651,6 +701,18 @@ public partial class FullSourcePreparationServiceTest
             Assert.That(Digest(fixture.Fs.File.ReadAllBytes(backupPath)), Is.EqualTo(backupHash));
             Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "mods/user.txt")),
                 Is.EqualTo("unknown user bytes retained"));
+            return;
+        }
+        if (scenario == "drift-during-download")
+        {
+            var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+                await service.ApplyToFolder(plan, fixture.Install, _ => { }, RecordProgress, (_, _) => { }, CancellationToken.None));
+            Assert.That(failure!.Message, Does.Contain("Generation bytes differ"));
+            Assert.That(changedDuringDownload, Is.True);
+            string rejectedStage = fixture.Fs.Directory.EnumerateDirectories(stages).Single(path => !beforeStages.Contains(path));
+            Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, rejectedStage, "Redux/delta.txt")), Is.True);
+            Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "Redux/delta.txt")), Is.False);
+            Assert.That(Digest(fixture.Fs.File.ReadAllBytes(backupPath)), Is.EqualTo(backupHash));
             return;
         }
         await service.ApplyToFolder(plan, fixture.Install, _ => { }, RecordProgress, (_, _) => { }, CancellationToken.None);

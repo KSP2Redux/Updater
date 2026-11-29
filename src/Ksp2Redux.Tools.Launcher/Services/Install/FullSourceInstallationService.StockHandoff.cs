@@ -15,6 +15,8 @@ public partial class FullSourceInstallationService
         CancellationToken ct, string expectedInstallRoot)
     {
         EnsureSupported();
+        if (_cleanup is not null)
+            await _cleanup.ForInstallation(installationId).WaitAsync(ct).ConfigureAwait(false);
         Ksp2InstallEntry entry = Entry(installationId, expectedInstallRoot);
         using FileSystemStream lease = Lock(entry);
         EnsureMutationAllowed(entry);

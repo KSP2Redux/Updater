@@ -565,7 +565,7 @@ internal static class FullSourcePublication
     }
 
     private static Stream OpenTargetFile(InstallTransactionEngine paths, string player, StockBaselineManifest target, string name,
-        long maxLength = long.MaxValue, Dictionary<string, string[]>? pathListings = null)
+        long maxLength = long.MaxValue, InstallTransactionEngine.StablePathListings? pathListings = null)
     {
         var entry = target.Files.SingleOrDefault(file => file.Path == name)
             ?? throw new InvalidDataException($"The target contract omits {name}.");
@@ -630,7 +630,7 @@ internal static class FullSourcePublication
         string root, StockBaselineManifest contract)
     {
         var selected = new List<ReleaseRecipeSource>();
-        var pathListings = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var pathListings = new InstallTransactionEngine.StablePathListings();
         foreach (var file in contract.Files
                      .OrderByDescending(file => file.Length).ThenBy(file => file.Path, StringComparer.Ordinal))
         {

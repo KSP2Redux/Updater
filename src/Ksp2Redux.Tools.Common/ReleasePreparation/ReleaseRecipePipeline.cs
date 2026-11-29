@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
 using LZ4ps;
 using Testably.Abstractions;
@@ -101,7 +102,12 @@ public partial class ReleaseRecipePipeline
     /// <returns>The recipe input contract with the original directory layout.</returns>
     public static StockBaselineManifest GetRecipeInputContract(ReleaseRecipeManifest manifest, StockBaselineManifest sourceContract,
         IReadOnlySet<string>? retainedTargetPaths = null)
-        => RecipeInputContract(SelectVariant(manifest, sourceContract), sourceContract, retainedTargetPaths);
+    {
+        var variant = SelectVariant(manifest, sourceContract);
+        bool RequiresTarget(string path) => retainedTargetPaths?.Contains(path) != true;
+        var sources = MatchingSources(variant.Files.Where(file => RequiresTarget(file.Path)));
+        return RecipeInputContract(variant, sourceContract, sources.Keys, RequiresTarget);
+    }
 
     /// <summary>
     /// Publish a complete frozen target and supported baseline variants into a new local directory.
@@ -424,36 +430,44 @@ public partial class ReleaseRecipePipeline
     /// <param name="stageRoot">An absent stage directory with an existing parent.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <param name="retainedTargetPaths">Target paths independently verified and retained by the caller, if any.</param>
+    /// <param name="progress">The optional phase and file progress receiver.</param>
     /// <returns>The verified complete target manifest.</returns>
     public StockBaselineManifest PrepareDownloaded(string releaseFile, string expectedArtifactSha256,
         string expectedTargetSha256, IReadOnlyList<string?> packFiles, string sourceRoot, StockBaselineManifest sourceContract,
-        string stageRoot, CancellationToken ct = default, IReadOnlySet<string>? retainedTargetPaths = null)
+        string stageRoot, CancellationToken ct = default, IReadOnlySet<string>? retainedTargetPaths = null,
+        Action<string>? progress = null)
     {
         ct.ThrowIfCancellationRequested();
         return Prepare(Root(releaseFile), expectedArtifactSha256, expectedTargetSha256, sourceRoot, sourceContract,
-            stageRoot, null, packFiles.ToArray(), false, ct, retainedTargetPaths: retainedTargetPaths);
+            stageRoot, null, packFiles.ToArray(), false, ct, retainedTargetPaths: retainedTargetPaths, progress: progress);
     }
 
     /// <summary>
-    /// Reconstruct a target from verified downloads and an isolated projection of a verified stock archive.
+    /// Reconstruct a target from verified downloads and the files used by the selected recipes.
     /// </summary>
+    /// <remarks>
+    /// The caller verifies complete source coverage independently. For an installed generation, the
+    /// transaction must bind retained paths to that generation and independently verify the result.
+    /// </remarks>
     /// <param name="releaseFile">The canonical path to the downloaded release manifest.</param>
     /// <param name="expectedArtifactSha256">The expected manifest digest from the release feed.</param>
     /// <param name="expectedTargetSha256">The expected target contract digest from the release feed.</param>
     /// <param name="packFiles">The pack paths in manifest order. Unneeded packs may be null.</param>
-    /// <param name="sourceRoot">The isolated recipe inputs extracted after verifying complete stock coverage.</param>
+    /// <param name="sourceRoot">The projected stock tree or the independently verified installed generation.</param>
     /// <param name="sourceContract">The independently expected complete stock contract used to select the recipe.</param>
     /// <param name="stageRoot">An absent stage directory with an existing parent.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <param name="retainedTargetPaths">Target paths independently verified and retained by the caller, if any.</param>
+    /// <param name="progress">The optional phase and file progress receiver.</param>
     /// <returns>The verified complete target manifest.</returns>
     public StockBaselineManifest PrepareDownloadedFromRecipeInputs(string releaseFile, string expectedArtifactSha256,
         string expectedTargetSha256, IReadOnlyList<string?> packFiles, string sourceRoot, StockBaselineManifest sourceContract,
-        string stageRoot, CancellationToken ct = default, IReadOnlySet<string>? retainedTargetPaths = null)
+        string stageRoot, CancellationToken ct = default, IReadOnlySet<string>? retainedTargetPaths = null,
+        Action<string>? progress = null)
     {
         ct.ThrowIfCancellationRequested();
         return Prepare(Root(releaseFile), expectedArtifactSha256, expectedTargetSha256, sourceRoot, sourceContract,
-            stageRoot, null, packFiles.ToArray(), false, ct, recipeInputsOnly: true, retainedTargetPaths: retainedTargetPaths);
+            stageRoot, null, packFiles.ToArray(), false, ct, recipeInputsOnly: true, retainedTargetPaths: retainedTargetPaths, progress: progress);
     }
 
     /// <summary>
@@ -514,7 +528,7 @@ public partial class ReleaseRecipePipeline
     private StockBaselineManifest Prepare(string releaseFile, string expectedArtifactSha256,
         string expectedTargetSha256, string sourceRoot, StockBaselineManifest sourceContract, string stageRoot,
         string? artifactRoot, string?[]? packFiles, bool stageChangesOnly, CancellationToken ct, bool recipeInputsOnly = false,
-        IReadOnlySet<string>? retainedTargetPaths = null)
+        IReadOnlySet<string>? retainedTargetPaths = null, Action<string>? progress = null)
     {
         using var preparationTime = RecipePerformance.Measure("prepare-inclusive");
         sourceRoot = Root(sourceRoot);
@@ -525,6 +539,10 @@ public partial class ReleaseRecipePipeline
         var selected = SelectVariant(manifest, sourceContract);
         var staged = stageChangesOnly ? UpdateStageContract(target, sourceContract)
             : retainedTargetPaths is null ? target : RetainedStageContract(target, retainedTargetPaths);
+        var stagedPaths = staged.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+        var recipes = selected.Files.Where(file => stagedPaths.Contains(file.Path))
+            .ToDictionary(file => file.Path, StringComparer.Ordinal);
+        var matchingSources = MatchingSources(recipes.Values);
         if (packFiles is not null)
         {
             if (packFiles.Length != manifest.Packs.Count || RequiredPacks(manifest, selected, retainedTargetPaths).Any(index => packFiles[index] is null))
@@ -533,12 +551,15 @@ public partial class ReleaseRecipePipeline
         }
         string GetPackPath(int index) => packFiles is null ? PackPath(artifactRoot!, index) :
             packFiles[index] ?? throw new InvalidDataException("Required release pack was not downloaded.");
-        var matchingPaths = selected.Sources.Select(binding => binding.Path).ToHashSet(StringComparer.Ordinal);
-        var sourceListings = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        using var checkingInputs = InstallProgressClock.TrackActivity("Checking release packs and recipe inputs");
+        var matchingPaths = matchingSources.Keys.Select(index => selected.Sources[index].Path).ToHashSet(StringComparer.Ordinal);
+        var sourceListings = new InstallTransactionEngine.StablePathListings();
         var otherPaths = sourceContract.Files.Where(file => !matchingPaths.Contains(file.Path))
             .Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
         using (RecipePerformance.Measure("source-tree-path-validation"))
-            ValidateTree(sourceRoot, recipeInputsOnly ? RecipeInputContract(selected, sourceContract, retainedTargetPaths) : sourceContract, ct, otherPaths, sourceListings);
+            ValidateTree(sourceRoot, recipeInputsOnly
+                ? RecipeInputContract(selected, sourceContract, matchingSources.Keys, stagedPaths.Contains)
+                : sourceContract, ct, otherPaths, sourceListings);
         for (int index = 0; index < manifest.Packs.Count; index++)
         {
             using var packTime = RecipePerformance.Measure("pack-verification");
@@ -548,32 +569,27 @@ public partial class ReleaseRecipePipeline
             Verify(pack, manifest.Packs[index].Length, manifest.Packs[index].Sha256, ct);
         }
         using var nativePool = new NativeSourcePool(this, sourceListings);
-        var sources = new List<Stream>();
+        var sources = new List<Stream>(matchingSources.Count);
+        var descriptors = new List<BundleRecipeSource>(matchingSources.Count);
+        var sourceOrder = new Dictionary<int, int>(matchingSources.Count);
         bool stageCreated = false;
         try
         {
             var verifiedNativeSources = new Dictionary<Stream, string>();
             var sourceFiles = sourceContract.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
-            foreach (var binding in selected.Sources)
+            foreach (int index in matchingSources.Keys.Order())
             {
                 using var sourceTime = RecipePerformance.Measure("source-verification-before");
+                var binding = selected.Sources[index];
                 var expected = sourceFiles[binding.Path];
                 Stream input = nativePool.Create(Child(sourceRoot, binding.Path, sourceListings), expected.Length);
+                sourceOrder.Add(index, sources.Count);
                 sources.Add(input);
+                descriptors.Add(matchingSources[index]);
                 Verify(input, expected.Length, expected.Sha256, ct);
                 verifiedNativeSources.Add(input, expected.Sha256);
                 if (binding.Kind == BundleRecipeSourceKind.UnityFsData)
                     BundleRecipe.ValidateReleaseInputBounds(input);
-            }
-            var descriptors = selected.Sources.Select(binding => new BundleRecipeSource
-            {
-                Kind = BundleRecipeSourceKind.RawFile, Length = sourceFiles[binding.Path].Length,
-                DataLength = sourceFiles[binding.Path].Length, Sha256 = sourceFiles[binding.Path].Sha256,
-            }).ToArray();
-            foreach (var file in selected.Files)
-            {
-                for (int index = 0; index < file.Recipe.Sources.Count; index++)
-                    descriptors[file.SourceIndices?[index] ?? index] = file.Recipe.Sources[index];
             }
             using var decoded = new BundleRecipe.SourcePool(sources, descriptors);
             ct.ThrowIfCancellationRequested();
@@ -588,41 +604,56 @@ public partial class ReleaseRecipePipeline
                 StockArchive.FlushLinuxDirectory(_fileSystem, _fileSystem.Path.GetDirectoryName(Child(stageRoot, directory))!);
             }
             using var packReader = new PackReader(this, manifest, GetPackPath);
-            var recipes = selected.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
-            foreach (var expected in staged.Files)
+            checkingInputs?.Dispose();
+            progress?.Invoke("Recipe inputs verified. Reconstructing game files...");
+            using (var reconstruction = new FileWorkProgress("Reconstructing game files", staged.Files.Count))
+            using (RecipePerformance.Measure("install-recipe-write-target"))
             {
-                ct.ThrowIfCancellationRequested();
-                string destination = Child(stageRoot, expected.Path);
-                using Stream output = _fileSystem.File.Open(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
-                if (selected.ExactCopies?.TryGetValue(expected.Path, out string? sourcePath) == true)
+                foreach (var expected in staged.Files)
                 {
-                    using Stream input = OpenChildRead(sourceRoot, sourcePath);
-                    CopyExactFile(input, output, expected.Length, ct);
+                    ct.ThrowIfCancellationRequested();
+                    using var item = reconstruction.BeginFile();
+                    string destination = Child(stageRoot, expected.Path);
+                    using Stream output = _fileSystem.File.Open(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                    if (selected.ExactCopies?.TryGetValue(expected.Path, out string? sourcePath) == true)
+                    {
+                        using Stream input = OpenChildRead(sourceRoot, sourcePath);
+                        CopyExactFile(input, output, expected.Length, ct);
+                    }
+                    else
+                    {
+                        var file = recipes[expected.Path];
+                        using var payload = new ReleasePayloadStream(packReader, manifest, file.PayloadChunks, ct);
+                        var indices = (file.SourceIndices ?? Enumerable.Range(0, file.Recipe.Sources.Count))
+                            .Select(index => sourceOrder[index]).ToArray();
+                        file.Recipe.ReconstructPinned(indices.Select(index => sources[index]).ToArray(), payload, output,
+                            verifiedNativeSources, indices.Select(index => decoded.Data[index]).ToArray());
+                    }
+                    output.Flush();
+                    if (expected.UnixMode is not null)
+                        StockArchive.ApplyUnixPermissions(_fileSystem, destination, expected.UnixMode.Value);
+                    StockArchive.FlushLinuxDirectory(_fileSystem, _fileSystem.Path.GetDirectoryName(destination)!);
+                    item.Complete();
                 }
-                else
-                {
-                    var file = recipes[expected.Path];
-                    using var payload = new ReleasePayloadStream(packReader, manifest, file.PayloadChunks, ct);
-                    int[] indices = file.SourceIndices ?? Enumerable.Range(0, sources.Count).ToArray();
-                    file.Recipe.ReconstructPinned(indices.Select(index => sources[index]).ToArray(), payload, output,
-                        verifiedNativeSources, indices.Select(index => decoded.Data[index]).ToArray());
-                }
-                output.Flush();
-                if (expected.UnixMode is not null)
-                    StockArchive.ApplyUnixPermissions(_fileSystem, destination, expected.UnixMode.Value);
-                StockArchive.FlushLinuxDirectory(_fileSystem, _fileSystem.Path.GetDirectoryName(destination)!);
             }
-            // Recheck complete native identities after reconstruction. Reopened ranges never replace
-            // source contract authentication or the independent output and complete stage hashes.
+            progress?.Invoke("Reconstruction complete. Rechecking recipe sources...");
+            using var sourcesProgress = new FileWorkProgress("Rechecking recipe sources", sources.Count);
+            // Recheck the native sources read during reconstruction, including ones reopened by the pool.
             for (int index = 0; index < sources.Count; index++)
             {
+                using var item = sourcesProgress.BeginFile();
                 using var sourceTime = RecipePerformance.Measure("source-verification-after");
-                var expected = sourceFiles[selected.Sources[index].Path];
+                var expected = descriptors[index];
                 Verify(sources[index], expected.Length, expected.Sha256, ct);
+                item.Complete();
             }
+            sourcesProgress.Dispose();
+            progress?.Invoke("Recipe sources verified. Verifying the staged game files...");
             using (RecipePerformance.Measure("final-stage-verification"))
-                ValidateTree(stageRoot, staged, ct, pathListings: new Dictionary<string, string[]>(StringComparer.Ordinal));
+                ValidateTree(stageRoot, staged, ct, pathListings: new InstallTransactionEngine.StablePathListings(),
+                    progressPhase: "Verifying the staged game files");
             ct.ThrowIfCancellationRequested();
+            progress?.Invoke("The staged game files are verified.");
             return target;
         }
         catch (Exception error)
@@ -660,12 +691,25 @@ public partial class ReleaseRecipePipeline
             ?? throw new InvalidDataException("No recipe variant supports the independently expected baseline.");
     }
 
-    private static StockBaselineManifest RecipeInputContract(ReleaseRecipeVariant variant, StockBaselineManifest sourceContract,
-        IReadOnlySet<string>? retainedTargetPaths)
+    private static Dictionary<int, BundleRecipeSource> MatchingSources(IEnumerable<ReleaseFileRecipe> recipes)
     {
-        var paths = variant.Sources.Select(source => source.Path).ToHashSet(StringComparer.Ordinal);
+        var sources = new Dictionary<int, BundleRecipeSource>();
+        foreach (var file in recipes)
+        {
+            for (int index = 0; index < file.Recipe.Sources.Count; index++)
+            {
+                sources[file.SourceIndices?[index] ?? index] = file.Recipe.Sources[index];
+            }
+        }
+        return sources;
+    }
+
+    private static StockBaselineManifest RecipeInputContract(ReleaseRecipeVariant variant, StockBaselineManifest sourceContract,
+        IEnumerable<int> sourceIndices, Func<string, bool> requiresTarget)
+    {
+        var paths = sourceIndices.Select(index => variant.Sources[index].Path).ToHashSet(StringComparer.Ordinal);
         if (variant.ExactCopies is { } exactCopies)
-            paths.UnionWith(exactCopies.Where(copy => retainedTargetPaths?.Contains(copy.Key) != true).Select(copy => copy.Value));
+            paths.UnionWith(exactCopies.Where(copy => requiresTarget(copy.Key)).Select(copy => copy.Value));
         return new StockBaselineManifest(sourceContract.BaselineIdentity, sourceContract.Provenance,
             sourceContract.Files.Where(file => paths.Contains(file.Path)), sourceContract.Directories,
             sourceContract.HasUnixMetadata ? sourceContract.UnixDirectoryModes : null);
@@ -796,7 +840,8 @@ public partial class ReleaseRecipePipeline
     }
 
     private void ValidateTree(string root, StockBaselineManifest contract, CancellationToken ct,
-        IReadOnlySet<string>? hashPaths = null, Dictionary<string, string[]>? pathListings = null)
+        IReadOnlySet<string>? hashPaths = null, InstallTransactionEngine.StablePathListings? pathListings = null,
+        string? progressPhase = null)
     {
         new StockArchiveLimits().Validate(contract);
         _pathValidator.ValidateControlledPath(Root(root));
@@ -808,9 +853,11 @@ public partial class ReleaseRecipePipeline
             if (contract.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fileSystem, Child(root, directory), contract.UnixDirectoryModes[directory]))
                 throw new InvalidDataException("Release tree directory permissions differ from its contract.");
         }
+        using var files = progressPhase is null ? null : new FileWorkProgress(progressPhase, contract.Files.Count);
         foreach (var file in contract.Files)
         {
             ct.ThrowIfCancellationRequested();
+            using var item = files?.BeginFile() ?? default;
             using Stream input = OpenChildRead(root, file.Path, pathListings);
             if (hashPaths is null || hashPaths.Contains(file.Path))
                 Verify(input, file.Length, file.Sha256, ct);
@@ -818,6 +865,7 @@ public partial class ReleaseRecipePipeline
                 throw new InvalidDataException("Release input length or SHA-256 mismatch.");
             if (file.UnixMode is not null && !StockArchive.UnixPermissionsMatch(_fileSystem, Child(root, file.Path), file.UnixMode.Value))
                 throw new InvalidDataException("Release tree file permissions differ from its contract.");
+            item.Complete();
         }
     }
 
@@ -938,7 +986,7 @@ public partial class ReleaseRecipePipeline
         return full;
     }
 
-    private string Child(string root, string relative, Dictionary<string, string[]>? pathListings = null)
+    private string Child(string root, string relative, InstallTransactionEngine.StablePathListings? pathListings = null)
     {
         string normalized = StockBaselineManifest.NormalizePath(relative);
         string full = _fileSystem.Path.Combine(root, normalized.Replace('/', _fileSystem.Path.DirectorySeparatorChar));
@@ -974,7 +1022,7 @@ public partial class ReleaseRecipePipeline
         }
     }
 
-    private Stream OpenRead(string path, Dictionary<string, string[]>? pathListings = null)
+    private Stream OpenRead(string path, InstallTransactionEngine.StablePathListings? pathListings = null)
     {
         using (RecipePerformance.Measure("controlled-path-validation"))
         {
@@ -986,7 +1034,7 @@ public partial class ReleaseRecipePipeline
         return _fileSystem.File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
-    private Stream OpenChildRead(string root, string relative, Dictionary<string, string[]>? pathListings = null)
+    private Stream OpenChildRead(string root, string relative, InstallTransactionEngine.StablePathListings? pathListings = null)
     {
         // Child performs the complete native path validation immediately before opening.
         // Calling OpenRead here would repeat every leaf identity and stream check.

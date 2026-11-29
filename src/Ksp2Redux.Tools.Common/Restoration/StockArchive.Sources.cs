@@ -3,6 +3,8 @@ using System.IO.Compression;
 using System.Text;
 using System.Runtime.InteropServices;
 using Ksp2Redux.Tools.BundleConversion;
+using Ksp2Redux.Tools.BundleConversion.Bundles;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Common.Wrappers;
 
@@ -430,12 +432,14 @@ public partial class StockArchive
                 entry.ExternalAttributes = ((0x4000 | expected.UnixDirectoryModes[directory]) << 16) | 0x10;
         }
         var buffer = new byte[_limits.BufferBytes];
-        var compression = _compressEntries ? CompressionLevel.Fastest : CompressionLevel.NoCompression;
+        using var fileProgress = new FileWorkProgress("Writing the stock recovery ZIP", expected.Files.Count);
         foreach (StockBaselineFile file in expected.Files)
         {
             ct.ThrowIfCancellationRequested();
+            using var item = fileProgress.BeginFile();
             using (Stream source = openSource(file))
             {
+                var compression = await SelectStockCompressionAsync(source, file, buffer, ct);
                 IZipArchiveEntry entry = archive.CreateEntry(file.Path, compression);
                 if (file.UnixMode is not null)
                     entry.ExternalAttributes = (0x8000 | file.UnixMode.Value) << 16;
@@ -443,6 +447,44 @@ public partial class StockArchive
                 await CopyVerifiedAsync(source, content, file, buffer, ct);
             }
             afterFile?.Invoke(file);
+            item.Complete();
+        }
+    }
+
+    private async ValueTask<CompressionLevel> SelectStockCompressionAsync(Stream source, StockBaselineFile file,
+        byte[] buffer, CancellationToken ct)
+    {
+        if (!_compressEntries)
+            return CompressionLevel.NoCompression;
+        if (source.CanSeek && file.Path.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase) &&
+            BundleRecipe.HasLz4HcBlocks(source))
+            return CompressionLevel.NoCompression;
+        const int sampleBytes = 16 * 1024;
+        if (!source.CanSeek || file.Length < 4 * sampleBytes || buffer.Length < sampleBytes ||
+            !(file.Path.EndsWith(".wem", StringComparison.OrdinalIgnoreCase) ||
+              file.Path.EndsWith(".bnk", StringComparison.OrdinalIgnoreCase)))
+            return CompressionLevel.Fastest;
+
+        // Sample inside the payload so a small header does not decide how an audio bank is stored.
+        long start = source.Position;
+        try
+        {
+            using var compressed = new MemoryStream();
+            using (var deflate = new DeflateStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                source.Position = start + file.Length / 4;
+                await source.ReadExactlyAsync(buffer.AsMemory(0, sampleBytes), ct);
+                deflate.Write(buffer, 0, sampleBytes);
+                source.Position = start + file.Length * 3 / 4;
+                await source.ReadExactlyAsync(buffer.AsMemory(0, sampleBytes), ct);
+                deflate.Write(buffer, 0, sampleBytes);
+            }
+            return compressed.Length * 100 >= 2L * sampleBytes * 99
+                ? CompressionLevel.NoCompression : CompressionLevel.Fastest;
+        }
+        finally
+        {
+            source.Position = start;
         }
     }
 

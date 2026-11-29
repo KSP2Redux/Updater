@@ -788,6 +788,10 @@ Make sure the game isn't running, then try again.</value>
     <value>The launcher is changing your game files. Closing now would leave KSP2 half updated. Cancel the install on the Home tab, or wait for it to finish, then close the launcher.</value>
     <comment>Shown when the window is closed while an install, uninstall or restore is running.</comment>
   </data>
+  <data name="Home.Cleanup.BeforeClose" xml:space="preserve">
+    <value>Finishing install cleanup before closing.</value>
+    <comment>Notification when closing the launcher waits for cleanup of a committed install.</comment>
+  </data>
   <data name="Settings.UninstallRedux.Confirm" xml:space="preserve">
     <value>Are you sure you want to uninstall Redux?</value>
     <comment>Yes/No question before Redux is removed.</comment>
@@ -1582,9 +1586,21 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Put back Steam's copies of {0} stock bundles.</value>
     <comment>Line in the install log. {0} = the number of bundles.</comment>
   </data>
-  <data name="Sidebar.RepairButton" xml:space="preserve">
-    <value>Repair to selected version</value>
-    <comment>Button below the version selector. Repairs an existing managed game using the selected release.</comment>
+  <data name="Install.Repair.Button" xml:space="preserve">
+    <value>Repair game files</value>
+    <comment>Button in install profile settings and in the Home recovery notice.</comment>
+  </data>
+  <data name="Install.Repair.Tooltip" xml:space="preserve">
+    <value>Restores missing or changed game files for the installed version. If that release is unavailable, you can choose another version and confirm the switch.</value>
+    <comment>Tooltip on the repair action for a managed game installation.</comment>
+  </data>
+  <data name="Home.Repair.FilesChanged" xml:space="preserve">
+    <value>Some game files are missing or have changed. You can repair them from Home.</value>
+    <comment>Shown after managed game-file verification finds missing or changed files. The repair action is nearby.</comment>
+  </data>
+  <data name="Home.Repair.SwitchVersion" xml:space="preserve">
+    <value>The launcher can't repair installed release {0} ({1}). Repair will install release {2} ({3}) instead. Continue?</value>
+    <comment>Confirmation for repair when the installed release is unavailable. {0} and {1} are the installed version and channel. {2} and {3} are the selected version and channel.</comment>
   </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <comment>Shown when restored legacy files fail the pinned stock hash check.</comment>
@@ -1593,5 +1609,49 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
     <value>The installation changed before the legacy upgrade started. Refresh the release list and retry.</value>
     <comment>Shown when another installation job created a full-source catalog before a queued legacy upgrade acquired its reservation.</comment>
+  </data>
+  <data name="Install.Preparation.CheckingStock" xml:space="preserve">
+    <value>Checking the original game files on disk...</value>
+    <comment>Install log message while checking the original stock game.</comment>
+  </data>
+  <data name="Install.Preparation.PreparingStock" xml:space="preserve">
+    <value>Release manifest verified. Preparing local game files before fetching release packs...</value>
+    <comment>Install log message after reading the release recipe and before preparing the local source files.</comment>
+  </data>
+  <data name="Install.Preparation.PopulatingStockCache" xml:space="preserve">
+    <value>Preparing the stock cache on disk ({0:N0} files to check or copy)...</value>
+    <comment>Install log message before preparing the stock cache. {0} = total files to inspect.</comment>
+  </data>
+  <data name="Install.Preparation.RestoringPrepatchCopy" xml:space="preserve">
+    <value>Restoring the prepatch working copy from a local backup...</value>
+    <comment>Install log message while restoring the prepatch working copy from a local ZIP.</comment>
+  </data>
+  <data name="Install.Preparation.CopyingPrepatchStock" xml:space="preserve">
+    <value>Copying and verifying {0:N0} stock files for prepatch...</value>
+    <comment>Install log message before copying the stock files for prepatch. {0} = total files.</comment>
+  </data>
+  <data name="Install.Preparation.VerifyingPrepatch" xml:space="preserve">
+    <value>Verifying the prepatched stock files on disk...</value>
+    <comment>Install log message while verifying the prepatch working copy.</comment>
+  </data>
+  <data name="Install.Preparation.ReleasePacks" xml:space="preserve">
+    <value>Fetching release packs and reusing cached packs where available...</value>
+    <comment>Install log message before fetching the release recipe's payload packs.</comment>
+  </data>
+  <data name="Install.Preparation.PacksReady" xml:space="preserve">
+    <value>Release packs ready ({0:N0}). Reconstructing and verifying the release files on disk...</value>
+    <comment>Install log message on completion of pack preparation, including cached packs. {0} = pack count.</comment>
+  </data>
+  <data name="Install.Preparation.PacksReadyWithBackup" xml:space="preserve">
+    <value>Release packs ready ({0:N0}). Preparing the recovery ZIP alongside release reconstruction...</value>
+    <comment>Install log message before concurrent recovery ZIP creation and release reconstruction. {0} = pack count.</comment>
+  </data>
+  <data name="Install.Preparation.ReconstructingWithBackup" xml:space="preserve">
+    <value>Preparing the recovery ZIP alongside release reconstruction...</value>
+    <comment>Install log message before concurrent recovery ZIP creation and a release reconstruction that needs no packs.</comment>
+  </data>
+  <data name="Install.Preparation.Reconstructing" xml:space="preserve">
+    <value>Reconstructing and verifying the release files on disk...</value>
+    <comment>Install log message while reconstructing and verifying the release on disk.</comment>
   </data>
 </root>

@@ -100,7 +100,8 @@ public static class InstallWorkflow
                     line => log(line.English),
                     download,
                     steps,
-                    cancellationToken));
+                    cancellationToken),
+                showPlainCounters: !plan.IsFullSource);
         }
         catch (OperationCanceledException)
         {

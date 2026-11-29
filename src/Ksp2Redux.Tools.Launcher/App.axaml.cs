@@ -8,6 +8,7 @@ using Ksp2Redux.Tools.Launcher.Controls;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
+using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.ViewModels;
 using Ksp2Redux.Tools.Launcher.Views;
 using Microsoft.Extensions.DependencyInjection;
@@ -72,14 +73,23 @@ public partial class App(IServiceProvider? serviceProvider = null) : Application
             localization.SetLanguage(_serviceProvider.GetRequiredService<ILauncherConfigService>().Config.Language);
             _ = UpdateTranslationsAsync(translationUpdates, log);
 
+            var cleanup = _serviceProvider.GetService<InstallCleanupQueue>();
+            var coordinator = _serviceProvider.GetService<IFullSourceInstallationService>() as FullSourceInstallationService;
             var mainWindow = new MainWindow
             {
-                DataContext = _serviceProvider.GetRequiredService<MainWindowViewModel>()
+                DataContext = _serviceProvider.GetRequiredService<MainWindowViewModel>(),
+                InstallCleanup = cleanup,
+                RetryInstallCleanup = coordinator is null ? null : coordinator.QueueUnfinishedPayloadRetirement
             };
-            mainWindow.Opened += (_, _) => log.Info($"Main window opened with transparency level {mainWindow.ActualTransparencyLevel}.");
+            mainWindow.Opened += (_, _) =>
+            {
+                log.Info($"Main window opened with transparency level {mainWindow.ActualTransparencyLevel}.");
+                coordinator?.QueueUnfinishedPayloadRetirement();
+            };
             desktop.MainWindow = mainWindow;
             desktop.Exit += (_, _) =>
             {
+                cleanup?.DrainAsync().GetAwaiter().GetResult();
                 log.Info("Launcher exiting.");
                 AvaloniaLogSink.Target = null;
                 (log as IDisposable)?.Dispose();
