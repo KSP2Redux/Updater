@@ -143,7 +143,11 @@ public partial class FullSourceInstallationServiceTest
         var verifier = new Mock<IFullSourcePreparationService>(MockBehavior.Strict);
         verifier.Setup(service => service.VerifyTargetAsync(It.IsAny<FullSourcePreparedTarget>(), It.IsAny<CancellationToken>()))
             .Returns((FullSourcePreparedTarget candidate, CancellationToken _) =>
-                candidate == target2 || candidate == target3 ? Task.CompletedTask : Task.FromException(new InvalidDataException("Independent test authority rejects target.")));
+            {
+                var prepared = candidate with { MayConsumeSource = false };
+                return prepared == target2 || prepared == target3
+                    ? Task.CompletedTask : Task.FromException(new InvalidDataException("Independent test authority rejects target."));
+            });
         verifier.Setup(service => service.VerifyStockAsync(It.IsAny<FullSourceStockPreparation>(), It.IsAny<CancellationToken>()))
             .Returns((FullSourceStockPreparation candidate, CancellationToken _) =>
                 candidate == preparation ? Task.CompletedTask : Task.FromException(new InvalidDataException("Independent test authority rejects stock.")));

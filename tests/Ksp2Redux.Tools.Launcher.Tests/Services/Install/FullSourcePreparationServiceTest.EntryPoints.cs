@@ -18,6 +18,7 @@ using Ksp2Redux.Tools.Launcher.Services.Steam;
 using Ksp2Redux.Tools.Launcher.ViewModels.Home;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using Spectre.Console.Testing;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
@@ -153,12 +154,15 @@ public partial class FullSourcePreparationServiceTest
         Fixture fixture = Create();
         AddUnavailableFeed(fixture);
         using var output = new StringWriter();
-        var context = new CliContext(Services(fixture), new CliOutput(output, isJson: true));
+        var progress = new TestConsole();
+        var context = new CliContext(Services(fixture),
+            new CliOutput(output, true, CliCapabilities.Detect(ColorMode.Always, isJson: true, isVerbose: false), null, progress));
         Assert.That(await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
         {
             Operation = "apply", Release = RELEASE_ID, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
         }), Is.Zero, output.ToString());
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+        Assert.That(progress.Output, Does.Contain("Preparing local game files").And.Contain("Release packs ready"));
     }
 
     /// <summary>

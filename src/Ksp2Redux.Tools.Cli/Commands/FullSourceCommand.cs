@@ -1,6 +1,5 @@
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
-using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 
 namespace Ksp2Redux.Tools.Cli.Commands;
@@ -47,44 +46,10 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
                 using var qos = InstallQualityOfService.Acquire(context.LogService);
                 string channel = settings.Channel ?? entry.ReleaseChannel;
                 bool repair = settings.Operation == "repair";
-                bool hasCatalog = coordinator.HasCatalog(installRoot);
-                if (!hasCatalog && !repair && context.FileSystem.File.Exists(context.FileSystem.Path.Combine(installRoot, "uninstall.zip")))
-                {
-                    var selected = await context.FullSourcePreparationService.ResolveInstallPlanAsync(settings.Release, channel, cancellationToken);
-                    await context.InstallPlanService.ApplyToFolder(selected, installRoot,
-                        line => context.Output.Progress(line.English), (_, _) => { }, (_, _) => { }, cancellationToken);
-                    status = coordinator.Reconcile(entry.Id, installRoot);
-                    break;
-                }
-                FullSourcePreparedTarget target;
-                FullSourceStockPreparation? stock = null;
-                if (!hasCatalog)
-                {
-                    if (repair)
-                        throw new InvalidDataException("Initial full-source conversion requires independently verified stock and ownership.");
-                    (target, stock) = await context.FullSourcePreparationService.FetchInitialInstallAsync(settings.Release,
-                        channel, null, entry.Id, cancellationToken);
-                }
-                else if (repair)
-                {
-                    target = await context.FullSourcePreparationService.FetchRepairTargetAsync(settings.Release, channel, null,
-                        entry.Id, cancellationToken);
-                }
-                else if (coordinator.GetPublishedIdentity(entry.Id) is { } installed)
-                {
-                    target = await context.FullSourcePreparationService.FetchTargetForInstalledReleaseAsync(settings.Release,
-                        channel, null, entry.Id, installed, cancellationToken);
-                }
-                else
-                {
-                    target = await context.FullSourcePreparationService.FetchTargetAsync(settings.Release, channel, cancellationToken);
-                }
-                var plan = new InstallPlan
-                {
-                    FullSourceInstallationId = entry.Id, FullSourceTarget = target,
-                    FullSourceStock = stock,
-                    IsFullSourceRepair = repair
-                };
+                if (repair && !coordinator.HasCatalog(installRoot))
+                    throw new InvalidDataException("Initial full-source conversion requires independently verified stock and ownership.");
+                var plan = await context.FullSourcePreparationService.ResolveInstallPlanAsync(settings.Release, channel,
+                    cancellationToken, repair);
                 await context.InstallPlanService.ApplyToFolder(plan, installRoot,
                     line => context.Output.Progress(line.English), (_, _) => { }, (_, _) => { }, cancellationToken);
                 status = coordinator.Reconcile(entry.Id, installRoot);

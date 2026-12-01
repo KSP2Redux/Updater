@@ -836,7 +836,7 @@ public partial class HomeTabViewModel : ViewModelBase
         _ksp2InstallService.TryLoadKsp2Install();
         var ksp2 = _ksp2InstallService.Ksp2;
         var selectedVersion = SelectedVersion;
-        if (ksp2 is null || (!repair && selectedVersion is null) || await BlockIfLauncherInsideInstallDir(ksp2))
+        if (ksp2 is null || await BlockIfLauncherInsideInstallDir(ksp2) || (!repair && selectedVersion is null))
             return;
         var repairPlan = repair ? GetRepairPlan(ksp2) : null;
         if (repair && (repairPlan is null || !await ConfirmRepairVersionSwitch(ksp2, repairPlan)))

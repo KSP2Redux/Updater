@@ -115,7 +115,7 @@ public record FullSourceStockPreparation(StockBaselineManifest Stock, string Sou
 public interface IFullSourcePreparationService
 {
     /// <summary>Authenticate a release selector without preparing installation bytes.</summary>
-    Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct);
+    Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct, bool repair = false);
 
     /// <summary>
     /// Prepare original storefront input and independently established initial ownership for a configured identity.
@@ -258,7 +258,7 @@ public interface IFullSourcePreparationService
 public class UnavailableFullSourcePreparationService : IFullSourcePreparationService
 {
     /// <inheritdoc />
-    public Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct) =>
+    public Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct, bool repair = false) =>
         throw new NotSupportedException("Authenticated full-source release fetching is not configured.");
 
     /// <inheritdoc />

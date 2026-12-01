@@ -132,7 +132,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     /// <inheritdoc />
-    public async Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct)
+    public async Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct, bool repair = false)
     {
         EnsureSupported();
         var release = await ResolveAsync(releaseId, channel, ct);
@@ -140,6 +140,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             FullSourceReleaseId = releaseId, FullSourceChannel = channel,
             FullSourceVersion = release.Descriptor.Version,
+            IsFullSourceRepair = repair,
             FullSourceManifestSha256 = release.Descriptor.GetNormalizedTargetManifestSha256(),
             FullSourcePublishedManifestSha256 = release.Descriptor.TargetManifestSha256,
             FullSourceFeed = release.Feed.SnapshotAuthority()
