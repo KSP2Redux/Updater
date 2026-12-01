@@ -376,14 +376,17 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 throw new InvalidDataException("Prepared target retention does not belong to this installation and generation.");
         }
         bool fullPreparedStage = target.InstalledBaseline is null && retention is null;
+        bool portableLinuxRelease = _os.IsLinux() && !target.Manifest.HasUnixMetadata;
         if (fullPreparedStage && verifiedStage is null)
-            VerifyTree(target.SourceRoot, target.Manifest, ct);
+            VerifyTree(target.SourceRoot, target.Manifest, ct, portableSource: portableLinuxRelease);
         bool isInitialConversion = catalog is null;
         if (catalog is null)
         {
             if (repair || stock is null)
                 throw new InvalidDataException("Initial full-source conversion requires independently verified stock and ownership.");
             bool adoptComplete = await VerifyStockPreparationAsync(entry, stock, ct).ConfigureAwait(false);
+            if (portableLinuxRelease)
+                stock = AddStockPermissions(entry, stock, ct);
             if (Exists(_fs.Path.Combine(Root(entry), "uninstall.zip")) && stock.ExistingArchive is null)
                 throw new IOException("An existing backup requires an explicit reviewed migration. It has been preserved.");
             if (stock.ExistingArchive is { } initialBackup && Exists(PreservedBackupPath(entry, initialBackup)))
@@ -397,6 +400,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         else if (stock is not null)
         {
             await VerifyStockPreparationAsync(entry, stock, ct).ConfigureAwait(false);
+            if (portableLinuxRelease)
+                stock = AddStockPermissions(entry, stock, ct);
             if (!stock.Stock.ToJson().SequenceEqual(catalog.Stock))
                 throw new InvalidDataException("Stock preparation differs from the original installation contract.");
         }
@@ -404,6 +409,19 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         StockBaselineManifest current = repair ? ObserveOwned(catalog, ct) : Manifest(catalog.Ownership);
         if (!isInitialConversion)
             VerifyTree(Root(entry), current, ct, managedInstall: !repair);
+        if (portableLinuxRelease)
+        {
+            var nativeManifest = WithLinuxInstallPermissions(target.Manifest, current);
+            target = target with
+            {
+                Manifest = nativeManifest,
+                Identity = target.Identity with
+                {
+                    PublishedManifestSha256 = target.Identity.PublishedManifestSha256 ?? target.Identity.ManifestSha256,
+                    ManifestSha256 = Digest(nativeManifest.ToJson())
+                }
+            };
+        }
         VerifyCollisions(catalog, current, target.Manifest, ct);
         StockBaselineManifest preparedLayout = target.Manifest;
         if (!fullPreparedStage)
@@ -912,12 +930,54 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             }
             return true;
         }
-        bool installedSource = _os.IsWindows() && stock.InstallationId == entry.Id && stock.SourceRoot == Root(entry);
+        bool installedSource = (_os.IsWindows() || (_os.IsLinux() && !stock.Stock.HasUnixMetadata)) &&
+                               stock.InstallationId == entry.Id && stock.SourceRoot == Root(entry);
         if (!installedSource)
             ValidateInputRoot(entry, stock.SourceRoot);
         if (!productionVerified)
             VerifyTree(stock.SourceRoot, stock.Stock, ct);
         return false;
+    }
+
+    private FullSourceStockPreparation AddStockPermissions(Ksp2InstallEntry entry, FullSourceStockPreparation stock,
+        CancellationToken ct)
+    {
+        if (stock.Stock.HasUnixMetadata)
+            return stock;
+        StockBaselineManifest WithObservedPermissions(StockBaselineManifest manifest, string root)
+        {
+            int ReadMode(string relative)
+            {
+                ct.ThrowIfCancellationRequested();
+                string path = At(root, relative);
+                _engine.ValidateControlledPath(path);
+                return StockArchive.ReadUnixPermissions(_fs, path)
+                    ?? throw new InvalidDataException("Linux stock permissions could not be read.");
+            }
+            return new StockBaselineManifest(manifest.BaselineIdentity, manifest.Provenance,
+                manifest.Files.Select(file => file with { UnixMode = ReadMode(file.Path) }), manifest.Directories,
+                manifest.Directories.ToDictionary(path => path, ReadMode, StringComparer.Ordinal));
+        }
+
+        var archiveStock = WithObservedPermissions(stock.Stock, stock.SourceRoot);
+        var owned = stock.SourceRoot == Root(entry) && stock.Stock.Files.SequenceEqual(stock.CurrentOwned.Files)
+            ? archiveStock
+            : WithObservedPermissions(stock.CurrentOwned, Root(entry));
+        return stock with { Stock = archiveStock, CurrentOwned = owned };
+    }
+
+    private static StockBaselineManifest WithLinuxInstallPermissions(StockBaselineManifest target, StockBaselineManifest current)
+    {
+        const int ownerDirectoryMode = (int)(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        const int ownerFileMode = (int)(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        var modes = current.Files.ToDictionary(file => file.Path, file => file.UnixMode, StringComparer.Ordinal);
+        return new StockBaselineManifest(target.BaselineIdentity, target.Provenance,
+            target.Files.Select(file => file with
+            {
+                UnixMode = modes.GetValueOrDefault(file.Path) ??
+                    (file.Path == Ksp2Install.KSP2_EXE_NAME ? ownerDirectoryMode : ownerFileMode)
+            }), target.Directories, target.Directories.ToDictionary(path => path,
+                path => current.UnixDirectoryModes.GetValueOrDefault(path, ownerDirectoryMode), StringComparer.Ordinal));
     }
 
     private void ValidateInputRoot(Ksp2InstallEntry entry, string root)
@@ -940,9 +1000,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     internal static bool IsManagedFileMismatch(Exception failure) => failure.Data[MANAGED_FILE_MISMATCH] is true;
 
     private void VerifyTree(string root, StockBaselineManifest manifest, CancellationToken ct,
-        string phase = "Verifying files on disk", bool managedInstall = false)
+        string phase = "Verifying files on disk", bool managedInstall = false, bool portableSource = false)
     {
-        if (_os.IsLinux() && !manifest.HasUnixMetadata)
+        if (_os.IsLinux() && !manifest.HasUnixMetadata && !portableSource)
             throw new InvalidDataException("Linux generation contracts require complete version-two Unix metadata.");
         var listings = _os.IsWindows() && _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
         foreach (string directory in manifest.Directories)

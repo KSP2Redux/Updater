@@ -23,7 +23,7 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 /// <remarks>
 /// Release and baseline definitions come from fresh configured authority metadata. Local paths, archives
 /// and digests never supply authority. Recovery uses the coordinator's persisted evidence independently.
-/// One cross-process cache lease excludes concurrent preparation writers. Native preparation requires Windows.
+/// One cross-process cache lease excludes concurrent preparation writers.
 /// </remarks>
 public partial class FullSourcePreparationService : IFullSourcePreparationService
 {
@@ -157,20 +157,37 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         InstallPlan plan, Guid installationId, CancellationToken ct, Action<long, long> downloadProgress, Action<LogMessage> reportPreparation) =>
         FetchSelectedPlanCoreAsync(plan, installationId, false, null, ct, downloadProgress, reportPreparation, true);
 
+    internal async Task VerifySelectedPlanAsync(InstallPlan plan, CancellationToken ct)
+    {
+        var release = await ResolveSelectedPlanAsync(plan, ct);
+        if (ReleaseManifestValidator.GetPrepatchBaseline(release.Descriptor) is null)
+            return;
+        foreach (string distribution in release.Descriptor.PrepatchResources!.Keys)
+        {
+            using var resource = OpenVerifiedPrepatch(release.Descriptor, distribution);
+        }
+    }
+
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanCoreAsync(
         InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
         CancellationToken ct, Action<long, long>? downloadProgress, Action<LogMessage>? reportPreparation, bool prepareBackup)
+    {
+        AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
+        if (!hasCatalog)
+            return await PrepareInitialInstallAsync(release, installationId, ct, downloadProgress, reportPreparation, prepareBackup);
+        if (plan.IsFullSourceRepair)
+            return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, repair: true, reportPreparation: reportPreparation), null);
+        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, installedRelease, reportPreparation: reportPreparation), null);
+    }
+
+    private async Task<AuthorityRelease> ResolveSelectedPlanAsync(InstallPlan plan, CancellationToken ct)
     {
         EnsureSupported();
         string releaseId = plan.FullSourceReleaseId ?? throw new InvalidDataException("The plan has no release selector.");
         string channel = plan.FullSourceChannel ?? throw new InvalidDataException("The plan has no release channel.");
         AuthorityRelease release = await ResolveAsync(releaseId, channel, ct, plan.FullSourceFeed);
         plan.RequireFullSourceMatch(Identity(release));
-        if (!hasCatalog)
-            return await PrepareInitialInstallAsync(release, installationId, ct, downloadProgress, reportPreparation, prepareBackup);
-        if (plan.IsFullSourceRepair)
-            return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, repair: true, reportPreparation: reportPreparation), null);
-        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, installedRelease, reportPreparation: reportPreparation), null);
+        return release;
     }
 
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation Stock)> PrepareInitialInstallAsync(
@@ -584,7 +601,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 entry.FullSourceRetainedUnownedFiles.ToArray(), entry.FullSourceUnownedDirectories.ToArray(), entry.Id,
                 Identity(authority!), authority!.Feed.SnapshotAuthority(), pin);
         }
-        if (_os.IsWindows() && (selectedOwnership!.ToJson().AsSpan().SequenceEqual(selectedStock.ToJson()) ||
+        if (CanUseInstalledStock(selectedStock) && (selectedOwnership!.ToJson().AsSpan().SequenceEqual(selectedStock.ToJson()) ||
             await TreeMatchesAsync(root, selectedStock, ct)))
         {
             return new FullSourceStockPreparation(selectedStock, root, selectedOwnership!,
@@ -672,13 +689,16 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         if (!preparation.CurrentOwned.ToJson().AsSpan().SequenceEqual(Ownership(preparation.Stock, entry).ToJson()))
             throw new InvalidDataException("Initial stock ownership differs from its trusted contract.");
         string install = InstallRoot(entry);
-        bool installedSource = _os.IsWindows() && preparation.SourceRoot == install;
+        bool installedSource = CanUseInstalledStock(preparation.Stock) && preparation.SourceRoot == install;
         if (!installedSource && preparation.SourceRoot != BaselineRoot(preparation.Stock))
             throw new InvalidDataException("Stock source is outside its controlled baseline cache.");
         if (!await TreeMatchesAsync(preparation.SourceRoot, preparation.Stock, ct) ||
             (!installedSource && !await TreeMatchesAsync(install, preparation.CurrentOwned, ct)))
             throw new InvalidDataException("Stock or initially owned bytes differ from the independently expected baseline.");
     }
+
+    private bool CanUseInstalledStock(StockBaselineManifest stock) =>
+        _os.IsWindows() || (_os.IsLinux() && !stock.HasUnixMetadata);
 
     private async Task<AuthorityRelease> ResolvePreparedAsync(FullSourcePreparedTarget target, CancellationToken ct)
     {
@@ -890,19 +910,24 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 }
                 else
                 {
+                    string restored = At(CacheRoot(), $"restore-{Guid.NewGuid():N}");
                     try
                     {
-                        await _archive.VerifyAsync(archive, stock, ct);
+                        var archiveStock = StockArchiveContract(archive, stock, ct);
+                        await _archive.RestoreToNewDirectoryAsync(archive, archiveStock, restored, ct);
                     }
                     catch (InvalidDataException)
                     {
                         continue;
                     }
-                    string restored = At(CacheRoot(), $"restore-{Guid.NewGuid():N}");
-                    await _archive.RestoreToNewDirectoryAsync(archive, stock, restored, ct);
-                    foreach (StockBaselineFile file in stock.Files)
+                    try
                     {
-                        await CopyFileAsync(At(restored, file.Path), At(root, file.Path), file, ct);
+                        foreach (StockBaselineFile file in stock.Files)
+                            await CopyFileAsync(At(restored, file.Path), At(root, file.Path), file, ct);
+                    }
+                    finally
+                    {
+                        DeleteTrash(restored);
                     }
                 }
                 if (await TreeMatchesAsync(root, stock, ct))
@@ -924,6 +949,18 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             return new RecipeSource(stock, root);
         }
         throw new InvalidDataException("No supported complete baseline is available from verified local files, a full archive or configured Steam depot selectors.");
+    }
+
+    private StockBaselineManifest StockArchiveContract(string archive, StockBaselineManifest expected, CancellationToken ct)
+    {
+        if (!_os.IsLinux() || expected.HasUnixMetadata || _archive.ReadEmbeddedManifest(archive, ct) is not { } bytes)
+            return expected;
+        var stored = StockBaselineManifest.FromJson(bytes);
+        // The archive supplies only local permission metadata. The publisher still supplies every expected byte.
+        if (!stored.Directories.SequenceEqual(expected.Directories) ||
+            !stored.Files.Select(file => file with { UnixMode = null }).SequenceEqual(expected.Files))
+            throw new InvalidDataException("The archive does not contain the published stock file contract.");
+        return stored;
     }
 
     private async Task<IReadOnlyList<StockBaselineFile>> FindMissingCacheInputsAsync(string root,

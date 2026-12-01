@@ -18,14 +18,14 @@ public record FullSourceReleaseIdentity(string ReleaseId, string Channel, string
     string ManifestSha256, string Authentication)
 {
     /// <summary>
-    /// Gets the digest advertised by an older publisher when it differs from the normalized digest.
+    /// Gets the publisher's digest when it differs from the installed contract's digest.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PublishedManifestSha256 { get; init; }
 
-    internal bool MatchesManifestDigest(string digest) =>
-        ManifestSha256.Equals(digest, StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(PublishedManifestSha256, digest, StringComparison.OrdinalIgnoreCase);
+    internal bool MatchesManifestDigest(string? digest) => digest is not null &&
+        (ManifestSha256.Equals(digest, StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(PublishedManifestSha256, digest, StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>

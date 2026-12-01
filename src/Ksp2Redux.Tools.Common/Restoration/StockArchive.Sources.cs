@@ -108,7 +108,7 @@ public partial class StockArchive
     public IReadOnlyDictionary<string, long> GetCandidateFileLengths(string archivePath, CancellationToken ct = default)
     {
         string path = DiskPath(archivePath);
-        ValidateRecoveryPath(path);
+        ValidateRecoveryPath(path, allowLinux: true);
         EnsureSafePath(path, false);
         using FileSystemStream input = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length > _limits.MaxArchiveBytes)
@@ -133,7 +133,7 @@ public partial class StockArchive
     public byte[]? ReadEmbeddedManifest(string archivePath, CancellationToken ct = default)
     {
         string path = DiskPath(archivePath);
-        ValidateRecoveryPath(path);
+        ValidateRecoveryPath(path, allowLinux: true);
         EnsureSafePath(path, false);
         using FileSystemStream input = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length > _limits.MaxArchiveBytes)
@@ -488,11 +488,12 @@ public partial class StockArchive
         }
     }
 
-    private void ValidateRecoveryPath(string path)
+    private void ValidateRecoveryPath(string path, bool allowLinux = false)
     {
         if (_recoveryPaths is null)
             return;
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) &&
+            !(allowLinux && RuntimeInformation.IsOSPlatform(OSPlatform.Linux)))
             throw new PlatformNotSupportedException("Existing-backup recovery requires the Windows native path contract.");
         _recoveryPaths.ValidateControlledPath(path);
     }

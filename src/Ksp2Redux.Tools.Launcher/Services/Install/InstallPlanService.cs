@@ -120,6 +120,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 : null;
             if (!hasCatalog && IsLegacyBackup(install))
             {
+                if (preparation is FullSourcePreparationService selected)
+                    await selected.VerifySelectedPlanAsync(installPlan, ct);
                 await fullSource.UpgradeLegacyAsync(entry.Id,
                     () =>
                     {
@@ -183,6 +185,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             {
                 if (preparation is null)
                     throw new InvalidDataException(Loc["Install.LegacyStockVerificationFailed"]);
+                await preparation.VerifyTargetAsync(target, ct);
                 await fullSource.UpgradeLegacyAsync(id,
                     () =>
                     {

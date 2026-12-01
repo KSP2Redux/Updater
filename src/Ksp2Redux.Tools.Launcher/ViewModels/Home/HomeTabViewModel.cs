@@ -735,7 +735,7 @@ public partial class HomeTabViewModel : ViewModelBase
 
     private InstallPlan? GetRepairPlan(Ksp2Install? install)
     {
-        if (InstallationDisabled || !_operatingSystemService.IsWindows() ||
+        if (InstallationDisabled || !(_operatingSystemService.IsWindows() || _operatingSystemService.IsLinux()) ||
             install?.ManagedRelease is not { } installed || install.GameVersion is not { } installedVersion)
             return null;
 

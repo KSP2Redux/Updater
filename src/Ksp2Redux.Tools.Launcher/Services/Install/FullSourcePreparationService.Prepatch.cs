@@ -142,8 +142,6 @@ public partial class FullSourcePreparationService
         CancellationToken ct, Action<LogMessage>? reportPreparation)
     {
         using var timing = RecipePerformance.Measure("install-prepatch-total");
-        if (!_os.IsWindows())
-            throw new PlatformNotSupportedException("Embedded prepatch normalization requires Windows.");
         string final = BaselineRoot(prepatch);
         if (await AdoptSupersededBaselineAsync(prepatch, prepatch, final, ct))
         {

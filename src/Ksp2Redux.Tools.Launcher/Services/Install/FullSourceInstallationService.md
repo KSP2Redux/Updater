@@ -1,6 +1,6 @@
 # Full-source launcher coordination, version 1
 
-`FullSourceInstallationService` is the production Windows coordinator shared by the
+`FullSourceInstallationService` is the production coordinator shared by the
 GUI install-plan service, Settings uninstall, CLI `full-source`, startup inspection
 and launch guards. Both normal containers register it. Legacy mutation remains guarded.
 This moves installation coordination forward. It does not complete Omnipatching or
@@ -28,6 +28,10 @@ ownership. Source file hashes and a local catalog checksum are not authenticatio
 The production `FullSourcePreparationService` now uses configured HTTPS/GitHub authority metadata
 and reconstructs exact packs against publisher-curated stock definitions. Details and authentication
 limitations are in `Documentation/Omnipatching/LAUNCHER-PREPARATION.md` in the game checkout.
+Windows game recipes with embedded prepatches use the same packages and byte contracts on Windows
+and Linux. On Linux the coordinator records existing POSIX permissions in the stock and installation
+contracts after verifying the publisher's bytes. New files and directories get owner-only permissions.
+The publisher's target digest still identifies the release in the feed and launcher.
 Local JSON, arbitrary ZIPs and catalog digests never supply release authority. Coordinator fixtures
 remain separate from production authentication evidence.
 
