@@ -12,6 +12,8 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Transactions;
 
 public partial class InstallTransactionEngineTest
 {
+    private const int LinuxStreamingAssetsMode = 493;
+
     /// <summary>
     /// Native Linux installation and full fixture archive restoration use the canonical transaction engine.
     /// </summary>
@@ -91,7 +93,10 @@ public partial class InstallTransactionEngineTest
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             throw new PlatformNotSupportedException();
         string path = fs.Path.Combine(root, relative);
-        fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(path)!);
+        string directory = fs.Path.GetDirectoryName(path)!;
+        fs.Directory.CreateDirectory(directory);
+        if (directory == fs.Path.Combine(root, "StreamingAssets"))
+            StockArchive.ApplyUnixPermissions(fs, directory, LinuxStreamingAssetsMode);
         fs.File.WriteAllText(path, text);
         fs.File.SetUnixFileMode(path, (UnixFileMode)(relative == "game.exe" ? (text.Contains("target", StringComparison.Ordinal) ? 493 : 448) : 420));
     }
@@ -101,7 +106,7 @@ public partial class InstallTransactionEngineTest
         var baseline = new StockBaselineManifest(identity, "Owned synthetic native Linux fixture", files.Select(file => new StockBaselineFile(file.Key,
             Encoding.UTF8.GetByteCount(file.Value), LinuxHash(Encoding.UTF8.GetBytes(file.Value)),
             file.Key == "game.exe" ? (identity.Contains("target", StringComparison.Ordinal) ? 493 : 448) : 420)),
-            unixDirectoryModes: new Dictionary<string, int> { ["StreamingAssets"] = 493 });
+            unixDirectoryModes: new Dictionary<string, int> { ["StreamingAssets"] = LinuxStreamingAssetsMode });
         Assert.That(StockBaselineManifest.FromJson(baseline.ToJson()).ToJson(), Is.EqualTo(baseline.ToJson()));
         return baseline;
     }
