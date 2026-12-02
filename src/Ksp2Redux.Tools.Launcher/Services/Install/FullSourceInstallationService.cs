@@ -310,7 +310,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             throw new InvalidDataException(Localization.LocalizationService.Default["Install.LegacyStockVerificationFailed"]);
         try
         {
-            VerifyTree(root, stock.Stock, ct);
+            VerifyTree(root, stock.Stock, ct, portableSource: _os.IsLinux() && !stock.Stock.HasUnixMetadata);
         }
         catch (InvalidDataException failure)
         {

@@ -21,8 +21,8 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
-    [Test, Platform("Linux")]
-    public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync()
+    [TestCase(false), TestCase(true), Platform("Linux")]
+    public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync(bool migrateLegacy)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             throw new PlatformNotSupportedException();
@@ -96,6 +96,17 @@ public partial class FullSourcePreparationServiceTest
         foreach (var (path, mode) in modes)
             fs.File.SetUnixFileMode(At(fs, fixture.Install, path), mode);
         using var services = (ServiceProvider)Services(fixture);
+        if (migrateLegacy)
+        {
+            PutLegacyBackup(fixture);
+            fs.File.WriteAllText(At(fs, fixture.Install, WEM), "legacy sound bank");
+            Mock.Get(services.GetRequiredService<ICacheService>()).Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false))
+                .Callback(() =>
+                {
+                    Put(fs, fixture.Install, WEM, stockFiles[WEM]);
+                    fs.File.Delete(BackupPath(fixture));
+                });
+        }
         var consumer = new ManifestReleasesFeed(fixture.Transport.Object, Mock.Of<ILogService>(), fixture.Storage,
             fixture.Config.Feeds.Single());
         Assert.That(await consumer.UpdateManifest(), Is.True);
@@ -109,10 +120,13 @@ public partial class FullSourcePreparationServiceTest
             Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, path)), Is.EqualTo(mode), path);
         Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.MatchesManifestDigest(plan.FullSourceManifestSha256), Is.True);
 
-        fs.Directory.Delete(At(fs, fixture.Storage, "full-source-preparation-v1/baselines"), recursive: true);
+        string preparationRoot = At(fs, fixture.Storage, "full-source-preparation-v1");
+        string stage = fs.Directory.GetDirectories(At(fs, preparationRoot, "stages")).Single();
+        fs.Directory.Delete(At(fs, preparationRoot, "baselines"), recursive: true);
         fs.File.WriteAllText(At(fs, fixture.Install, WEM), "locally damaged sound bank");
         await Apply(consumer.GetFullSourcePlan(consumer.GetAllVersions().Single(), repair: true)!);
         AssertTree(fs, fixture.Install, target);
+        Assert.That(fs.Directory.GetDirectories(At(fs, preparationRoot, "stages")), Is.EqualTo(new[] { stage }));
 
         await fixture.Coordinator().UninstallAsync(fixture.Entry.Id, _ => { }, CancellationToken.None);
         AssertTree(fs, fixture.Install, stock);

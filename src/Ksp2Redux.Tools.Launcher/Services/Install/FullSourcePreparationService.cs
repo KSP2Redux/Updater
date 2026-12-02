@@ -337,7 +337,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             }
         }
 
-        int[] requiredPacks = ReleaseRecipePipeline.GetRequiredPackIndices(manifest, contract, retainedPaths);
+        string stages = At(CacheRoot(), "stages");
+        CreateDirectory(stages);
+        string? cachedStage = _os.IsLinux() && !staged.HasUnixMetadata
+            ? await FindVerifiedStageAsync(stages, staged, ct)
+            : null;
+        int[] requiredPacks = cachedStage is null ? ReleaseRecipePipeline.GetRequiredPackIndices(manifest, contract, retainedPaths) : [];
         bool separateBootArtifact = !ReferenceEquals(bootArtifact, artifact);
         if (bootPacks is not null && !separateBootArtifact)
             requiredPacks = requiredPacks.Union(bootPacks).Order().ToArray();
@@ -346,11 +351,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         var bootOnlyPacks = extraPacks.Select(index => bootArtifact.Manifest.Packs[index]).ToArray();
         long mainBytes = markerBytes + mainPacks.Sum(pack => (long)pack.Length);
         long totalBytes = mainBytes + bootOnlyPacks.Sum(pack => (long)pack.Length);
-        string stages = At(CacheRoot(), "stages");
-        CreateDirectory(stages);
         // Windows preparation keeps its stages and pack cache under the same controlled root.
         long cacheGrowth = _os.IsWindows() ? EstimatePackCacheGrowth(mainPacks.Concat(bootOnlyPacks), ct) : 0;
-        EnsureSpace(stages, checked(staged.TotalBytes + cacheGrowth));
+        if (cachedStage is null)
+            EnsureSpace(stages, checked(staged.TotalBytes + cacheGrowth));
 
         int packCount = requiredPacks.Length + extraPacks.Length;
         if (packCount != 0)
@@ -369,6 +373,18 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         }
         var bootSettings = historicalBoot is null ? descriptor.BootConfigSettings
             : ReadHistoricalBootSettings(historicalBoot, bootBytes);
+        FullSourcePreparedTarget Prepared(StockBaselineManifest target, string root, PreparedStockArchive? archive) =>
+            new(Identity(release), target, root, release.Feed.SnapshotAuthority())
+            {
+                InstalledBaseline = installed, TargetRetention = retention,
+                BootConfigSettings = bootSettings?.ToFrozenDictionary(StringComparer.Ordinal),
+                HistoricalBootConfig = bootBytes, PreparedArchive = archive
+            };
+        if (cachedStage is not null)
+        {
+            reportPreparation?.Invoke(LogMessage.Literal("Reusing the verified staged game files."));
+            return Prepared(targetContract, cachedStage, null);
+        }
         // Pack downloads can consume space on the staging volume.
         if (requiredPacks.Length != 0 || extraPacks.Length != 0)
             EnsureSpace(stages, staged.TotalBytes);
@@ -389,12 +405,26 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 ? Loc.Message(overlap ? "Install.Preparation.PacksReadyWithBackup" : "Install.Preparation.PacksReady", packCount)
                 : Loc.Message(overlap ? "Install.Preparation.ReconstructingWithBackup" : "Install.Preparation.Reconstructing")),
             detail, ct);
-        return new FullSourcePreparedTarget(Identity(release), target, stage, release.Feed.SnapshotAuthority())
+        return Prepared(target, stage, preparedArchive);
+    }
+
+    private async Task<string?> FindVerifiedStageAsync(string stages, StockBaselineManifest target, CancellationToken ct)
+    {
+        foreach (string path in _fs.Directory.EnumerateDirectories(stages))
         {
-            InstalledBaseline = installed, TargetRetention = retention,
-            BootConfigSettings = bootSettings?.ToFrozenDictionary(StringComparer.Ordinal),
-            HistoricalBootConfig = bootBytes, PreparedArchive = preparedArchive
-        };
+            if (!Guid.TryParseExact(_fs.Path.GetFileName(path), "N", out _))
+                continue;
+            try
+            {
+                if (await TreeMatchesAsync(path, target, ct))
+                    return path;
+            }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                // A leftover stage must independently match the selected release before it can be reused.
+            }
+        }
+        return null;
     }
 
     private async Task<string?[]> DownloadPacksAsync(AuthorityRelease release, RecipeArtifact artifact, int[] requiredPacks,
