@@ -89,7 +89,14 @@ public partial class FullSourceInstallationServiceTest
             Assert.That(fixture.Fs.File.Exists(fixture.Fs.Path.Combine(LastWork(fixture), "payload-retirement.complete")), Is.True);
         }
         var queue = new InstallCleanupQueue(Mock.Of<ILogService>());
-        fixture.Service(cleanup: queue).QueueUnfinishedPayloadRetirement();
+        var service = fixture.Service(cleanup: queue);
+        var startup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task scheduled = service.QueueStartupPayloadRetirementAsync(startup.Task);
+        Assert.That(scheduled.IsCompleted, Is.False);
+        Assert.That(queue.Completion.IsCompleted, Is.True);
+        Assert.That(service.GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target2.Identity));
+        startup.SetResult();
+        await scheduled.WaitAsync(TimeSpan.FromSeconds(10));
         await queue.DrainAsync().WaitAsync(TimeSpan.FromSeconds(15));
         Assert.That(fixture.Fs.File.Exists(fixture.Fs.Path.Combine(LastWork(fixture), "payload-retirement.complete")), Is.True);
         Preserved(fixture);

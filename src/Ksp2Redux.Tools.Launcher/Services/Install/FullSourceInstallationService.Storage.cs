@@ -30,6 +30,13 @@ public partial class FullSourceInstallationService
         return RetireCompletedPayloadsLocked(entry, ct);
     }
 
+    internal async Task QueueStartupPayloadRetirementAsync(Task startup)
+    {
+        // Startup reads the installation identity under the same coordinator lock.
+        await startup;
+        QueueUnfinishedPayloadRetirement();
+    }
+
     internal void QueueUnfinishedPayloadRetirement()
     {
         if (_cleanup is null || !CanRetirePayloads)

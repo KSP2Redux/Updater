@@ -75,16 +75,18 @@ public partial class App(IServiceProvider? serviceProvider = null) : Application
 
             var cleanup = _serviceProvider.GetService<InstallCleanupQueue>();
             var coordinator = _serviceProvider.GetService<IFullSourceInstallationService>() as FullSourceInstallationService;
+            var viewModel = _serviceProvider.GetRequiredService<MainWindowViewModel>();
             var mainWindow = new MainWindow
             {
-                DataContext = _serviceProvider.GetRequiredService<MainWindowViewModel>(),
+                DataContext = viewModel,
                 InstallCleanup = cleanup,
                 RetryInstallCleanup = coordinator is null ? null : coordinator.QueueUnfinishedPayloadRetirement
             };
-            mainWindow.Opened += (_, _) =>
+            mainWindow.Opened += async (_, _) =>
             {
                 log.Info($"Main window opened with transparency level {mainWindow.ActualTransparencyLevel}.");
-                coordinator?.QueueUnfinishedPayloadRetirement();
+                if (coordinator is not null)
+                    await coordinator.QueueStartupPayloadRetirementAsync(viewModel.StartupInitialization);
             };
             desktop.MainWindow = mainWindow;
             desktop.Exit += (_, _) =>
