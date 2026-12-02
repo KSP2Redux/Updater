@@ -498,6 +498,11 @@ public partial class StockArchive
         _recoveryPaths.ValidateControlledPath(path);
     }
 
+    /// <summary>Conservative additional space needed to create a recovery ZIP and reserve.</summary>
+    public long EstimateCreationSpace(StockBaselineManifest expected) =>
+        checked(EstimateArchiveBytes(expected, expected.ToJson()) + _limits.DiskReserveBytes +
+            (_compressEntries ? expected.TotalBytes + expected.TotalBytes / 8 : 0));
+
     private long EstimateArchiveBytes(StockBaselineManifest expected, byte[] manifest)
     {
         long bytes = checked((_compressEntries ? 0 : expected.TotalBytes) + manifest.Length + 256);

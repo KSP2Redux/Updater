@@ -1039,19 +1039,19 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>ダウンロードおよび再構築に必要なストレージの空き容量を特定できなかったため、その事前チェックをスキップしました。</value>
   </data>
   <data name="Install.Disk.Download.NotEnough" xml:space="preserve">
-    <value>ダウンロードおよび再構築用データの保存に必要なディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。ディスクの空き容量を確保してから、再度試してください。</value>
+    <value>ダウンロードおよび再構築用データの保存に必要なディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。あと少なくとも {2} の空き容量を確保してから、再度試してください。</value>
   </data>
   <data name="Install.Disk.Temporary.Unknown" xml:space="preserve">
     <value>利用可能なシステム一時ストレージ容量を特定できなかったため、その事前チェックをスキップしました。</value>
   </data>
   <data name="Install.Disk.Temporary.NotEnough" xml:space="preserve">
-    <value>システム一時ストレージとして使用するディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。ディスクの空き容量を確保してから、再度試してください。</value>
+    <value>システム一時ストレージとして使用するディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。あと少なくとも {2} の空き容量を確保してから、再度試してください。</value>
   </data>
   <data name="Install.Disk.Install.Unknown" xml:space="preserve">
     <value>利用可能なインストールストレージ容量を特定できなかったため、その事前チェックをスキップしました。</value>
   </data>
   <data name="Install.Disk.Install.NotEnough" xml:space="preserve">
-    <value>インストールに必要なディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。ディスクの空き容量を確保してから、再度試してください。</value>
+    <value>インストールに必要なディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。あと少なくとも {2} の空き容量を確保してから、再度試してください。</value>
   </data>
   <data name="Download.UsingCached" xml:space="preserve">
     <value>{0} 用の、検証されたキャッシュ済みパッチを使用しています。</value>

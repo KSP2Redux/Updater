@@ -35,6 +35,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private readonly IGameProcessService _gameProcesses;
     private readonly IInstallFileLockService _fileLocks;
     private readonly IBootConfigSettingsService? _bootConfig;
+    private readonly IDiskSpaceService _diskSpace;
     private readonly StockArchive _archive;
     private readonly InstallTransactionEngine _engine;
     private readonly Action<string, bool>? _boundary;
@@ -70,6 +71,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         _gameProcesses = gameProcesses;
         _fileLocks = fileLocks;
         _bootConfig = bootConfig;
+        _diskSpace = diskSpace;
         _boundary = operationBoundary;
         _cleanup = cleanup;
         _archive = new StockArchive(fileSystem, zipFileService, availableSpace: diskSpace.GetAvailableFreeSpace,
@@ -449,10 +451,16 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 : string.Equals(_fs.Path.GetPathRoot(target.SourceRoot), _fs.Path.GetPathRoot(sourceParent), StringComparison.OrdinalIgnoreCase)) &&
             HasExactSourceLayout(_fs, target.SourceRoot, preparedLayout, ct);
         EnsureMutationAllowed(entry);
+        long archiveBytes = catalog.Archive is null && target.PreparedArchive is null &&
+            (catalog.ExistingBackup is not null || (!Exists(At(Root(entry), "uninstall.zip")) &&
+                !Exists(ReleasedStockArchivePath(entry, catalog.Stock))))
+            ? _archive.EstimateCreationSpace(Manifest(catalog.Stock)) : 0;
+        Operation operation = Begin(entry, catalog, current, target.Manifest, target.Identity, log, repair,
+            fullDirectorySource: moveSource && fullPreparedStage, bootConfigSettings: target.BootConfigSettings,
+            archiveBytes: archiveBytes, stageOnDisk: moveSource);
         if (isInitialConversion)
             Write(HeadPath(entry), catalog, "catalog-initialize");
-        Operation operation = Begin(entry, catalog, current, target.Manifest, target.Identity, repair,
-            fullDirectorySource: moveSource && fullPreparedStage, bootConfigSettings: target.BootConfigSettings);
+        Write(OperationPath(entry, operation.TransactionId), operation, "operation-prepare");
         Catalog previousCatalog = catalog;
         catalog = catalog with { Pending = operation.TransactionId };
         Write(HeadPath(entry), catalog, "catalog-pending", previousCatalog);
@@ -531,8 +539,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         VerifyCollisions(catalog, current, stock, ct);
         EnsureMutationAllowed(entry);
         var stockSettings = ReadStockBootConfig(catalog.Archive!, stock, log, ct);
-        Operation operation = Begin(entry, catalog, current, stock, null, stockArchiveSource: CanRetirePayloads,
+        Operation operation = Begin(entry, catalog, current, stock, null, log, stockArchiveSource: CanRetirePayloads,
             bootConfigSettings: stockSettings);
+        Write(OperationPath(entry, operation.TransactionId), operation, "operation-prepare");
         Catalog previousCatalog = catalog;
         catalog = catalog with { Pending = operation.TransactionId };
         Write(HeadPath(entry), catalog, "catalog-pending", previousCatalog);
@@ -573,6 +582,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-ready", preparing);
         log("Applying the verified game generation...");
         InstallTransactionResult result = default;
+        DiskSpaceService.Check(_diskSpace, operation.WorkRoot, _engine.EstimateRequiredSpace(plan), "Install.Disk.Install");
         using (RecipePerformance.Measure("install-transaction-total"))
             Boundary("engine-apply", () => result = _engine.Apply(plan, ct, log));
         Operation ready = operation;
@@ -622,9 +632,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private Operation Begin(Ksp2InstallEntry entry, Catalog catalog, StockBaselineManifest current,
-        StockBaselineManifest target, FullSourceReleaseIdentity? identity, bool repair = false,
+        StockBaselineManifest target, FullSourceReleaseIdentity? identity, Action<string> log, bool repair = false,
         bool stockArchiveSource = false, bool fullDirectorySource = false,
-        IReadOnlyDictionary<string, string>? bootConfigSettings = null)
+        IReadOnlyDictionary<string, string>? bootConfigSettings = null, long archiveBytes = 0, bool stageOnDisk = false)
     {
         Guid id = Guid.NewGuid();
         if (Exists(SourceRoot(entry, id)) || Exists(WorkRoot(entry, id)) || Exists(OperationPath(entry, id)) ||
@@ -654,12 +664,14 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             BootConfigSettings: (bootConfigSettings ?? new Dictionary<string, string>())
                 .Where(setting => BootConfigFile.IsValidSetting(setting.Key, setting.Value))
                 .ToDictionary(setting => setting.Key, setting => setting.Value, StringComparer.Ordinal));
-        _ = new InstallTransactionPlan(id, Root(entry), operation.SourceRoot, operation.WorkRoot, current, target,
+        var plan = new InstallTransactionPlan(id, Root(entry), operation.SourceRoot, operation.WorkRoot, current, target,
             Manifest(catalog.Stock), catalog.Archive ?? new StockBaselineFile(_fs.Path.Combine(Root(entry), "uninstall.zip"),
                 1, new string('0', 64)), catalog.RetainedFiles.Where(targetFiles.Contains),
                 catalog.UnownedDirectories.Where(directories.Contains), protectedRoots, operation.ChangedFileStaging,
                 operation.StockArchiveSource, operation.MovedFileUndo, operation.OwnedSourceStaging);
-        Write(OperationPath(entry, id), operation, "operation-prepare");
+        long sourceBytes = stageOnDisk || stockArchiveSource ? 0 : SourceContract(catalog, operation).TotalBytes;
+        long required = checked(archiveBytes + sourceBytes + _engine.EstimateRequiredSpace(plan));
+        DiskSpaceService.Check(_diskSpace, storage, required, "Install.Disk.Install", message => log(message.Localized));
         return operation;
     }
 

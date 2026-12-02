@@ -1040,19 +1040,19 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>无法确定可用的下载和重建存储空间，已跳过该预检。</value>
   </data>
   <data name="Install.Disk.Download.NotEnough" xml:space="preserve">
-    <value>下载和重建存储所需的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请腾出一些空间然后重试。</value>
+    <value>下载和重建存储所需的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请再腾出至少{2}的空间，然后重试。</value>
   </data>
   <data name="Install.Disk.Temporary.Unknown" xml:space="preserve">
     <value>无法确定可用的系统临时存储空间，已跳过该预检。</value>
   </data>
   <data name="Install.Disk.Temporary.NotEnough" xml:space="preserve">
-    <value>系统临时存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请腾出一些空间然后重试。</value>
+    <value>系统临时存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请再腾出至少{2}的空间，然后重试。</value>
   </data>
   <data name="Install.Disk.Install.Unknown" xml:space="preserve">
     <value>无法确定可用的安装存储空间，已跳过该预检。</value>
   </data>
   <data name="Install.Disk.Install.NotEnough" xml:space="preserve">
-    <value>安装存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请腾出一些空间然后重试。</value>
+    <value>安装存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请再腾出至少{2}的空间，然后重试。</value>
   </data>
   <data name="Download.UsingCached" xml:space="preserve">
     <value>正在使用{0}的已验证缓存补丁。</value>

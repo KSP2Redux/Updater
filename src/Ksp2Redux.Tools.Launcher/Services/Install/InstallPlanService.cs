@@ -619,29 +619,11 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         }
 
         requiredBytes = (long)(requiredBytes * RequiredSpaceSafetyMargin);
-        if (requiredBytes <= 0) return;
-
         EnsureVolumeSpace(install, requiredBytes, "Install.Disk.Install", log);
     }
 
-    // Each purpose has its own pair of whole sentences, since the purpose cannot be spliced into one in every language.
-    private void EnsureVolumeSpace(string path, long requiredBytes, string purposeKey, Action<LogMessage> log)
-    {
-        if (requiredBytes <= 0) return;
-        var availableBytes = diskSpaceService.GetAvailableFreeSpace(path);
-        if (availableBytes is null)
-        {
-            log(Loc.Message($"{purposeKey}.Unknown"));
-            return;
-        }
-
-        if (availableBytes < requiredBytes)
-        {
-            throw Loc.Message($"{purposeKey}.NotEnough", FormatBytes(requiredBytes), FormatBytes(availableBytes.Value))
-                .ToException(message => new InsufficientDiskSpaceException(
-                    message, path, requiredBytes, availableBytes.Value));
-        }
-    }
+    private void EnsureVolumeSpace(string path, long requiredBytes, string purposeKey, Action<LogMessage> log) =>
+        DiskSpaceService.Check(diskSpaceService, path, Math.Max(0, requiredBytes), purposeKey, log, requireKnown: false);
 
     private long GetSnapshotSize(string directory, string prefix, List<string> ignoredDirectories)
     {
@@ -663,9 +645,4 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         return total;
     }
 
-    internal static string FormatBytes(long bytes)
-    {
-        double mb = bytes / (1024.0 * 1024.0);
-        return mb >= 1024 ? $"{mb / 1024.0:F1} GB" : $"{mb:F0} MB";
-    }
 }

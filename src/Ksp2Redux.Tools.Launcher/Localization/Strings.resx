@@ -1436,12 +1436,24 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Installation failed ({0}) and the automatic rollback also failed ({1}). The install may be in a broken state - try Uninstall or Revert to Stock from Settings.</value>
     <comment>Error shown in the install log. {0} = the original error. {1} = why the rollback failed. Uninstall is the Uninstall Redux button on the Settings tab. Revert to Stock is not a button, it means to restore the unmodified game.</comment>
   </data>
+  <data name="Install.Disk.Estimate" xml:space="preserve">
+    <value>Disk space at {0} needs about {1} free. {2} is available.</value>
+    <comment>Install log. {0} = folder on the drive. {1} = estimated additional space. {2} = current free space.</comment>
+  </data>
+  <data name="Install.Disk.EstimateUnknown" xml:space="preserve">
+    <value>The operation needs about {1} free at {0}. Available space could not be read.</value>
+    <comment>Install log. {0} = folder on the drive. {1} = estimated additional space.</comment>
+  </data>
+  <data name="Install.Disk.RequiredUnknown" xml:space="preserve">
+    <value>The operation needs about {1} free at {0}. Check the drive and try again because available space could not be read.</value>
+    <comment>Install error. {0} = folder on the drive. {1} = estimated additional space.</comment>
+  </data>
   <data name="Install.Disk.Download.Unknown" xml:space="preserve">
     <value>Could not determine available download and reconstruction storage space, skipping that pre-flight check.</value>
     <comment>Line in the install log. The space check is skipped because the free space could not be read. Storage here is the drive that holds downloaded patch parts.</comment>
   </data>
   <data name="Install.Disk.Download.NotEnough" xml:space="preserve">
-    <value>Not enough free disk space for download and reconstruction storage: need approximately {0}, but only {1} is available. Free up some space and try again.</value>
+    <value>Not enough free disk space for download and reconstruction. About {0} is needed and {1} is available. Free at least {2} more and try again.</value>
     <comment>Error shown when the drive for downloaded patch parts is too full. {0} = the space needed, for example 512 MB. {1} = the space available.</comment>
   </data>
   <data name="Install.Disk.Temporary.Unknown" xml:space="preserve">
@@ -1449,7 +1461,7 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. The space check is skipped because the free space could not be read.</comment>
   </data>
   <data name="Install.Disk.Temporary.NotEnough" xml:space="preserve">
-    <value>Not enough free disk space for system temporary storage: need approximately {0}, but only {1} is available. Free up some space and try again.</value>
+    <value>Not enough free disk space for temporary files. About {0} is needed and {1} is available. Free at least {2} more and try again.</value>
     <comment>Error shown when the drive for temporary files is too full. {0} = the space needed. {1} = the space available.</comment>
   </data>
   <data name="Install.Disk.Install.Unknown" xml:space="preserve">
@@ -1457,7 +1469,7 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. The space check is skipped because the free space could not be read.</comment>
   </data>
   <data name="Install.Disk.Install.NotEnough" xml:space="preserve">
-    <value>Not enough free disk space for installation storage: need approximately {0}, but only {1} is available. Free up some space and try again.</value>
+    <value>Not enough free disk space for installation. About {0} is needed and {1} is available. Free at least {2} more and try again.</value>
     <comment>Error shown when the drive that holds the game is too full. {0} = the space needed. {1} = the space available.</comment>
   </data>
   <!-- Patch downloads -->

@@ -265,7 +265,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             try
             {
                 return await PrepareArtifactAsync(release, stock, source, markerBytes, downloadProgress, ct,
-                    installationId, retention, reportPreparation, prepareBackup ? stockPreparation : null);
+                    installationId, retention, reportPreparation, stockPreparation, prepareBackup);
             }
             finally
             {
@@ -296,7 +296,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     private async Task<FullSourcePreparedTarget> PrepareArtifactAsync(AuthorityRelease release, RecipeArtifact artifact,
         RecipeSource selection, long markerBytes, Action<long, long>? downloadProgress,
         CancellationToken ct, Guid? installationId, FullSourceTargetRetention? retention = null,
-        Action<LogMessage>? reportPreparation = null, FullSourceStockPreparation? recoveryStock = null)
+        Action<LogMessage>? reportPreparation = null, FullSourceStockPreparation? recoveryStock = null, bool prepareBackup = false)
     {
         FullSourceReleaseDescriptor descriptor = release.Descriptor;
         var (contract, source, installedId, projected) = selection;
@@ -362,7 +362,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         long mainBytes = markerBytes + mainPacks.Sum(pack => (long)pack.Length);
         long totalBytes = mainBytes + bootOnlyPacks.Sum(pack => (long)pack.Length);
         long cacheGrowth = EstimatePackCacheGrowth(mainPacks.Concat(bootOnlyPacks), ct);
-        EnsureSpace(stages, checked(staged.TotalBytes + cacheGrowth));
+        bool buildRecovery = CheckPreparationSpace(stages, staged, targetContract, cacheGrowth, recoveryStock, installed, reportPreparation, ct);
 
         int packCount = requiredPacks.Length + extraPacks.Length;
         if (packCount != 0)
@@ -398,7 +398,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail);
         }
         var (target, preparedArchive) = await ReconstructWithBackupAsync(
-            stage, staged.TotalBytes, source, selection.Overlay is not null, recoveryStock, Reconstruct,
+            stage, staged.TotalBytes, source, selection.Overlay is not null,
+            prepareBackup && buildRecovery ? recoveryStock : null, Reconstruct,
             overlap => reportPreparation?.Invoke(packCount != 0
                 ? Loc.Message(overlap ? "Install.Preparation.PacksReadyWithBackup" : "Install.Preparation.PacksReady", packCount)
                 : Loc.Message(overlap ? "Install.Preparation.ReconstructingWithBackup" : "Install.Preparation.Reconstructing")),
@@ -1269,9 +1270,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private void EnsureSpace(string path, long bytes)
     {
-        long? available = _space.GetAvailableFreeSpace(path);
-        if (available is null || available < checked(bytes + 512L * 1024 * 1024))
-            throw new IOException($"Insufficient or unknown preparation space. Required {bytes} bytes plus reserve.");
+        DiskSpaceService.Check(_space, path, checked(bytes + PREPARATION_RESERVE_BYTES), "Install.Disk.Download");
     }
 
     private void EnsureSupported()

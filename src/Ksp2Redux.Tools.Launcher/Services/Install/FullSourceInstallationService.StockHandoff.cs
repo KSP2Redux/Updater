@@ -126,15 +126,20 @@ public partial class FullSourceInstallationService
     }
 
     private string ReleasedStockArchivePath(Ksp2InstallEntry entry, byte[] stock) =>
-        _fs.Path.Combine(StorageRoot(entry), $"{ReleasedStockKey(entry, stock)}-released-stock.zip");
+        _fs.Path.Combine(StorageRoot(entry), ReleasedStockArchiveName(Root(entry), stock, _os.IsWindows()));
+
+    internal static string ReleasedStockArchiveName(string root, byte[] stock, bool windows) =>
+        $"{ReleasedStockKey(root, stock, windows)}-released-stock.zip";
 
     private string ReleasedStockHeadPath(Ksp2InstallEntry entry, byte[] stock) =>
         _fs.Path.Combine(CatalogRoot(entry), $"{ReleasedStockKey(entry, stock)}{RELEASED_STOCK_HEAD_SUFFIX}");
 
-    private string ReleasedStockKey(Ksp2InstallEntry entry, byte[] stock)
+    private string ReleasedStockKey(Ksp2InstallEntry entry, byte[] stock) =>
+        ReleasedStockKey(Root(entry), stock, _os.IsWindows());
+
+    private static string ReleasedStockKey(string root, byte[] stock, bool windows)
     {
-        string root = Root(entry);
-        string keyRoot = _os.IsWindows() ? root.ToUpperInvariant() : root;
+        string keyRoot = windows ? root.ToUpperInvariant() : root;
         return Digest(Encoding.UTF8.GetBytes($"{keyRoot}\0{Digest(stock)}"));
     }
 

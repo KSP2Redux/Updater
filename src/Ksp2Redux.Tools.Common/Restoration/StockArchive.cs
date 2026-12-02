@@ -824,7 +824,8 @@ public partial class StockArchive
         long required = checked(bytes + _limits.DiskReserveBytes);
         long? available = _availableSpace(parent);
         if (available is null || available.Value < required)
-            throw new IOException($"Insufficient or unknown staging space at '{parent}'. Required {required} bytes, available {available?.ToString() ?? "unknown"}.");
+            throw new IOException($"Insufficient or unknown staging space at '{parent}'. Need {DiskCapacity.Format(required)} free. " +
+                (available is { } known ? $"{DiskCapacity.Format(known)} is available." : "Available space could not be read."));
     }
 
     private long? GetAvailableSpace(string path)

@@ -76,14 +76,8 @@ public partial class FullSourcePreparationService
               Overlaps(stock.SourceRoot, recipeSource))
             return false;
 
-        // A prior stock handoff may already own a recovery archive. The coordinator handles reuse.
-        string parent = _fs.Path.GetDirectoryName(stock.SourceRoot)!;
-        if (_fs.Directory.Exists(At(parent, $".redux-fullsource-{id:N}")))
-            return false;
-
-        // Reserve both writers' full lengths, including conservative ZIP expansion, headers and reserve.
-        long required = checked(stageBytes + stock.Stock.TotalBytes + stock.Stock.TotalBytes / 8 +
-                                (128L * 1024 * 1024) + 1024L * stock.Stock.Files.Count);
+        // Preparation has already excluded installations with a reusable backup.
+        long required = checked(stageBytes + EstimateArchiveSpace(stock.Stock));
         return _space.GetAvailableFreeSpace(stageParent) is { } free && free >= required;
     }
 

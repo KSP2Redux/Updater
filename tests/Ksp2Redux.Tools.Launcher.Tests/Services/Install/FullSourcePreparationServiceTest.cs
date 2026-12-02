@@ -471,12 +471,38 @@ public partial class FullSourcePreparationServiceTest
         fixture.Space.Setup(service => service.GetAvailableFreeSpace(stages)).Returns(() =>
             spaceLostDuringDownload && !RequestedPack() ? long.MaxValue : 0L);
 
-        var error = await Assert.ThrowsAsync<IOException>(async () =>
+        var error = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(async () =>
             await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None));
 
-        Assert.That(error!.Message, Does.StartWith("Insufficient or unknown preparation space."));
+        Assert.That(error!.Path, Is.EqualTo(stages));
+        Assert.That(error.AvailableBytes, Is.Zero);
+        Assert.That(error.RequiredBytes, Is.GreaterThan(fixture.Target.TotalBytes));
+        Assert.That(error.Message, Does.Contain("MiB").And.Contain("0 B"));
         Assert.That(RequestedPack(), Is.EqualTo(spaceLostDuringDownload));
         Assert.That(fixture.Fs.Directory.EnumerateFileSystemEntries(stages), Is.Empty);
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+    }
+
+    [Test]
+    public async Task ColdInstallBudgetIncludesRecoveryZipBeforeDownloadingPacks()
+    {
+        Fixture fixture = Create();
+        string stages = At(fixture.Fs, fixture.Storage, "full-source-preparation-v1/stages");
+        long packBytes = fixture.Fs.Directory.EnumerateFiles(fixture.Artifact, "pack-*.bin")
+            .Sum(path => fixture.Fs.FileInfo.New(path).Length);
+        long available = fixture.Target.TotalBytes + packBytes + 512L * 1024 * 1024;
+        fixture.Space.Setup(service => service.GetAvailableFreeSpace(stages)).Returns(available);
+        var plan = await fixture.Preparation.ResolveInstallPlanAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+        var messages = new List<string>();
+
+        var failure = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(async () =>
+            await fixture.Preparation.FetchSelectedPlanWithBackupAsync(plan, fixture.Entry.Id, CancellationToken.None,
+                (_, _) => { }, message => messages.Add(message.English)));
+
+        Assert.That(failure!.AvailableBytes, Is.EqualTo(available));
+        Assert.That(failure.RequiredBytes, Is.GreaterThanOrEqualTo(available + fixture.Stock.TotalBytes));
+        Assert.That(messages, Has.Some.Contains("MiB is available."));
+        Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()), Is.EqualTo(new[] { "release.json" }));
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
     }
 
@@ -509,9 +535,10 @@ public partial class FullSourcePreparationServiceTest
 
         if (cache == "cold")
         {
-            var error = await Assert.ThrowsAsync<IOException>(async () =>
+            var error = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(async () =>
                 await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None));
-            Assert.That(error!.Message, Does.StartWith("Insufficient or unknown preparation space."));
+            Assert.That(error!.RequiredBytes, Is.EqualTo(available));
+            Assert.That(error.AvailableBytes, Is.EqualTo(available - 1));
             Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()), Is.EqualTo(new[] { "release.json" }));
             Assert.That(fixture.Fs.Directory.EnumerateFileSystemEntries(stages), Is.Empty);
             AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
@@ -1063,9 +1090,9 @@ public partial class FullSourcePreparationServiceTest
 
         if (corruptCache)
         {
-            var error = await Assert.ThrowsAsync<IOException>(async () =>
+            var error = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(async () =>
                 await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None));
-            Assert.That(error!.Message, Does.Contain($"Required {required.TotalBytes} bytes"));
+            Assert.That(error!.RequiredBytes, Is.EqualTo(512L * 1024 * 1024 + required.TotalBytes));
             Assert.That(fs.File.Exists(At(fs, cache, SHARED)), Is.False);
         }
         else
@@ -1116,9 +1143,9 @@ public partial class FullSourcePreparationServiceTest
         if (corruptCache)
         {
             long corruptBytes = fixture.Stock.Files.Single(file => file.Path == BUNDLE).Length;
-            var error = await Assert.ThrowsAsync<IOException>(async () =>
+            var error = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(async () =>
                 await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, CancellationToken.None));
-            Assert.That(error!.Message, Does.Contain($"Required {missingBytes + corruptBytes} bytes"));
+            Assert.That(error!.RequiredBytes, Is.EqualTo(512L * 1024 * 1024 + missingBytes + corruptBytes));
             Assert.That(fs.File.Exists(At(fs, cache, WEM)), Is.False);
             Assert.That(fs.Directory.Exists(older), Is.True, "Nothing is superseded before the new cache verified.");
         }

@@ -230,7 +230,9 @@ public class FullSourcePreparationServiceSupersededCachesTest
         var (contract, twin) = CompleteTwin(corrupt: true);
         var definition = new FullSourceBaselineDefinition(contract.ToJson(), []);
 
-        await Assert.ThrowsAsync<IOException>(async () => await ServiceWithLittleSpace().SelectBaselineAsync([definition], CancellationToken.None));
+        var failure = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(async () =>
+            await ServiceWithLittleSpace().SelectBaselineAsync([definition], CancellationToken.None));
+        Assert.That(failure!.AvailableBytes, Is.EqualTo(1024));
 
         Assert.That(_fs.Directory.Exists(twin), Is.True);
         Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(twin, "KSP2_x64_Data", "StreamingAssets", "a.bin")), Is.EqualTo("corrupted asset!"));

@@ -134,17 +134,12 @@ public partial class InstallTransactionEngine
         progress?.Invoke("Recovery ZIP verified. Checking current game files...");
         using (RecipePerformance.Measure("install-transaction-current-check"))
             VerifyInitial(plan, ct);
-        // Windows copies at most one new file beside its staged blob, then retires that blob.
-        long required = checked(plan.Target.Files.Where(file => plan.RequiresTargetBlob(file) && !plan.MovesSourceFile(file)).Sum(file => file.Length) +
-            plan.Current.Files.Where(plan.RequiresUndoBlob).Sum(file => file.Length) +
-            (IsNativeWindows
-                ? plan.Current.Files.Where(plan.RequiresUndoBlob).Concat(plan.Target.Files.Where(plan.RequiresTargetBlob))
-                    .Select(file => file.Length).DefaultIfEmpty().Max()
-                : plan.Current.Files.Where(plan.RequiresUndoBlob).Select(file => file.Length).DefaultIfEmpty().Max()) +
-            2L * plan.ToJson().Length + RESERVE_BYTES);
-        long? available = _availableSpace(_fileSystem.Path.GetDirectoryName(plan.TransactionRoot)!);
+        long required = EstimateRequiredSpace(plan);
+        string storage = _fileSystem.Path.GetDirectoryName(plan.TransactionRoot)!;
+        long? available = _availableSpace(storage);
         if (available is null || available < required)
-            throw new IOException($"Insufficient or unknown transaction disk space. Required {required} bytes.");
+            throw new IOException($"Insufficient or unknown transaction disk space at '{storage}'. Need {DiskCapacity.Format(required)} free. " +
+                (available is { } known ? $"{DiskCapacity.Format(known)} is available." : "Available space could not be read."));
         ct.ThrowIfCancellationRequested();
         try
         {
@@ -203,6 +198,18 @@ public partial class InstallTransactionEngine
             failure.Data["TransactionRoot"] = plan.TransactionRoot;
             throw;
         }
+    }
+
+    /// <summary>Additional space needed for the plan's target, undo and journal files.</summary>
+    public long EstimateRequiredSpace(InstallTransactionPlan plan)
+    {
+        var targets = plan.Target.Files.Where(plan.RequiresTargetBlob).ToArray();
+        var undo = plan.Current.Files.Where(plan.RequiresUndoBlob).ToArray();
+        // Windows may copy one new file beside its staged blob before publishing it.
+        var candidates = IsNativeWindows ? undo.Concat(targets) : undo;
+        return checked(targets.Where(file => !plan.MovesSourceFile(file)).Sum(file => file.Length) +
+            undo.Sum(file => file.Length) + candidates.Select(file => file.Length).DefaultIfEmpty().Max() +
+            2L * plan.ToJson().Length + RESERVE_BYTES);
     }
 
     /// <summary>
