@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Ksp2Redux.Tools.Launcher.Tests'">
+    <Compile Include="$(MSBuildThisFileDirectory)ColdInstall.cs" />
+  </ItemGroup>
+</Project>

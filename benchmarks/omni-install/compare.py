@@ -85,24 +85,61 @@ def compare(baseline, candidate):
                 "literal_bytes": (scratch / "literals.bin").stat().st_size}
 
 
+def compare_cold_install(baseline, candidate, disk):
+    # The real transaction and recovery ZIP need to run on the workspace filesystem.
+    targets = HERE.parent / "omni-cold-install" / "Benchmark.targets"
+    project = "tests/Ksp2Redux.Tools.Launcher.Tests/Ksp2Redux.Tools.Launcher.Tests.csproj"
+    checkouts = {"baseline": baseline, "candidate": candidate}
+    for checkout in checkouts.values():
+        subprocess.run(["dotnet", "build", project, "-c", "Release",
+                        f"-p:CustomAfterMicrosoftCommonTargets={targets}"], cwd=checkout, check=True)
+    with tempfile.TemporaryDirectory(dir=disk, prefix="oi-") as folder:
+        scratch = Path(folder)
+        samples = {key: [] for key in checkouts}
+        environment = dict(os.environ, OMNI_BENCHMARK_ROOT=folder, KSP2REDUX_RECIPE_PROFILE="1")
+        command = ["dotnet", "test", project, "-c", "Release", "--no-build",
+                   "--filter", "Name=BenchmarkSyntheticColdInstallAsync"]
+        subprocess.run(command, cwd=baseline, env=dict(environment, OMNI_BENCHMARK_PUBLISH="1"), check=True)
+        environment["OMNI_BENCHMARK_PUBLISH"] = "0"
+        for pair in range(3):
+            for label in (list(checkouts) if pair % 2 == 0 else reversed(checkouts)):
+                subprocess.run(command, cwd=checkouts[label], env=environment, check=True)
+                run = scratch / "run"
+                sample = json.loads((run / "sample.json").read_text(encoding="utf-8-sig"))
+                samples[label].append(sample)
+                print(f"{label} cold install {pair + 1}: {sample['seconds']:.3f} s", flush=True)
+                shutil.rmtree(run)
+        if len({s["target_sha256"] for runs in samples.values() for s in runs}) != 1:
+            raise ValueError("Cold installs did not commit the same target.")
+        return {"installs": samples, "samples_seconds": {
+            label: [s["seconds"] for s in runs] for label, runs in samples.items()}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--cold-install", action="store_true", help="Run fresh native Windows or Linux installs.")
     parser.add_argument("--output", type=Path, default=Path("omni-install-timing.json"))
     args = parser.parse_args()
     baseline, candidate = args.baseline.resolve(), args.candidate.resolve()
-    result = compare(baseline, candidate)
+    if args.cold_install:
+        title = "Omni synthetic cold install"
+        result = compare_cold_install(baseline, candidate, args.output.resolve().parent)
+    else:
+        title = "Omni bundle reconstruction"
+        result = compare(baseline, candidate)
+        result.update(bundle_logical_bytes=BLOCK * BLOCKS, bundles_per_sample=4)
     medians = {key: statistics.median(times) for key, times in result["samples_seconds"].items()}
     delta = medians["candidate"] - medians["baseline"]
     change = delta / medians["baseline"]
     warning = change >= 0.20 and delta >= 0.1
     result.update(baseline=git_sha(baseline), candidate=git_sha(candidate), system=platform.system(),
                   architecture=platform.machine(), median_seconds=medians, change_fraction=change,
-                  regression_warning=warning, bundle_logical_bytes=BLOCK * BLOCKS, bundles_per_sample=4)
+                  regression_warning=warning, workload=title)
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    summary = (f"### Omni bundle reconstruction on {result['system']} ({result['architecture']})\n\n"
-               f"| Revision | Median of four |\n|---|---:|\n"
+    summary = (f"### {title} on {result['system']} ({result['architecture']})\n\n"
+               f"| Revision | Median of {len(result['samples_seconds']['candidate'])} samples |\n|---|---:|\n"
                f"| Baseline `{result['baseline'][:10]}` | {medians['baseline']:.3f} s |\n"
                f"| Candidate `{result['candidate'][:10]}` | {medians['candidate']:.3f} s |\n\n"
                f"Candidate elapsed time changed by **{change:+.1%}**.\n")
@@ -111,7 +148,7 @@ def main():
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
             report.write(summary)
     if warning:
-        print(f"::warning::Omni bundle reconstruction took {change:.1%} longer ({delta:.3f} s).")
+        print(f"::warning::{title} took {change:.1%} longer ({delta:.3f} s).")
 
 
 if __name__ == "__main__":

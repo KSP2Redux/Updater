@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   benchmark:
-    name: Bundle reconstruction (${{ matrix.os }})
+    name: Install benchmarks (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -52,8 +52,12 @@ jobs:
           python-version: '3.12'
       - name: Compare release builds on this runner
         run: python harness/benchmarks/omni-install/compare.py baseline candidate
+      - name: Compare synthetic cold installs
+        if: runner.os != 'macOS'
+        run: python harness/benchmarks/omni-install/compare.py baseline candidate --cold-install --output omni-cold-install-timing.json
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
         with:
           name: omni-install-timing-${{ matrix.os }}
-          path: omni-install-timing.json
+          path: omni-*-timing.json
           if-no-files-found: error
