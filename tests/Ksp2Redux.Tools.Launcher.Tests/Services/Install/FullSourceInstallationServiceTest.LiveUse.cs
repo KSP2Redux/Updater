@@ -76,13 +76,14 @@ public partial class FullSourceInstallationServiceTest
         {
             await Apply(fixture);
         }
-        ConfigureCliRelease(fixture, fixture.Target3);
+        var target = operation == "repair" ? fixture.Target2 : fixture.Target3;
+        ConfigureCliRelease(fixture, target);
         fixture.GameProcesses.Setup(service => service.IsRunning(fixture.Install)).Returns(true);
         Dictionary<string, string> before = LiveUseSnapshot(fixture);
         using var output = new StringWriter();
         await Assert.ThrowsAsync<IOException>(async () => await new FullSourceCommand().RunWithContextAsync(Context(fixture, output), new FullSourceSettings
         {
-            Operation = operation, Release = "release-three", Channel = "internal", AssumeYes = true
+            Operation = operation, Release = target.Identity.ReleaseId, Channel = target.Identity.Channel, AssumeYes = true
         }));
         LiveUseUnchanged(fixture, before);
     }
