@@ -95,13 +95,16 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     {
         using var qos = InstallQualityOfService.Acquire(diagnostics);
         Action<LogMessage> sink = log;
-        using var clock = installPlan.IsFullSource && InstallProgressClock.Current is null
-            ? new InstallProgressClock(text => sink(LogMessage.Literal(text)))
+        using var clock = InstallProgressClock.Current is null
+            ? new InstallProgressClock((text, group, phase) => sink(LogMessage.Progress(text, group, phase)))
             : null;
         using var scope = clock?.Enter();
         if (clock is not null)
-            log = message => clock.Milestone(message.English, () => sink(message));
-        Action<string> patchLog = text => log(LogMessage.Literal(text));
+            log = message => clock.Milestone(message.English, foreground =>
+                sink(foreground ? message with { Phase = new(message.Localized, message.English) } : message));
+        Action<string> patchLog = installPlan.IsFullSource
+            ? text => log(LogMessage.Literal(text))
+            : text => sink(LogMessage.Literal(text));
         if (installPlan.FullSourceReleaseId is not null)
         {
             if (preparation is null || fullSource is null || installPlan.Steps.Count != 0 ||
@@ -314,6 +317,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     mutationStarted = true;
                     if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
                     {
+                        using var backup = InstallProgressClock.TrackActivity("Backing up the original game files");
                         cacheService.RecursivelyCreateCache(install);
                     }
 

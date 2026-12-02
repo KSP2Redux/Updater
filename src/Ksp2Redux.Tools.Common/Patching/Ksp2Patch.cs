@@ -290,37 +290,24 @@ public class Ksp2Patch : IDisposable
 
         try
         {
-            // Extract patch & add entries
-            foreach (PatchOperation operation in _manifest.Operations)
+            var ignored = FileInformation.IgnoreFiles(_fileSystem);
+            var operations = _manifest.Operations.Where(op => !ignored.Contains(NormalizeEntryPath(op.FileName))).ToArray();
+            var entries = operations
+                .Where(op => op.Action is PatchOperation.PatchAction.Patch or PatchOperation.PatchAction.Add)
+                .Select(op => op.Action == PatchOperation.PatchAction.Patch ? $"{op.FileName}.bsdiff" : op.FileName)
+                .Select(name => (Name: name, Entry: _archive.GetEntry(name)))
+                .Where(item => item.Entry is not null)
+                .ToArray();
+            using (var extraction = new FileWorkProgress("Extracting patch entries", entries.Length,
+                InstallProgressClock.Current is null ? 0 : entries.Sum(item => item.Entry!.Length), "entries"))
             {
-                if (FileInformation.IgnoreFiles(_fileSystem).Contains(NormalizeEntryPath(operation.FileName))) continue;
-                string entryFsName = NormalizeEntryPath(operation.FileName);
-                switch (operation.Action)
+                foreach (var (name, entry) in entries)
                 {
-                    case PatchOperation.PatchAction.Patch:
-                    {
-                        IZipArchiveEntry? entry = _archive.GetEntry($"{operation.FileName}.bsdiff");
-                        if (entry != null)
-                        {
-                            string outPath = ResolveContainedPath(tempPatchDir, $"{entryFsName}.bsdiff");
-                            _fileSystem.Directory.CreateDirectory(_fileSystem.Path.GetDirectoryName(outPath)!);
-                            entry.ExtractToFile(_fileSystem, outPath);
-                        }
-
-                        break;
-                    }
-                    case PatchOperation.PatchAction.Add:
-                    {
-                        IZipArchiveEntry? entry = _archive.GetEntry(operation.FileName);
-                        if (entry != null)
-                        {
-                            string outPath = ResolveContainedPath(tempPatchDir, entryFsName);
-                            _fileSystem.Directory.CreateDirectory(_fileSystem.Path.GetDirectoryName(outPath)!);
-                            entry.ExtractToFile(_fileSystem, outPath);
-                        }
-
-                        break;
-                    }
+                    using var item = extraction.BeginFile();
+                    string outPath = ResolveContainedPath(tempPatchDir, NormalizeEntryPath(name));
+                    _fileSystem.Directory.CreateDirectory(_fileSystem.Path.GetDirectoryName(outPath)!);
+                    entry!.ExtractToFile(_fileSystem, outPath);
+                    item.Complete(InstallProgressClock.Current is null ? 0 : entry.Length);
                 }
             }
 
@@ -329,15 +316,16 @@ public class Ksp2Patch : IDisposable
             using var semaphore = new SemaphoreSlim(maxConcurrency);
             var tasks = new List<Task>();
 
-            foreach (PatchOperation operation in _manifest.Operations)
+            using var applying = new FileWorkProgress("Applying patch operations", operations.Length, "operations");
+            foreach (PatchOperation operation in operations)
             {
-                if (FileInformation.IgnoreFiles(_fileSystem).Contains(NormalizeEntryPath(operation.FileName))) continue;
                 await semaphore.WaitAsync();
 
                 tasks.Add(Task.Run(async () =>
                 {
                     try
                     {
+                        using var item = applying.BeginFile();
                         string trueName = NormalizeEntryPath(operation.FileName);
                         string targetPath = ResolveContainedPath(targetDirectory, trueName);
 
@@ -352,6 +340,7 @@ public class Ksp2Patch : IDisposable
                             if (await ValidateFileHashAsync(existingFile, operation.FinalHash))
                             {
                                 log?.Invoke($"{trueName} already matches the expected result, skipping.");
+                                item.Complete();
                                 return;
                             }
                         }
@@ -479,6 +468,7 @@ public class Ksp2Patch : IDisposable
                                 catch { /* best-effort cleanup */ }
                             }
                         }
+                        item.Complete();
                     }
                     finally
                     {

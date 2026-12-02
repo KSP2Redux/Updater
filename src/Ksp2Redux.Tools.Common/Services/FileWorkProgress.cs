@@ -10,6 +10,9 @@ public sealed class FileWorkProgress : IDisposable
     private readonly string _phase;
     private readonly string _unit;
     private readonly int _total;
+    private readonly long _totalBytes;
+    private readonly long _started;
+    private long _completedBytes;
     private int _completed;
     private long _nextItem;
 
@@ -17,12 +20,19 @@ public sealed class FileWorkProgress : IDisposable
     /// <param name="phase">The work currently being done.</param>
     /// <param name="total">The number of items covered by the phase.</param>
     /// <param name="unit">The plural item name.</param>
-    public FileWorkProgress(string phase, int total, string unit = "files")
+    public FileWorkProgress(string phase, int total, string unit = "files") : this(phase, total, 0, unit) { }
+
+    /// <summary>Register a counted phase with a known byte total for estimating its remaining time.</summary>
+    public FileWorkProgress(string phase, int total, long totalBytes, string unit = "files")
     {
         _phase = phase;
         _total = total;
+        _totalBytes = totalBytes;
+        _started = _clock?.Timestamp ?? 0;
         _unit = unit;
-        _activity = _clock?.Track(Snapshot);
+        _activity = _clock?.Track(Snapshot, () => Volatile.Read(ref _completed) == _total);
+        if (total == 0)
+            _activity?.Dispose();
     }
 
     /// <summary>Mark one item in flight until its caller finishes or abandons the work.</summary>
@@ -39,22 +49,37 @@ public sealed class FileWorkProgress : IDisposable
         }
     }
 
-    private void Finish(long item, bool completed)
+    private void Finish(long item, bool completed, long bytes)
     {
         lock (_gate)
         {
-            if (_active.Remove(item) && completed)
-                _completed++;
+            if (!_active.Remove(item) || !completed)
+                return;
+            _completedBytes += bytes;
+            if (++_completed != _total)
+                return;
         }
+
+        // The clock samples under its own lock, so release the file lock before the final report.
+        _activity?.Dispose();
     }
 
-    private string Snapshot(long now)
+    private InstallPhaseProgress Snapshot(long now)
     {
         lock (_gate)
         {
             string running = _active.Count == 0 ? "" :
                 $", {_active.Count} in flight, longest active {_clock!.Seconds(_active.Values.Min(), now)}s";
-            return $"{_phase} ({_completed:N0}/{_total:N0} {_unit}{running})";
+            string count = $"{_completed:N0}/{_total:N0} {_unit}";
+            long elapsed = _clock!.Seconds(_started, now);
+            TimeSpan? remaining = null;
+            if (_completed < _total && _completedBytes > 0 && _completedBytes < _totalBytes &&
+                elapsed >= 30 && _completedBytes >= _totalBytes * 0.05)
+            {
+                double seconds = (double)(_totalBytes - _completedBytes) / _completedBytes * elapsed;
+                remaining = TimeSpan.FromSeconds(seconds);
+            }
+            return new($"{_phase} ({count})", $"{_phase} ({count}{running})", _completed, _total, remaining);
         }
     }
 
@@ -70,9 +95,12 @@ public sealed class FileWorkProgress : IDisposable
         internal WorkItem(FileWorkProgress owner, long item) => (_owner, _item) = (owner, item);
 
         /// <summary>Count this item once.</summary>
-        public void Complete() => _owner?.Finish(_item, true);
+        public void Complete() => Complete(0);
+
+        /// <summary>Count the item and its processed bytes once.</summary>
+        public void Complete(long bytes) => _owner?.Finish(_item, true, bytes);
 
         /// <summary>Remove an abandoned item from the in-flight count.</summary>
-        public void Dispose() => _owner?.Finish(_item, false);
+        public void Dispose() => _owner?.Finish(_item, false, 0);
     }
 }

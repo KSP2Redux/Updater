@@ -1,15 +1,28 @@
 namespace Ksp2Redux.Tools.Common.Services;
 
+/// <summary>A sampled phase for the install bar and its detailed log entry.</summary>
+public sealed record InstallPhaseProgress(string Caption, string LogText, int Completed = 0,
+    int? Total = null, TimeSpan? Remaining = null)
+{
+    internal static InstallPhaseProgress Elapsed(string phase, long seconds)
+    {
+        string text = $"{phase} ({seconds}s elapsed)";
+        return new(text, text);
+    }
+}
+
 /// <summary>Coalesces work from one install into a single timed progress stream.</summary>
 public sealed class InstallProgressClock : IDisposable
 {
     private static readonly AsyncLocal<InstallProgressClock?> Active = new();
     private static readonly TimeSpan REPORT_INTERVAL = TimeSpan.FromSeconds(10);
+    private static readonly AsyncLocal<bool> Background = new();
     private readonly TimeProvider _time;
-    private readonly Action<string> _write;
+    private readonly Action<string, object, InstallPhaseProgress> _write;
+    private object _summaryGroup = new();
     private readonly ITimer _timer;
     private readonly object _gate = new();
-    private readonly List<Func<long, string>> _activities = new();
+    private readonly List<(Func<long, InstallPhaseProgress> Sample, bool Background)> _activities = new();
     private long _lastReport;
     private long _phaseStarted;
     private string _phase = "Preparing the install";
@@ -21,6 +34,10 @@ public sealed class InstallProgressClock : IDisposable
     /// <param name="write">The receiver for periodic progress lines.</param>
     /// <param name="time">The monotonic clock and timer provider.</param>
     public InstallProgressClock(Action<string> write, TimeProvider? time = null)
+        : this((text, _, _) => write(text), time) { }
+
+    /// <summary>Start a clock that identifies consecutive reports for the same activities.</summary>
+    public InstallProgressClock(Action<string, object, InstallPhaseProgress> write, TimeProvider? time = null)
     {
         _write = write;
         _time = time ?? TimeProvider.System;
@@ -56,7 +73,10 @@ public sealed class InstallProgressClock : IDisposable
     /// <summary>Emit a real transition immediately.</summary>
     /// <param name="phase">The text used to describe work when no explicit counter is active.</param>
     /// <param name="emit">The action preserving the caller's localized message.</param>
-    public void Milestone(string phase, Action emit)
+    public void Milestone(string phase, Action emit) => Milestone(phase, _ => emit());
+
+    /// <summary>Emit a transition and indicate whether it owns the foreground bar.</summary>
+    public void Milestone(string phase, Action<bool> emit)
     {
         lock (_gate)
         {
@@ -65,7 +85,8 @@ public sealed class InstallProgressClock : IDisposable
             string text = phase.Trim().TrimEnd('.', '…');
             _lastReport = _phaseStarted = _time.GetTimestamp();
             _phase = text;
-            emit();
+            _summaryGroup = new();
+            emit(!Background.Value && !_activities.Any(activity => !activity.Background));
         }
     }
 
@@ -78,21 +99,49 @@ public sealed class InstallProgressClock : IDisposable
         if (clock is null)
             return null;
         long start = clock.Timestamp;
-        return clock.Track(now => $"{description} ({clock.Seconds(start, now)}s elapsed)");
+        return clock.Track(now => InstallPhaseProgress.Elapsed(description, clock.Seconds(start, now)));
+    }
+
+    /// <summary>Give concurrent foreground work priority on the single install bar.</summary>
+    public static IDisposable EnterBackground()
+    {
+        bool previous = Background.Value;
+        Background.Value = true;
+        return new Scope(() => Background.Value = previous);
     }
 
     internal long Timestamp => _time.GetTimestamp();
 
     internal long Seconds(long start, long end) => (long)_time.GetElapsedTime(start, end).TotalSeconds;
 
-    internal IDisposable Track(Func<long, string> snapshot)
+    /// <summary>Sample an existing worker counter without adding callbacks for each item.</summary>
+    public IDisposable TrackCount(string phase, int total, string unit, Func<int> completed)
     {
+        return Track(_ =>
+        {
+            int count = completed();
+            string text = $"{phase} ({count:N0}/{total:N0} {unit})";
+            return new InstallPhaseProgress(text, text, count, total);
+        }, () => completed() == total);
+    }
+
+    internal IDisposable Track(Func<long, InstallPhaseProgress> snapshot, Func<bool>? reportOnEnd = null)
+    {
+        var activity = (snapshot, Background.Value);
         lock (_gate)
-            _activities.Add(snapshot);
+        {
+            _activities.Add(activity);
+            _summaryGroup = new();
+        }
         return new Scope(() =>
         {
             lock (_gate)
-                _activities.Remove(snapshot);
+            {
+                if (reportOnEnd?.Invoke() == true)
+                    WriteSummary(Timestamp);
+                _activities.Remove(activity);
+                _summaryGroup = new();
+            }
         });
     }
 
@@ -103,18 +152,46 @@ public sealed class InstallProgressClock : IDisposable
             long now = Timestamp;
             if (_owners == 0 || _outputUnavailable || _time.GetElapsedTime(_lastReport, now) < REPORT_INTERVAL)
                 return;
-            _lastReport = now;
-            string text = _activities.Count == 0
-                ? $"{_phase} ({Seconds(_phaseStarted, now)}s elapsed)"
-                : string.Join(". ", _activities.Select(snapshot => snapshot(now)));
-            try
+            WriteSummary(now);
+        }
+    }
+
+    private void WriteSummary(long now)
+    {
+        if (_owners == 0 || _outputUnavailable)
+            return;
+        _lastReport = now;
+        InstallPhaseProgress primary;
+        string text;
+        if (_activities.Count == 0)
+        {
+            primary = InstallPhaseProgress.Elapsed(_phase, Seconds(_phaseStarted, now));
+            text = primary.LogText;
+        }
+        else
+        {
+            primary = _activities[0].Sample(now);
+            text = primary.LogText;
+            bool background = _activities[0].Background;
+            for (int i = 1; i < _activities.Count; i++)
             {
-                _write(text + ".");
+                var activity = _activities[i];
+                var sample = activity.Sample(now);
+                text += ". " + sample.LogText;
+                if (background && !activity.Background)
+                {
+                    primary = sample;
+                    background = false;
+                }
             }
-            catch (Exception failure) when (failure is IOException or ObjectDisposedException)
-            {
-                _outputUnavailable = true;
-            }
+        }
+        try
+        {
+            _write(text + ".", _summaryGroup, primary);
+        }
+        catch (Exception failure) when (failure is IOException or ObjectDisposedException)
+        {
+            _outputUnavailable = true;
         }
     }
 

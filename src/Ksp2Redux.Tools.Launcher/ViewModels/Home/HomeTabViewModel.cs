@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
@@ -88,6 +89,19 @@ public partial class HomeTabViewModel : ViewModelBase
 
     [ObservableProperty]
     public partial float InstallProgressTotalSteps { get; set; } = 3;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasInstallPhase), nameof(IsPhaseIndeterminate), nameof(PhaseMaximum),
+        nameof(PhaseValue), nameof(PhaseCaption))]
+    public partial InstallPhaseProgress? InstallPhase { get; set; }
+
+    public bool HasInstallPhase => InstallPhase is not null;
+    public bool IsPhaseIndeterminate => InstallPhase is { Total: null };
+    public int PhaseMaximum => Math.Max(1, InstallPhase?.Total ?? 1);
+    public int PhaseValue => InstallPhase?.Total == 0 ? 1 : InstallPhase?.Completed ?? 0;
+    public string? PhaseCaption => InstallPhase?.Remaining is { } remaining
+        ? $"{InstallPhase.Caption} · {FormatTimeLeft(remaining)}"
+        : InstallPhase?.Caption;
 
     [ObservableProperty]
     public partial bool IsInstallLogVisible { get; set; }
@@ -1146,16 +1160,34 @@ public partial class HomeTabViewModel : ViewModelBase
         UpdateStepsProgress(0, plan.Steps.Count);
         _installPlanService.Describe(plan, Log);
 
-        // TODO: Could this be replaced by Dispatcher.UIThread.Post?
-        await Task.Run(
-            () => _installPlanService.ApplyToFolder(
-                plan,
-                ksp2.InstallDir,
-                Log,
-                UpdateDownloadProgress,
-                UpdateStepsProgress,
-                _cancelCurrentOperation!.Token),
-            _cancelCurrentOperation!.Token);
+        var operation = _cancelCurrentOperation!;
+        bool finished = false;
+        if (plan.IsFullSource)
+            InstallPhase = new("", "");
+        try
+        {
+            await Task.Run(() => _installPlanService.ApplyToFolder(plan, ksp2.InstallDir, Report,
+                UpdateDownloadProgress, UpdateStepsProgress, operation.Token), operation.Token);
+        }
+        finally
+        {
+            finished = true;
+            InstallPhase = null;
+        }
+
+        void Report(LogMessage message)
+        {
+            Log(message);
+            if (message.Phase is { } phase)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    // Cleanup can keep the old plan's clock alive after another operation starts.
+                    if (!finished && ReferenceEquals(_cancelCurrentOperation, operation))
+                        InstallPhase = phase;
+                });
+            }
+        }
 
         void UpdateStepsProgress(int current, int max)
         {
@@ -1225,7 +1257,7 @@ public partial class HomeTabViewModel : ViewModelBase
     internal void Log(LogMessage message)
     {
         _log.Info(message.English);
-        AppendToInstallLog(message.Localized);
+        AppendToInstallLog(message.Localized, summaryGroup: message.SummaryGroup);
     }
 
     // Real install/patch failures used to go through Log(), which always writes at Info - grepping a
@@ -1245,12 +1277,12 @@ public partial class HomeTabViewModel : ViewModelBase
         AppendToInstallLog(message.Localized, kind);
     }
 
-    private void AppendToInstallLog(string message, InstallLogKind kind = InstallLogKind.Info)
+    private void AppendToInstallLog(string message, InstallLogKind kind = InstallLogKind.Info, object? summaryGroup = null)
     {
         bool queueUpdate;
         lock (_installLogLock)
         {
-            _pendingLogEntries.Add(new InstallLogEntry(DateTime.Now, message, kind));
+            _pendingLogEntries.Add(new InstallLogEntry(DateTime.Now, message, kind) { SummaryGroup = summaryGroup });
             queueUpdate = !_installLogUpdateQueued;
             if (queueUpdate) _installLogUpdateQueued = true;
         }
@@ -1269,7 +1301,18 @@ public partial class HomeTabViewModel : ViewModelBase
             _pendingLogEntries.Clear();
             _installLogUpdateQueued = false;
         }
-        foreach (var entry in entries) InstallLogEntries.Add(entry);
+        foreach (var entry in entries)
+        {
+            if (entry.SummaryGroup is not null && InstallLogEntries.Count > 0 &&
+                ReferenceEquals(InstallLogEntries[^1].SummaryGroup, entry.SummaryGroup))
+            {
+                InstallLogEntries[^1] = entry;
+            }
+            else
+            {
+                InstallLogEntries.Add(entry);
+            }
+        }
     }
 
     private Task FlushPendingLogWrites() =>
@@ -1320,6 +1363,7 @@ public enum InstallLogKind
 /// <summary>A line of the install log, in the user's language.</summary>
 public sealed record InstallLogEntry(DateTime Time, string Text, InstallLogKind Kind)
 {
+    internal object? SummaryGroup { get; init; }
     public string TimeText => Time.ToString("HH:mm:ss");
     public string DisplayText => Kind == InstallLogKind.Success ? $"✓ {Text}" : Text;
     public bool IsError => Kind == InstallLogKind.Error;

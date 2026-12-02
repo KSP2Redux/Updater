@@ -325,12 +325,20 @@ public class DownloadTest
         Console.WriteLine($"TEST: File system before download:\n{TestHelpers.DescribeFoldersAndFiles(@"C:\")}");
         Console.WriteLine();
         
+        var homeTabViewModel = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
+        var phases = new List<string>();
+        homeTabViewModel.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(homeTabViewModel.InstallPhase) && homeTabViewModel.InstallPhase is { } phase)
+                phases.Add(phase.Caption);
+        };
+
         installButton.Focus();
         window.KeyPressQwerty(PhysicalKey.Space, RawInputModifiers.None);
         window.KeyReleaseQwerty(PhysicalKey.Space, RawInputModifiers.None);
         Dispatcher.UIThread.RunJobs();
         
-        HomeTabViewModel homeTabViewModel = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
+
         
         // Wait for progress to not be visible
         for (int i = 0; i < 200; i++)
@@ -346,6 +354,9 @@ public class DownloadTest
         Console.WriteLine();
         Console.WriteLine($"TEST: File system after test:\n{TestHelpers.DescribeFoldersAndFiles(@"C:\")}");
         Console.WriteLine();
+
+        Assert.That(phases, Does.Contain("Extracting patch entries (2/2 entries)"));
+        Assert.That(phases, Does.Contain("Applying patch operations (3/3 operations)"));
 
         // Assert Prepatch
         Assert.That(TestAppBuilder.FileSystem.File.Exists(@"C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program 2\prepatchFileToAdd.file"),

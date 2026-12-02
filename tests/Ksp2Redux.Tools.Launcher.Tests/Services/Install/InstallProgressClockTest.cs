@@ -20,9 +20,11 @@ public class InstallProgressClockTest
             $"Checking stock files (0/1 files, 1 in flight, longest active {tick * 10}s).")));
         item.Complete();
         item.Complete();
-        Assert.That(lines, Has.Count.EqualTo(6));
-        time.Advance(10);
+        Assert.That(lines, Has.Count.EqualTo(7));
         Assert.That(lines[^1], Is.EqualTo("Checking stock files (1/1 files)."));
+        files.Dispose();
+        time.Advance(10);
+        Assert.That(lines.Count(line => line.Contains("1/1 files")), Is.EqualTo(1));
     }
 
     [Test]
@@ -47,6 +49,67 @@ public class InstallProgressClockTest
             "Recipe inputs verified",
             "Reconstructing (0/2 files). Writing recovery ZIP (0/3 files, 1 in flight, longest active 19s)."
         }));
+    }
+
+    [TestCase("Reconstructing game files", 7668)]
+    [TestCase("Staging target and rollback files", 8512)]
+    public void FastAndEmptyPhasesPublishFinalCountsWhileOtherWorkContinues(string phase, int total)
+    {
+        var lines = new List<string>();
+        var time = new ManualTime();
+        using var clock = new InstallProgressClock(lines.Add, time);
+        using var context = clock.Enter();
+        using var archive = InstallProgressClock.TrackActivity("Checking ZIP");
+        using (var files = new FileWorkProgress(phase, total))
+        {
+            Parallel.For(0, total, _ =>
+            {
+                using var item = files.BeginFile();
+                item.Complete();
+            });
+        }
+        using var empty = new FileWorkProgress("Rollback", 0);
+        time.Advance(10);
+        Assert.That(lines, Is.EqualTo(new[]
+        {
+            $"Checking ZIP (0s elapsed). {phase} ({total:N0}/{total:N0} files).",
+            "Checking ZIP (0s elapsed). Rollback (0/0 files).",
+            "Checking ZIP (10s elapsed)."
+        }));
+    }
+
+    [Test]
+    public void ForegroundCountsAndByteEstimateShareLogTicksWithTheBackgroundArchive()
+    {
+        var reports = new List<(string Log, InstallPhaseProgress Phase)>();
+        var time = new ManualTime();
+        using var clock = new InstallProgressClock((line, _, phase) => reports.Add((line, phase)), time);
+        using var context = clock.Enter();
+        IDisposable? archive;
+        using (InstallProgressClock.EnterBackground())
+            archive = InstallProgressClock.TrackActivity("Checking ZIP");
+        using (archive)
+        {
+            using var files = new FileWorkProgress("Reconstructing", 3, totalBytes: 1000);
+            using var first = files.BeginFile();
+            first.Complete(40);
+            time.Advance(30);
+            Assert.That(reports[^1].Phase.Remaining, Is.Null);
+            using var second = files.BeginFile();
+            second.Complete(460);
+            time.Advance(10);
+            var (line, phase) = reports[^1];
+            Assert.That(line, Does.Contain("Checking ZIP"));
+            Assert.That(phase.Caption, Is.EqualTo("Reconstructing (2/3 files)"));
+            Assert.That(phase.Remaining, Is.EqualTo(TimeSpan.FromSeconds(40)));
+            using var last = files.BeginFile();
+            last.Complete(500);
+            Assert.That(reports[^1].Phase.Completed, Is.EqualTo(3));
+            Assert.That(reports[^1].Phase.Remaining, Is.Null);
+            time.Advance(10);
+            Assert.That(reports[^1].Phase.Total, Is.Null);
+            Assert.That(reports[^1].Phase.Caption, Is.EqualTo("Checking ZIP (50s elapsed)"));
+        }
     }
 
     [TestCase(false)]

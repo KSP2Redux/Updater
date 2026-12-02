@@ -66,7 +66,7 @@ public class InstallLogViewTest
     {
         var (window, home) = Start();
         var time = new InstallProgressClockTest.ManualTime();
-        using var clock = new InstallProgressClock(line => home.Log(LogMessage.Literal(line)), time);
+        using var clock = new InstallProgressClock((line, group, phase) => home.Log(LogMessage.Progress(line, group, phase)), time);
         using var context = clock.Enter();
         using var files = new FileWorkProgress("Verifying the staged game files", 1);
         using var item = files.BeginFile();
@@ -78,6 +78,15 @@ public class InstallLogViewTest
             Assert.That(home.InstallLogEntries[^1].Text,
                 Is.EqualTo($"Verifying the staged game files (0/1 files, 1 in flight, longest active {second}s)."));
         }
+        using (InstallProgressClock.TrackActivity("Checking ZIP"))
+        {
+            await Task.Run(() => time.Advance(20));
+            Pump();
+            Assert.That(home.InstallLogEntries, Has.Count.EqualTo(2));
+            Assert.That(home.InstallLogEntries[^1].Text, Does.Contain("Checking ZIP (20s elapsed)"));
+        }
+        await Task.Run(() => time.Advance(10));
+        Pump();
         item.Complete();
         clock.Milestone("The staged game files are verified",
             () => home.Log(LogMessage.Literal("The staged game files are verified.")));
@@ -85,9 +94,31 @@ public class InstallLogViewTest
         await Task.Run(() => time.Advance(20));
         Pump();
 
-        Assert.That(LogList(window).ItemCount, Is.EqualTo(7));
+        Assert.That(LogList(window).ItemCount, Is.EqualTo(4));
+        Assert.That(home.InstallLogEntries[^2].Text, Is.EqualTo("Verifying the staged game files (1/1 files)."));
         foreach (var line in home.InstallLogEntries)
             TestContext.Out.WriteLine(line.Text);
+    }
+
+    [AvaloniaTest]
+    public void PhaseBarShowsCountsAndSwitchesToElapsedTimeForUnmeasuredWork()
+    {
+        var (window, home) = Start();
+        home.IsProgressVisible = true;
+        var bar = window.GetVisualDescendants().OfType<ProgressBar>().Single(b => b.Name == "InstallPhaseBar");
+        var caption = window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "InstallPhaseCaption");
+        home.InstallPhase = new("Reconstructing (2/3 files)", "", 2, 3, TimeSpan.FromSeconds(40));
+        Pump();
+        Assert.That(bar.Value, Is.EqualTo(2));
+        Assert.That(bar.Maximum, Is.EqualTo(3));
+        Assert.That(caption.Text, Does.Contain("2/3 files").And.Contain("40"));
+        home.InstallPhase = new("Checking ZIP (50s elapsed)", "");
+        Pump();
+        Assert.That(bar.IsIndeterminate, Is.True);
+        Assert.That(caption.Text, Is.EqualTo("Checking ZIP (50s elapsed)"));
+        home.InstallPhase = null;
+        Pump();
+        Assert.That(bar.IsVisible, Is.False);
     }
 
     [AvaloniaTest]

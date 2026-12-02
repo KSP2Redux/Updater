@@ -1,5 +1,6 @@
 using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -27,6 +28,7 @@ public partial class FullSourcePreparationService
         var targetTask = Task.Run(() => reconstruct(token), token);
         var archiveTask = Task.Run(async () =>
         {
+            using var background = InstallProgressClock.EnterBackground();
             StockBaselineFile pin = await archive.CreateWithPinAsync(stock.SourceRoot, archivePath, archiveContract, token, progress);
             return new PreparedStockArchive(pin, Digest(archiveContract.ToJson()));
         }, token);

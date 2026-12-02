@@ -1,5 +1,6 @@
 using System.IO.Abstractions;
 using Ksp2Redux.Tools.BundleConversion;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Steam;
 
@@ -64,7 +65,7 @@ public class BundleConversionService(
         }
 
         log(Loc.Message("Bundles.Converting"));
-        var converter = new BundleConverter(fileSystem, install, new BundleConversionOptions { Progress = ConverterProgress(log) });
+        var converter = new BundleConverter(fileSystem, install, ConverterOptions(log));
         var unrecorded = Apply(converter, manifest, log, ct);
         if (unrecorded.Count == 0)
         {
@@ -97,7 +98,7 @@ public class BundleConversionService(
     public async Task RevertAsync(string install, Action<LogMessage> log, CancellationToken ct)
     {
         installationStateService.EnsureLegacyMutationAllowed(install);
-        var converter = new BundleConverter(fileSystem, install, new BundleConversionOptions { Progress = ConverterProgress(log) });
+        var converter = new BundleConverter(fileSystem, install, ConverterOptions(log));
         var result = RevertJournal(converter, log, ct);
 
         // Without a journal there may still be converted bundles, from a launcher that lost or never kept it.
@@ -130,8 +131,12 @@ public class BundleConversionService(
     private static ILocalizationService Loc => LocalizationService.Default;
 
     // The converter reports plain text, which is never translated.
-    private static IProgress<string> ConverterProgress(Action<LogMessage> log) =>
-        new Progress<string>(text => log(LogMessage.Literal(text)));
+    private static BundleConversionOptions ConverterOptions(Action<LogMessage> log)
+    {
+        if (InstallProgressClock.Current is not { } clock)
+            return new() { Progress = new Progress<string>(text => log(LogMessage.Literal(text))) };
+        return new() { TrackBundles = (phase, total, completed) => clock.TrackCount(phase, total, "bundles", completed) };
+    }
 
     // Returns the bundles holding converted shaders the journal does not record.
     private static IReadOnlyList<string> Apply(BundleConverter converter, ShaderManifestIndex manifest, Action<LogMessage> log, CancellationToken ct)

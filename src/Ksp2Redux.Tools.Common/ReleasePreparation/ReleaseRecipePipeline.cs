@@ -619,7 +619,7 @@ public partial class ReleaseRecipePipeline
             using var packReader = new PackReader(this, manifest, GetPackPath);
             checkingInputs?.Dispose();
             progress?.Invoke("Recipe inputs verified. Reconstructing game files...");
-            using (var reconstruction = new FileWorkProgress("Reconstructing game files", staged.Files.Count))
+            using (var reconstruction = new FileWorkProgress("Reconstructing game files", staged.Files.Count, totalBytes: staged.TotalBytes))
             using (RecipePerformance.Measure("install-recipe-write-target"))
             {
                 var outputListings = _fileSystem is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
@@ -646,7 +646,7 @@ public partial class ReleaseRecipePipeline
                     output.Flush();
                     if (expected.UnixMode is not null)
                         StockArchive.ApplyUnixPermissions(_fileSystem, destination, expected.UnixMode.Value);
-                    item.Complete();
+                    item.Complete(expected.Length);
                 }
             }
             progress?.Invoke("Reconstruction complete. Rechecking recipe sources...");

@@ -401,9 +401,19 @@ public partial class FullSourcePreparationServiceTest
             Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), services.GetRequiredService<IGameProcessService>(),
             services.GetRequiredService<IInstallationStateService>());
         home.SelectedVersion = new GameVersionViewModel(feed.GetAllVersions().Single());
+        var phases = new List<InstallPhaseProgress>();
+        home.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(home.InstallPhase) && home.InstallPhase is { } phase)
+                phases.Add(phase);
+        };
         await home.InstallRedux();
         Dispatcher.UIThread.RunJobs();
         Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.Version, Is.EqualTo(VERSION), string.Join("\n", home.InstallLogEntries.Select(entry => entry.Text)));
+        int targetFiles = fixture.Target.Files.Count;
+        Assert.That(phases.Any(phase => phase.Caption.StartsWith("Reconstructing game files", StringComparison.Ordinal) &&
+            phase.Completed == targetFiles && phase.Total == targetFiles), Is.True);
+        Assert.That(home.HasInstallPhase, Is.False);
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
     }
 

@@ -211,6 +211,10 @@ https://ksp2redux.org</value>
     <value>Downloaded:</value>
     <comment>Label in front of the download progress bar on the Home tab.</comment>
   </data>
+  <data name="Home.Progress.CurrentTask" xml:space="preserve">
+    <value>Current task:</value>
+    <comment>Label beside the progress bar for the current install phase.</comment>
+  </data>
   <data name="Home.Progress.Installed" xml:space="preserve">
     <value>Installed:</value>
     <comment>Label in front of the install progress bar on the Home tab.</comment>
