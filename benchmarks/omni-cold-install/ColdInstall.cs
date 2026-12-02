@@ -123,44 +123,98 @@ public partial class FullSourcePreparationServiceTest
     private static void PublishColdFixture(RealFileSystem fs, OperatingSystemService os, string root,
         string stockRoot, string artifact, string manifestPath)
     {
+        const int kib = 1024;
+        const int mib = 1024 * kib;
         var random = new Random(178);
-        var data = new byte[4 * 1024 * 1024];
-        for (int offset = 0; offset < data.Length; offset += 32768)
-        {
-            random.NextBytes(data.AsSpan(offset, 16384));
-            Array.Copy(data, offset, data, offset + 16384, 16384);
-        }
-        var files = new Dictionary<string, byte[]>
-        {
-            [Ksp2Install.KSP2_EXE_NAME] = "synthetic executable"u8.ToArray(),
-            [BUNDLE] = CanonicalBundle(data),
-            [WEM] = data[..131072],
-            [REMOVED_FILE] = data[..65536]
-        };
-        for (int index = 0; index < 16; index++)
-            files[$"KSP2_x64_Data/Plugins/shared-{index:D2}.bin"] = data[(index * 32768)..((index + 1) * 32768)];
-        var stock = Manifest(stockRoot, "benchmark-stock");
-        random.NextBytes(data.AsSpan(32768, 65536));
-        files[BUNDLE] = CanonicalBundle(data);
-        files[WEM] = data[..98304];
-        files.Remove(REMOVED_FILE);
-        files["Redux/new.bin"] = data[32768..65536];
+        var edits = new Random(179);
         string targetRoot = At(fs, root, "target");
-        var target = Manifest(targetRoot, RELEASE_ID);
+        var stockFiles = new List<StockBaselineFile>();
+        var targetFiles = new List<StockBaselineFile>();
+        var sources = new List<ReleaseRecipeSource>();
+        var canonicalPaths = new HashSet<string>();
+        WritePair(Ksp2Install.KSP2_EXE_NAME, "synthetic executable"u8.ToArray());
+
+        // Stock has many small bundles, while a few large ones account for most bytes.
+        int bundle = 0;
+        foreach (var (count, size) in new[] { (64, 64 * kib), (32, 512 * kib), (16, 4 * mib), (8, 16 * mib), (2, 64 * mib) })
+        {
+            for (int index = 0; index < count; index++, bundle++)
+            {
+                string path = $"KSP2_x64_Data/StreamingAssets/aa/StandaloneWindows64/content-{bundle:D3}.bundle";
+                byte[] data = new byte[size];
+                for (int offset = 0; offset < data.Length; offset += 32 * kib)
+                {
+                    random.NextBytes(data.AsSpan(offset, 16 * kib));
+                    Array.Copy(data, offset, data, offset + 16 * kib, 16 * kib);
+                }
+                byte[] original = CanonicalBundle(data);
+                if (bundle % 4 == 0)
+                {
+                    WritePair(path, original);
+                    continue;
+                }
+                edits.NextBytes(data.AsSpan(size / 4, size / 12));
+                WritePair(path, original, CanonicalBundle(data));
+                sources.Add(new(path, BundleRecipeSourceKind.UnityFsData));
+                canonicalPaths.Add(path);
+            }
+        }
+        for (int index = 0; index < 44; index++)
+        {
+            string path = $"KSP2_x64_Data/StreamingAssets/Audio/GeneratedSoundBanks/Windows/media-{index:D2}.wem";
+            byte[] data = new byte[index % 8 == 0 ? mib : 128 * kib];
+            random.NextBytes(data);
+            if (index % 4 != 0)
+            {
+                WritePair(path, data);
+                continue;
+            }
+            byte[] changed = (byte[])data.Clone();
+            edits.NextBytes(changed.AsSpan(0, changed.Length / 4));
+            WritePair(path, data, changed);
+            sources.Add(new(path, BundleRecipeSourceKind.RawFile));
+        }
+        for (int index = 0; index < 16; index++)
+        {
+            byte[] data = new byte[32 * kib];
+            random.NextBytes(data);
+            WritePair($"KSP2_x64_Data/Plugins/shared-{index:D2}.bin", data);
+        }
+        byte[] removed = new byte[512 * kib];
+        random.NextBytes(removed);
+        Write(stockRoot, stockFiles, REMOVED_FILE, removed);
+        byte[] added = new byte[2 * mib];
+        edits.NextBytes(added);
+        Write(targetRoot, targetFiles, "Redux/new.bin", added);
+
+        var stock = Manifest(stockRoot, "benchmark-stock", stockFiles);
+        var target = Manifest(targetRoot, RELEASE_ID, targetFiles);
         var pipeline = new ReleaseRecipePipeline(fs);
-        var sources = new ReleaseRecipeSourceTree(stockRoot, stock,
-            new[] { new ReleaseRecipeSource(BUNDLE, BundleRecipeSourceKind.UnityFsData), new(WEM, BundleRecipeSourceKind.RawFile) });
-        var publication = pipeline.PublishHosted(targetRoot, target, new[] { sources }, artifact,
-            canonicalPaths: new HashSet<string> { BUNDLE });
+        var sourceTree = new ReleaseRecipeSourceTree(stockRoot, stock, sources);
+        var publication = pipeline.PublishHosted(targetRoot, target, new[] { sourceTree }, artifact,
+            canonicalPaths: canonicalPaths);
         var patch = pipeline.CreateFeedEntry(artifact, publication, RELEASE_ID, CHANNEL, VERSION,
             BENCHMARK_HOST + "/release.json", BENCHMARK_HOST + "/release.json",
             new() { new FullSourceBaselineDefinition(stock.ToJson(), new()) }, DateTime.UnixEpoch);
         var feed = new ReleaseManifest { Channel = CHANNEL, SchemaVersion = 3, GeneratedAt = DateTime.UnixEpoch, Patches = new() { patch } };
         fs.File.WriteAllBytes(manifestPath, JsonSerializer.SerializeToUtf8Bytes(feed));
 
-        StockBaselineManifest Manifest(string tree, string identity)
+        void WritePair(string path, byte[] original, byte[]? changed = null)
         {
-            var manifest = PutManifest(fs, tree, identity, files);
+            Write(stockRoot, stockFiles, path, original);
+            Write(targetRoot, targetFiles, path, changed ?? original);
+        }
+
+        void Write(string tree, List<StockBaselineFile> files, string path, byte[] data)
+        {
+            Put(fs, tree, path, data);
+            files.Add(new StockBaselineFile(path, data.Length, Digest(data)));
+        }
+
+        StockBaselineManifest Manifest(string tree, string identity, List<StockBaselineFile> files)
+        {
+            fs.Directory.CreateDirectory(At(fs, tree, "empty"));
+            var manifest = new StockBaselineManifest(identity, "Synthetic cold install benchmark", files, new[] { "empty" });
             if (!os.IsLinux())
                 return manifest;
             return new StockBaselineManifest(identity, manifest.Provenance, manifest.Files.Select(file => file with

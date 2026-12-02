@@ -111,7 +111,7 @@ def compare_cold_install(baseline, candidate, disk):
                 shutil.rmtree(run)
         if len({s["target_sha256"] for runs in samples.values() for s in runs}) != 1:
             raise ValueError("Cold installs did not commit the same target.")
-        return {"installs": samples, "samples_seconds": {
+        return {"fixture_version": 2, "installs": samples, "samples_seconds": {
             label: [s["seconds"] for s in runs] for label, runs in samples.items()}}
 
 
@@ -143,6 +143,14 @@ def main():
                f"| Baseline `{result['baseline'][:10]}` | {medians['baseline']:.3f} s |\n"
                f"| Candidate `{result['candidate'][:10]}` | {medians['candidate']:.3f} s |\n\n"
                f"Candidate elapsed time changed by **{change:+.1%}**.\n")
+    if args.cold_install:
+        sample = result["installs"]["candidate"][0]
+        mib = 1024 ** 2
+        summary += (f"\nFixture v{result['fixture_version']}: {sample['stock_bytes'] / mib:.1f} MiB stock, "
+                    f"{sample['download_bytes'] / mib:.1f} MiB from loopback, "
+                    f"{sample['installed_files']} installed files.\n")
+        for label, times in result["samples_seconds"].items():
+            summary += f"\n{label.capitalize()} samples: {', '.join(f'{t:.2f} s' for t in times)}.\n"
     print(summary)
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
