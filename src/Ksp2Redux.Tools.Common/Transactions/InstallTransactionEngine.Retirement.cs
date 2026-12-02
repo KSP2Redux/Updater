@@ -25,7 +25,7 @@ public partial class InstallTransactionEngine
         InstallTransactionResult Result, byte[] Source, byte[] Work);
 
     /// <summary>
-    /// Retire exact disposable payloads of a terminal Windows transaction while retaining its authority and journals.
+    /// Retire exact disposable payloads of a terminal transaction while retaining its authority and journals.
     /// </summary>
     /// <remarks>
     /// The coordinator must hold its lease, verify a published head with no pending transaction and verify
@@ -47,9 +47,8 @@ public partial class InstallTransactionEngine
         bool engineStorageWasAbsent = false, Action<string>? progress = null)
     {
         using var timing = RecipePerformance.Measure("install-retirement-total");
-        // A virtual Windows filesystem can exercise retirement without enabling it on native Unix disks.
-        if (_fileSystem is RealFileSystem && !IsNativeWindows)
-            throw new PlatformNotSupportedException("Payload retirement is verified only on Windows.");
+        if (_fileSystem is RealFileSystem && !IsNativeWindows && !IsNativeLinux)
+            throw new PlatformNotSupportedException("Payload retirement requires a verified Windows or Linux host.");
         if (!Enum.IsDefined(result) || authorizationSha256.Length != 64 ||
             !authorizationSha256.All(Uri.IsHexDigit) || authorizationSha256 != authorizationSha256.ToUpperInvariant())
             throw new InvalidDataException("Retirement requires exact published authority.");
@@ -192,7 +191,7 @@ public partial class InstallTransactionEngine
         Dictionary<string, StockBaselineFile> allowed = RetirementWorkFiles(plan, result);
         var files = new List<StockBaselineFile>();
         var directories = new List<string>();
-        var listings = IsNativeWindows ? new StablePathListings() : null;
+        var listings = IsNativeWindows || IsNativeLinux ? new StablePathListings() : null;
         foreach (string entry in _fileSystem.Directory.EnumerateFileSystemEntries(plan.TransactionRoot))
         {
             Safe(entry, listings);
@@ -226,9 +225,12 @@ public partial class InstallTransactionEngine
             if (name is WINDOWS_PUBLICATION_AUTHORITY or WINDOWS_SIBLING_AUTHORITY)
                 _ = HasWindowsPublicationAuthority(plan, true);
             byte[] bytes = ReadBounded(entry, name == "plan.json" ? 48 * 1024 * 1024 : JOURNAL_MAX_BYTES);
-            files.Add(new StockBaselineFile(name, bytes.LongLength, Convert.ToHexString(SHA256.HashData(bytes))));
+            files.Add(new StockBaselineFile(name, bytes.LongLength, Convert.ToHexString(SHA256.HashData(bytes)),
+                IsNativeLinux ? StockArchive.ReadUnixPermissions(_fileSystem, entry) : null));
         }
-        return new StockBaselineManifest("terminal-work-v1", "verified terminal payload and retained metadata", files, directories);
+        var modes = IsNativeLinux ? directories.ToDictionary(name => name,
+            name => StockArchive.ReadUnixPermissions(_fileSystem, Work(plan, name))!.Value, StringComparer.Ordinal) : null;
+        return new StockBaselineManifest("terminal-work-v1", "verified terminal payload and retained metadata", files, directories, modes);
     }
 
     private Dictionary<string, StockBaselineFile> RetirementWorkFiles(InstallTransactionPlan plan, InstallTransactionResult result)
@@ -329,7 +331,7 @@ public partial class InstallTransactionEngine
         var directories = manifest.Directories.Select(path => At(root, path)).ToHashSet(StringComparer.Ordinal);
         var observed = new List<StockBaselineFile>();
         var pending = new Stack<string>();
-        var listings = IsNativeWindows ? new StablePathListings() : null;
+        var listings = IsNativeWindows || IsNativeLinux ? new StablePathListings() : null;
         pending.Push(root);
         while (pending.TryPop(out string? directory))
         {
@@ -345,6 +347,8 @@ public partial class InstallTransactionEngine
                 }
                 if (_fileSystem.Directory.Exists(entry) && directories.Remove(entry))
                 {
+                    if (manifest.HasUnixMetadata)
+                        RequireLinuxDirectoryMode(entry, manifest, _fileSystem.Path.GetRelativePath(root, entry).Replace('\\', '/'));
                     pending.Push(entry);
                     continue;
                 }
@@ -398,9 +402,11 @@ public partial class InstallTransactionEngine
     private void DeleteRetirementFile(string path, StockBaselineFile expected, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        Safe(path);
         if (!Exists(path))
+        {
+            Safe(path);
             return;
+        }
         Mutate("retirement-delete-file", () =>
         {
             RequireMatch(path, expected);
@@ -417,6 +423,7 @@ public partial class InstallTransactionEngine
             {
                 RequireDirectory(path);
                 _fileSystem.Directory.Delete(path, false);
+                FlushParent(path);
             });
     }
 

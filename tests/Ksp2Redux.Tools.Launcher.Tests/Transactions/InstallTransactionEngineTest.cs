@@ -82,12 +82,14 @@ public partial class InstallTransactionEngineTest
     }
 
     [Test, Platform("Linux,MacOsX")]
-    public void Retirement_NativeUnixRejectsBeforeUsingTheWindowsPlan()
+    public void Retirement_NativeUnixRejectsWindowsPlanPaths()
     {
         var (_, plan) = Fixture();
         var engine = new InstallTransactionEngine(new RealFileSystem());
         Assert.That(() => engine.RetireTerminalPayloads(plan, InstallTransactionResult.Committed,
-            plan.Target, new string('A', 64)), Throws.TypeOf<PlatformNotSupportedException>());
+            plan.Target, new string('A', 64)), OperatingSystem.IsLinux()
+            ? Throws.TypeOf<InvalidDataException>()
+            : Throws.TypeOf<PlatformNotSupportedException>());
     }
 
     private static StockBaselineManifest Manifest(string identity, Dictionary<string, string> files, string[]? directories = null)

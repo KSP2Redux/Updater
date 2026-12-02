@@ -1,15 +1,16 @@
-# Windows terminal storage lifecycle
+# Terminal storage lifecycle
 
 This extends the existing coordinator and transaction engine. It does not scan or
 clean arbitrary retained conversion folders. No original installation, preparation
 baseline, authoring source or complete `uninstall.zip` is a deletion target.
 
-New Windows source stages copy only changed owned target files. Complete
-current/target/release contracts remain in the
-operation. The engine already consumes these sparse inputs through version-two
-changed-file staging. Input preparation stages have no immutable ownership-transfer
-lease, so the coordinator does not borrow or hardlink their mutable files. Their
-separate preparation cache remains outside this retirement API.
+Windows and Linux source stages can copy only changed owned target files. The
+normal Linux launcher uses a separate preparation directory for each operation and
+moves an exact verified stage into transaction storage on the same mount. Otherwise
+it copies the needed files and discards the verified preparation stage. The engine
+moves new file blobs into place and keeps removed originals by rename for rollback.
+Stock restoration stages changed files directly from the verified recovery archive.
+The operation retains the complete current, target and release contracts throughout.
 
 Retirement runs after successful ownership publication, after pending recovery has
 published a healthy terminal outcome, and before the next ordinary apply/uninstall. Healthy
@@ -53,7 +54,7 @@ transition. An absent `SparseSourceStaging` flag preserves complete-source stagi
 | Owned storage beside the game folder | The verified stock archive while the folder is released to stock, keyed by the install root and stock contract | None. A matching full-source install moves the same archive back into the game folder. |
 | Owned operation-ID-work | Exact plan.json, original journal and recovery when present, payload-retirement.json and payload-retirement.complete | Only pinned numbered blobs within target, undo, removed and rollback, then those empty directories |
 | Owned operation-ID-source | Exact source contract persists in the operation/receipts | Only manifest files and directories, then the empty root |
-| Preparation cache | baselines, artifacts, downloads and stages | None in this API |
+| Preparation cache | Unused and interrupted preparation evidence | Linux preparation discards the normalized prepatch tree and completed downloads it used after reconstruction. It does this under its own cache lease. |
 
 `operation-ID-retirement.json` saves the published head bytes, operation digest,
 plan digest, source manifest and whether engine storage was observed absent after

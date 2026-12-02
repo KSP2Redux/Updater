@@ -40,6 +40,27 @@ public partial class StockArchive
             current = next;
         }
     }
+
+    /// <summary>
+    /// Check whether two admitted Linux paths are on the same mount for an atomic rename.
+    /// </summary>
+    public static bool CanRenameOnLinux(string source, string destinationParent)
+    {
+        var first = LinuxIdentity(source);
+        var second = LinuxIdentity(destinationParent);
+        return first.Mount == second.Mount && first.DeviceMajor == second.DeviceMajor && first.DeviceMinor == second.DeviceMinor;
+    }
+
+    /// <summary>
+    /// Relocate an admitted private Linux directory without copying, then flush both parents.
+    /// </summary>
+    public static void PublishLinuxDirectory(IFileSystem fileSystem, string source, string destination)
+    {
+        if (fileSystem is not RealFileSystem || !RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            throw new PlatformNotSupportedException("Native Linux directory publication requires a Linux filesystem.");
+        PublishLinuxFile(fileSystem, source, destination, false);
+    }
+
     /// <summary>
     /// Read the supported current-user Unix permission contract on a native host.
     /// </summary>

@@ -519,7 +519,7 @@ public partial class InstallTransactionEngine
         string phase = "Verifying game files")
     {
         using var verified = new FileWorkProgress(phase, files.Count);
-        if (IsNativeWindows && files.Count >= 64)
+        if ((IsNativeWindows || IsNativeLinux) && files.Count >= 64)
         {
             // Only independent readers run in parallel. Publication and recovery journals stay ordered.
             var listings = new StablePathListings();
@@ -693,13 +693,12 @@ public partial class InstallTransactionEngine
         RequireDirectory(plan.InstallRoot);
         RequireDirectory(_fileSystem.Path.GetDirectoryName(plan.TransactionRoot)!);
         ValidateLinuxRoots(plan);
-        if (plan.UsesStockArchiveSource && _fileSystem is RealFileSystem && !IsNativeWindows)
-            throw new InvalidDataException("Archive-backed stock staging is supported on Windows only.");
-        if (plan.UsesMovedFileUndo && _fileSystem is RealFileSystem && !IsNativeWindows)
-            throw new InvalidDataException("Moved-file undo is supported on Windows only.");
-        if (plan.UsesOwnedSourceStaging && (!IsNativeWindows ||
+        if ((plan.UsesStockArchiveSource || plan.UsesMovedFileUndo) &&
+            _fileSystem is RealFileSystem && !IsNativeWindows && !IsNativeLinux)
+            throw new InvalidDataException("Archive-backed staging and moved undo require a verified Windows or Linux host.");
+        if (plan.UsesOwnedSourceStaging && ((!IsNativeWindows && !IsNativeLinux) ||
             _fileSystem.Path.GetDirectoryName(plan.SourceRoot) != _fileSystem.Path.GetDirectoryName(plan.TransactionRoot)))
-            throw new InvalidDataException("Owned source staging requires native Windows sibling storage.");
+            throw new InvalidDataException("Owned source staging requires native sibling storage on Windows or Linux.");
         if (IsNativeWindows && (requireSource || Exists(Work(plan, WINDOWS_PUBLICATION_AUTHORITY)) || Exists(Work(plan, WINDOWS_SIBLING_AUTHORITY))))
         {
             if (!requireSource)

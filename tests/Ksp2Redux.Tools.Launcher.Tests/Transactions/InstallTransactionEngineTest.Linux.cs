@@ -258,8 +258,18 @@ public partial class InstallTransactionEngineTest
         string game = fs.Path.Combine(root, "game");
         string source = fs.Path.Combine(root, "source");
         string pristine = fs.Path.Combine(root, "stock");
-        var oldFiles = new Dictionary<string, string> { ["game.exe"] = "owned stock", ["StreamingAssets/content.bin"] = "owned stock asset" };
-        var targetFiles = new Dictionary<string, string> { ["game.exe"] = "owned target", ["StreamingAssets/content.bin"] = "owned rebuilt asset" };
+        var oldFiles = new Dictionary<string, string>
+        {
+            ["game.exe"] = "owned stock",
+            ["StreamingAssets/content.bin"] = "owned stock asset",
+            ["StreamingAssets/removed.bin"] = "old asset for rename-only rollback"
+        };
+        var targetFiles = new Dictionary<string, string>
+        {
+            ["game.exe"] = "owned target",
+            ["StreamingAssets/content.bin"] = "owned rebuilt asset",
+            ["StreamingAssets/added.bin"] = "new source for rename-only staging"
+        };
         foreach (var file in oldFiles)
         {
             LinuxPut(fs, game, file.Key, file.Value);
@@ -276,7 +286,8 @@ public partial class InstallTransactionEngineTest
         await new StockArchive(fs, new ZipFileService(fs), availableSpace: _ => long.MaxValue).CreateAsync(pristine, backup, old);
         byte[] archiveBytes = fs.File.ReadAllBytes(backup);
         var plan = new InstallTransactionPlan(Guid.NewGuid(), game, source, fs.Path.Combine(root, "work"), old, target, old,
-            new StockBaselineFile(backup, archiveBytes.Length, LinuxHash(archiveBytes)), useChangedFileStaging: true);
+            new StockBaselineFile(backup, archiveBytes.Length, LinuxHash(archiveBytes)), useChangedFileStaging: true,
+            useMovedFileUndo: true, useOwnedSourceStaging: true);
         using var cancellation = new CancellationTokenSource();
         bool published = false;
         var engine = new InstallTransactionEngine(fs, _ => long.MaxValue, (name, after) =>
@@ -301,6 +312,7 @@ public partial class InstallTransactionEngineTest
             Assert.That(fs.File.ReadAllText(fs.Path.Combine(game, file.Key)), Is.EqualTo(file.Value));
         }
         Assert.That((int)fs.File.GetUnixFileMode(fs.Path.Combine(game, "game.exe")), Is.EqualTo(448));
+        Assert.That(fs.File.Exists(fs.Path.Combine(game, "StreamingAssets/added.bin")), Is.False);
         Assert.That(fs.File.ReadAllBytes(backup), Is.EqualTo(archiveBytes));
         Assert.That(fs.File.ReadAllText(fs.Path.Combine(game, "mods/user.txt")), Is.EqualTo("unknown user bytes"));
         fs.File.WriteAllText(fs.Path.Combine(root, "result.json"), JsonSerializer.Serialize(new

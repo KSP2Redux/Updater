@@ -39,12 +39,12 @@ public class InstallTransactionPlan
     public const int MOVED_FILE_UNDO_VERSION = 4;
 
     /// <summary>
-    /// The Windows directory-source plan version using the original renamed file as undo for removals.
+    /// The directory-source plan version using the original renamed file as undo for removals.
     /// </summary>
     public const int DIRECTORY_SOURCE_MOVED_UNDO_VERSION = 5;
 
     /// <summary>
-    /// The Windows plan version that moves new files from disposable source storage into native staging.
+    /// The plan version that moves new files from disposable source storage into native staging.
     /// </summary>
     public const int OWNED_SOURCE_STAGING_VERSION = 6;
 
@@ -140,7 +140,7 @@ public class InstallTransactionPlan
     /// <param name="useChangedFileStaging">True for version-two changed-file storage, false for legacy complete staging.</param>
     /// <param name="useStockArchiveSource">True when staging the exact original stock target directly from its archive.</param>
     /// <param name="useMovedFileUndo">True when retaining the original file by rename for removal rollback.</param>
-    /// <param name="useOwnedSourceStaging">True when the private Windows source is disposable and on the transaction volume.</param>
+    /// <param name="useOwnedSourceStaging">True when the private source is disposable and on the transaction volume.</param>
     public InstallTransactionPlan(Guid transactionId, string installRoot, string sourceRoot,
         string transactionRoot, StockBaselineManifest current, StockBaselineManifest target,
         StockBaselineManifest stock, StockBaselineFile archive,
@@ -165,13 +165,13 @@ public class InstallTransactionPlan
         UsesStockArchiveSource = useStockArchiveSource;
         UsesMovedFileUndo = useMovedFileUndo;
         UsesOwnedSourceStaging = useOwnedSourceStaging;
-        if (useStockArchiveSource && (!useChangedFileStaging || stock.HasUnixMetadata ||
+        if (useStockArchiveSource && (!useChangedFileStaging ||
             !target.ToJson().AsSpan().SequenceEqual(stock.ToJson())))
-            throw new InvalidDataException("Archive-backed staging requires the exact Windows stock target and changed-file storage.");
-        if (useMovedFileUndo && (!useChangedFileStaging || stock.HasUnixMetadata))
-            throw new InvalidDataException("Moved-file undo requires Windows changed-file staging.");
+            throw new InvalidDataException("Archive-backed staging requires the exact stock target and changed-file storage.");
+        if (useMovedFileUndo && !useChangedFileStaging)
+            throw new InvalidDataException("Moved-file undo requires changed-file staging.");
         if (useOwnedSourceStaging && (!useMovedFileUndo || useStockArchiveSource))
-            throw new InvalidDataException("Owned source staging requires a Windows directory source with moved-file undo.");
+            throw new InvalidDataException("Owned source staging requires a directory source with moved-file undo.");
         InstallRoot = installRoot;
         SourceRoot = sourceRoot;
         TransactionRoot = transactionRoot;

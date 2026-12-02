@@ -289,7 +289,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         var (contract, source, installedId, projected) = selection;
         ReleaseRecipeManifest manifest = artifact.Manifest;
         var targetContract = StockBaselineManifest.FromJson(descriptor.TargetManifest);
-        var installed = installedId is { } id && _os.IsWindows()
+        var installed = installedId is { } id
             ? new FullSourceInstalledBaseline(id, contract) { PublishedSourceSha256 = selection.PublishedSourceSha256 }
             : null;
         var staged = installed is not null ? ReleaseRecipePipeline.UpdateStageContract(targetContract, contract)
@@ -339,10 +339,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
         string stages = At(CacheRoot(), "stages");
         CreateDirectory(stages);
-        string? cachedStage = _os.IsLinux() && !staged.HasUnixMetadata
-            ? await FindVerifiedStageAsync(stages, staged, ct)
-            : null;
-        int[] requiredPacks = cachedStage is null ? ReleaseRecipePipeline.GetRequiredPackIndices(manifest, contract, retainedPaths) : [];
+        int[] requiredPacks = ReleaseRecipePipeline.GetRequiredPackIndices(manifest, contract, retainedPaths);
         bool separateBootArtifact = !ReferenceEquals(bootArtifact, artifact);
         if (bootPacks is not null && !separateBootArtifact)
             requiredPacks = requiredPacks.Union(bootPacks).Order().ToArray();
@@ -351,40 +348,27 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         var bootOnlyPacks = extraPacks.Select(index => bootArtifact.Manifest.Packs[index]).ToArray();
         long mainBytes = markerBytes + mainPacks.Sum(pack => (long)pack.Length);
         long totalBytes = mainBytes + bootOnlyPacks.Sum(pack => (long)pack.Length);
-        // Windows preparation keeps its stages and pack cache under the same controlled root.
-        long cacheGrowth = _os.IsWindows() ? EstimatePackCacheGrowth(mainPacks.Concat(bootOnlyPacks), ct) : 0;
-        if (cachedStage is null)
-            EnsureSpace(stages, checked(staged.TotalBytes + cacheGrowth));
+        long cacheGrowth = EstimatePackCacheGrowth(mainPacks.Concat(bootOnlyPacks), ct);
+        EnsureSpace(stages, checked(staged.TotalBytes + cacheGrowth));
 
         int packCount = requiredPacks.Length + extraPacks.Length;
         if (packCount != 0)
             reportPreparation?.Invoke(Loc.Message("Install.Preparation.ReleasePacks"));
         string?[] downloadedPacks;
+        string?[]? bootEvidencePacks = null;
         using (var packs = new FileWorkProgress("Preparing release packs", packCount, "packs"))
         {
             downloadedPacks = await DownloadPacksAsync(release, artifact, requiredPacks, markerBytes, totalBytes, downloadProgress, packs, ct);
             if (bootPacks is not null)
             {
-                var evidencePacks = separateBootArtifact
+                bootEvidencePacks = separateBootArtifact
                     ? await DownloadPacksAsync(release, bootArtifact, extraPacks, mainBytes, totalBytes, downloadProgress, packs, ct)
                     : downloadedPacks;
-                bootBytes = _pipeline.ReadHistoricalBootConfig(bootArtifact.Manifest, evidencePacks, ct);
+                bootBytes = _pipeline.ReadHistoricalBootConfig(bootArtifact.Manifest, bootEvidencePacks, ct);
             }
         }
         var bootSettings = historicalBoot is null ? descriptor.BootConfigSettings
             : ReadHistoricalBootSettings(historicalBoot, bootBytes);
-        FullSourcePreparedTarget Prepared(StockBaselineManifest target, string root, PreparedStockArchive? archive) =>
-            new(Identity(release), target, root, release.Feed.SnapshotAuthority())
-            {
-                InstalledBaseline = installed, TargetRetention = retention,
-                BootConfigSettings = bootSettings?.ToFrozenDictionary(StringComparer.Ordinal),
-                HistoricalBootConfig = bootBytes, PreparedArchive = archive
-            };
-        if (cachedStage is not null)
-        {
-            reportPreparation?.Invoke(LogMessage.Literal("Reusing the verified staged game files."));
-            return Prepared(targetContract, cachedStage, null);
-        }
         // Pack downloads can consume space on the staging volume.
         if (requiredPacks.Length != 0 || extraPacks.Length != 0)
             EnsureSpace(stages, staged.TotalBytes);
@@ -405,26 +389,20 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 ? Loc.Message(overlap ? "Install.Preparation.PacksReadyWithBackup" : "Install.Preparation.PacksReady", packCount)
                 : Loc.Message(overlap ? "Install.Preparation.ReconstructingWithBackup" : "Install.Preparation.Reconstructing")),
             detail, ct);
-        return Prepared(target, stage, preparedArchive);
-    }
-
-    private async Task<string?> FindVerifiedStageAsync(string stages, StockBaselineManifest target, CancellationToken ct)
-    {
-        foreach (string path in _fs.Directory.EnumerateDirectories(stages))
+        if (_os.IsLinux())
         {
-            if (!Guid.TryParseExact(_fs.Path.GetFileName(path), "N", out _))
-                continue;
-            try
-            {
-                if (await TreeMatchesAsync(path, target, ct))
-                    return path;
-            }
-            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
-                // A leftover stage must independently match the selected release before it can be reused.
-            }
+            if (ReleaseManifestValidator.GetPrepatchBaseline(descriptor) is { } prepatch && source == BaselineRoot(prepatch))
+                TryDiscardPreparationTree(source, "baselines", prepatch);
+            DiscardUsedDownloads(downloadedPacks, artifact);
+            if (separateBootArtifact && bootEvidencePacks is not null)
+                DiscardUsedDownloads(bootEvidencePacks, bootArtifact);
         }
-        return null;
+        return new FullSourcePreparedTarget(Identity(release), target, stage, release.Feed.SnapshotAuthority())
+        {
+            InstalledBaseline = installed, TargetRetention = retention,
+            BootConfigSettings = bootSettings?.ToFrozenDictionary(StringComparer.Ordinal),
+            HistoricalBootConfig = bootBytes, PreparedArchive = preparedArchive
+        };
     }
 
     private async Task<string?[]> DownloadPacksAsync(AuthorityRelease release, RecipeArtifact artifact, int[] requiredPacks,
@@ -529,11 +507,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         FullSourceReleaseIdentity installedRelease, string sourceDigest, CancellationToken ct)
     {
         string normalized = Digest(contract.ToJson());
-        if (!normalized.Equals(installedRelease.ManifestSha256, StringComparison.OrdinalIgnoreCase))
+        if (!installedRelease.MatchesManifestDigest(normalized))
         {
             // If catalog migration could only retain the older published digest, this installed-source recipe
             // cannot bind to its normalized identity. The stock path can still verify the live owned tree.
-            if (contract.DroppedBootConfig is not null && sourceDigest.Equals(installedRelease.ManifestSha256, StringComparison.OrdinalIgnoreCase))
+            if (contract.DroppedBootConfig is not null && installedRelease.MatchesManifestDigest(sourceDigest))
                 return null;
             throw new InvalidDataException("The update recipe source differs from the installed release contract.");
         }
@@ -675,7 +653,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             string digest = installed.PublishedSourceSha256 ?? Digest(installed.Manifest.ToJson());
             bool matchingSource = release.Descriptor.UpdateSourceDigests?.Contains(digest, StringComparer.OrdinalIgnoreCase) == true ||
                 release.Descriptor.UpdateArtifacts?.Any(artifact => artifact.SourceDigest.Equals(digest, StringComparison.OrdinalIgnoreCase)) == true;
-            if (!_os.IsWindows() || !matchingSource)
+            if (!matchingSource)
                 throw new InvalidDataException("The changed-file stage has no matching authenticated installed baseline.");
             _ = Entry(installed.InstallationId);
             staged = ReleaseRecipePipeline.UpdateStageContract(target.Manifest, installed.Manifest);
@@ -1079,7 +1057,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             return false;
 
         using var files = new FileWorkProgress("Verifying local game files", manifest.Files.Count);
-        if (_os.IsWindows() && _fs is RealFileSystem && manifest.Files.Count >= 64)
+        if (_fs is RealFileSystem && manifest.Files.Count >= 64)
         {
             int mismatch = 0;
             var listings = new InstallTransactionEngine.StablePathListings();

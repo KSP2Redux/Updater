@@ -3,6 +3,7 @@ using System.Text.Json;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Models;
+using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
@@ -14,11 +15,13 @@ public partial class FullSourceInstallationService
     private record PendingPayloadRetirement(InstallTransactionPlan Plan, InstallTransactionResult Result,
         StockBaselineManifest Source, string AuthorityDigest, bool EngineStorageWasAbsent);
 
+    private bool CanRetirePayloads => _os.IsWindows() || (_os.IsLinux() && _fs is RealFileSystem);
+
     /// <inheritdoc />
     public async Task<bool> RetireCompletedPayloadsAsync(Guid installationId, CancellationToken ct)
     {
-        if (!_os.IsWindows())
-            throw new PlatformNotSupportedException("Terminal payload retirement is verified only on Windows.");
+        if (!CanRetirePayloads)
+            throw new PlatformNotSupportedException("Terminal payload retirement requires a verified Windows or Linux host.");
         if (_cleanup is not null)
             await _cleanup.ForInstallation(installationId).WaitAsync(ct).ConfigureAwait(false);
         Ksp2InstallEntry entry = Entry(installationId);
@@ -29,7 +32,7 @@ public partial class FullSourceInstallationService
 
     internal void QueueUnfinishedPayloadRetirement()
     {
-        if (_cleanup is null || !_os.IsWindows())
+        if (_cleanup is null || !CanRetirePayloads)
             return;
         foreach (Guid id in _configuration.Config.Ksp2Installs.Select(entry => entry.Id).ToArray())
         {

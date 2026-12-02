@@ -74,7 +74,7 @@ public partial class FullSourceInstallationService
         if (!_configuration.TrySave())
             throw new IOException("Stock installation settings could not be saved. Retry Uninstall Redux to finish.");
 
-        if (archiveInGame && _os.IsWindows() && RetireCompletedPayloadsLocked(entry, ct))
+        if (archiveInGame && CanRetirePayloads && RetireCompletedPayloadsLocked(entry, ct))
             catalog = catalog with { RetentionPolicy = RETENTION };
 
         EnsureMutationAllowed(entry);

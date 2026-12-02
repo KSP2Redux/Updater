@@ -33,9 +33,12 @@ public partial class FullSourceInstallationServiceTest
         {
             [Ksp2Install.KSP2_EXE_NAME] = "owned stock executable",
             ["KSP2_x64_Data/boot.config"] = "fixture=stock\n",
-            ["KSP2_x64_Data/StreamingAssets/content.bin"] = "owned stock content"
+            ["KSP2_x64_Data/StreamingAssets/content.bin"] = "owned stock content",
+            ["KSP2_x64_Data/StreamingAssets/stock-only.bin"] = "stock-only content"
         };
-        var targetFiles = oldFiles.ToDictionary(pair => pair.Key, pair => pair.Value.Replace("stock", "target", StringComparison.Ordinal));
+        var targetFiles = oldFiles.Where(file => !file.Key.EndsWith("/stock-only.bin", StringComparison.Ordinal))
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Replace("stock", "target", StringComparison.Ordinal));
+        targetFiles["Redux/new.bin"] = "new release content";
         StockBaselineManifest stock = CoordinatorLinuxTree(fs, original, "owned-linux-original", oldFiles);
         _ = CoordinatorLinuxTree(fs, game, "owned-linux-original", oldFiles);
         StockBaselineManifest target = CoordinatorLinuxTree(fs, source, "owned-linux-target", targetFiles);
@@ -57,15 +60,40 @@ public partial class FullSourceInstallationServiceTest
         var processes = new Mock<IGameProcessService>(MockBehavior.Strict);
         processes.Setup(service => service.IsRunning(game)).Returns(false);
         var os = new OperatingSystemService();
-        FullSourceInstallationService Coordinator() => new(fs, configuration.Object, new ZipFileService(fs), space.Object,
-            preparation.Object, os, Mock.Of<ILogService>(), processes.Object, new InstallFileLockService(fs, os));
+        string operations = fs.Path.Combine(root, $".redux-fullsource-{entry.Id:N}");
+        bool stagedWithoutRemovedCopy = false;
+        FullSourceInstallationService Coordinator(Action<string, bool>? boundary = null) =>
+            new(fs, configuration.Object, new ZipFileService(fs), space.Object, preparation.Object, os,
+                Mock.Of<ILogService>(), processes.Object, new InstallFileLockService(fs, os), operationBoundary: boundary);
         var identity = new FullSourceReleaseIdentity("owned-linux-release", "beta", "2.0.0.1.200",
             Convert.ToHexString(SHA256.HashData(target.ToJson())), "fixture:explicit-native-linux-authority");
         var prepared = new FullSourcePreparedTarget(identity, target, source);
         var baseline = new FullSourceStockPreparation(stock, original, stock, [], [], entry.Id, identity);
-        await Coordinator().ApplyAsync(entry.Id, prepared, baseline, false, _ => { }, CancellationToken.None);
+        await Coordinator((step, after) =>
+        {
+            if (step != "engine-apply" || !after)
+                return;
+            string work = fs.Directory.GetDirectories(operations, "*-work").Single();
+            Assert.That(fs.Directory.GetFiles(fs.Path.Combine(work, "removed")), Has.Length.EqualTo(1));
+            Assert.That(fs.Directory.GetFiles(fs.Path.Combine(work, "undo")), Has.Length.EqualTo(2));
+            string ownedSource = fs.Directory.GetDirectories(operations, "*-source").Single();
+            Assert.That(fs.File.Exists(fs.Path.Combine(ownedSource, "Redux", "new.bin")), Is.False);
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(game, "Redux", "new.bin")), Is.EqualTo("new release content"));
+            stagedWithoutRemovedCopy = true;
+        }).ApplyAsync(entry.Id, prepared, baseline, false, _ => { }, CancellationToken.None);
+        Assert.That(stagedWithoutRemovedCopy, Is.True);
         string archive = fs.Path.Combine(game, "uninstall.zip");
         byte[] originalArchive = fs.File.ReadAllBytes(archive);
+        void AssertPayloadsRetired()
+        {
+            Assert.That(fs.Directory.GetDirectories(operations, "*-source"), Is.Empty);
+            foreach (string work in fs.Directory.GetDirectories(operations, "*-work"))
+            {
+                Assert.That(fs.Directory.GetDirectories(work), Is.Empty);
+                Assert.That(fs.File.Exists(fs.Path.Combine(work, "payload-retirement.complete")), Is.True);
+            }
+        }
+        AssertPayloadsRetired();
         Assert.That(Coordinator().GetPublishedIdentity(entry.Id)!.Channel, Is.EqualTo("beta"));
         var stable = prepared with { Identity = identity with { Channel = "stable", ReleaseId = "owned-linux-stable" } };
         await Coordinator().ApplyAsync(entry.Id, stable, null, false, _ => { }, CancellationToken.None);
@@ -74,10 +102,12 @@ public partial class FullSourceInstallationServiceTest
         await Coordinator().ApplyAsync(entry.Id, stable, null, true, _ => { }, CancellationToken.None);
         Assert.That(fs.File.ReadAllText(fs.Path.Combine(game, "KSP2_x64_Data/StreamingAssets/content.bin")), Is.EqualTo(targetFiles["KSP2_x64_Data/StreamingAssets/content.bin"]));
         await Coordinator().UninstallAsync(entry.Id, _ => { }, CancellationToken.None);
+        AssertPayloadsRetired();
         foreach (var file in oldFiles)
         {
             Assert.That(fs.File.ReadAllText(fs.Path.Combine(game, file.Key)), Is.EqualTo(file.Value));
         }
+        Assert.That(fs.File.Exists(fs.Path.Combine(game, "Redux", "new.bin")), Is.False);
         Assert.That(fs.File.ReadAllBytes(archive), Is.EqualTo(originalArchive));
         Assert.That(fs.File.ReadAllText(user), Is.EqualTo("unknown user bytes"));
         fs.File.WriteAllText(fs.Path.Combine(root, "result.json"), JsonSerializer.Serialize(new

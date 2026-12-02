@@ -157,9 +157,17 @@ public partial class FullSourcePreparationService
         }
         if (_fs.Directory.Exists(final))
             throw new InvalidDataException("The prepatch cache differs from its pinned contract and has been preserved.");
-        var (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, stockPreparation, ct, reportPreparation);
         string staging = At(CacheRoot(), "prepatch-" + Guid.NewGuid().ToString("N"));
-        string? backup = await PreparePrepatchWorkingCopyAsync(original, staging, ct, reportPreparation);
+        string? distribution = _os.IsLinux() && stockPreparation is null
+            ? await RestorePrepatchArchiveAsync(descriptor, prepatch, staging, ct, reportPreparation)
+            : null;
+        RecipeSource? original = null;
+        string? backup = null;
+        if (distribution is null)
+        {
+            (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, stockPreparation, ct, reportPreparation);
+            backup = await PreparePrepatchWorkingCopyAsync(original, staging, ct, reportPreparation);
+        }
         reportPreparation?.Invoke(Loc.Message("Install.ApplyingPrepatch"));
         using (RecipePerformance.Measure("install-prepatch-apply"))
         using (Stream input = OpenVerifiedPrepatch(descriptor, distribution))
@@ -176,10 +184,46 @@ public partial class FullSourcePreparationService
         _paths.ValidateControlledPath(staging);
         _paths.ValidateControlledPath(final);
         _fs.Directory.Move(staging, final);
-        if (backup is not null)
+        if (backup is not null && original is not null)
             PruneSupersededBackups(original.Contract, backup);
         PruneSupersededBaselines(prepatch);
         return new RecipeSource(prepatch, final, Projected: true);
+    }
+
+    private async Task<string?> RestorePrepatchArchiveAsync(FullSourceReleaseDescriptor descriptor,
+        StockBaselineManifest prepatch, string staging, CancellationToken ct, Action<LogMessage>? reportPreparation)
+    {
+        foreach (var entry in _configuration.Config.Ksp2Installs.Where(IsSourceProfile))
+        {
+            string archive = At(InstallRoot(entry), "uninstall.zip");
+            _paths.ValidateControlledPath(archive);
+            if (!_fs.File.Exists(archive))
+                continue;
+            StockBaselineManifest? stored;
+            try
+            {
+                var bytes = _archive.ReadEmbeddedManifest(archive, ct);
+                stored = bytes is null ? null : StockBaselineManifest.FromJson(bytes);
+            }
+            catch (InvalidDataException)
+            {
+                continue;
+            }
+            if (stored is not { HasUnixMetadata: true })
+                continue;
+            var storedFiles = stored.Files.Select(file => file with { UnixMode = null }).ToArray();
+            foreach (var definition in BaselineDefinitions(descriptor, entry))
+            {
+                var original = StockBaselineManifest.FromJson(definition.Manifest);
+                if (!original.Files.SequenceEqual(storedFiles) || !original.Directories.SequenceEqual(stored.Directories) ||
+                    MatchPrepatchDistribution(descriptor, prepatch, new RecipeSource(original, staging)) is not { } distribution)
+                    continue;
+                reportPreparation?.Invoke(Loc.Message("Install.Preparation.RestoringPrepatchCopy"));
+                await _archive.RestoreToNewDirectoryAsync(archive, stored, staging, ct);
+                return distribution;
+            }
+        }
+        return null;
     }
 
     /// <summary>Select the verified original tree and its matching embedded prepatch.</summary>

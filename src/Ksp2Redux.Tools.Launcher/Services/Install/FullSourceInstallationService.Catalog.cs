@@ -349,13 +349,13 @@ public partial class FullSourceInstallationService
         {
             throw new InvalidDataException("Stock restoration differs from the original contract.");
         }
-        if (operation.StockArchiveSource && (!_os.IsWindows() || operation.Release is not null || operation.IsRepair ||
+        if (operation.StockArchiveSource && (!CanRetirePayloads || operation.Release is not null || operation.IsRepair ||
             operation.SparseSourceStaging || !operation.ChangedFileStaging || operation.Archive is null))
-            throw new InvalidDataException("Archive-backed staging requires an exact Windows stock restoration.");
-        if (operation.MovedFileUndo && (!_os.IsWindows() || !operation.ChangedFileStaging))
-            throw new InvalidDataException("Moved-file undo requires Windows changed-file staging.");
+            throw new InvalidDataException("Archive-backed staging requires an exact stock restoration.");
+        if (operation.MovedFileUndo && (!CanRetirePayloads || !operation.ChangedFileStaging))
+            throw new InvalidDataException("Moved-file undo requires changed-file staging on a verified host.");
         if (operation.OwnedSourceStaging && (!operation.MovedFileUndo || operation.StockArchiveSource || operation.Release is null))
-            throw new InvalidDataException("Owned source staging requires a Windows release directory source.");
+            throw new InvalidDataException("Owned source staging requires a release directory source.");
         if (operation.Archive is { } archive)
         {
             ValidateArchiveReference(entry, archive);

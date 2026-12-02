@@ -114,24 +114,76 @@ public partial class FullSourcePreparationServiceTest
         async Task Apply(InstallPlan selected) => await services.GetRequiredService<IInstallPlanService>()
             .ApplyToFolder(selected, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
 
+        string preparationRoot = At(fs, fixture.Storage, "full-source-preparation-v1");
+        string downloads = At(fs, preparationRoot, "downloads/patches");
+        fs.Directory.CreateDirectory(downloads);
+        string unrelatedDownload = At(fs, downloads, "unrelated.keep");
+        fs.File.WriteAllText(unrelatedDownload, "outside the selected release");
         await Apply(plan);
         AssertTree(fs, fixture.Install, target);
         foreach (var (path, mode) in modes)
             Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, path)), Is.EqualTo(mode), path);
         Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.MatchesManifestDigest(plan.FullSourceManifestSha256), Is.True);
 
-        string preparationRoot = At(fs, fixture.Storage, "full-source-preparation-v1");
-        string stage = fs.Directory.GetDirectories(At(fs, preparationRoot, "stages")).Single();
-        fs.Directory.Delete(At(fs, preparationRoot, "baselines"), recursive: true);
+        void AssertNoFullPreparationCopies()
+        {
+            Assert.That(fs.Directory.GetDirectories(At(fs, preparationRoot, "stages")), Is.Empty);
+            Assert.That(fs.Directory.GetDirectories(At(fs, preparationRoot, "baselines")), Is.Empty);
+            Assert.That(fs.Directory.GetFiles(downloads), Is.EqualTo(new[] { unrelatedDownload }));
+        }
+
+        AssertNoFullPreparationCopies();
         fs.File.WriteAllText(At(fs, fixture.Install, WEM), "locally damaged sound bank");
         await Apply(consumer.GetFullSourcePlan(consumer.GetAllVersions().Single(), repair: true)!);
         AssertTree(fs, fixture.Install, target);
-        Assert.That(fs.Directory.GetDirectories(At(fs, preparationRoot, "stages")), Is.EqualTo(new[] { stage }));
+        AssertNoFullPreparationCopies();
+
+        string updateRoot = At(fs, native.Root, "update");
+        targetFiles["Redux/new.bin"] = "incremental release data"u8.ToArray();
+        var updated = PutManifest(fs, updateRoot, "fixture-linux-update", targetFiles);
+        string updateStockArtifact = At(fs, native.Root, "update-stock-artifact");
+        string updateDeltaArtifact = At(fs, native.Root, "update-delta-artifact");
+        var stockUpdate = pipeline.PublishHosted(updateRoot, updated,
+            [new ReleaseRecipeSourceTree(commonRoot, common, [new(markerPath, BundleRecipeSourceKind.RawFile)])], updateStockArtifact);
+        var deltaUpdate = pipeline.PublishHosted(updateRoot, updated, [new ReleaseRecipeSourceTree(targetRoot, target, [])], updateDeltaArtifact);
+        string prior = Digest(target.ToJson());
+        string prefix = $"update-{prior.ToLowerInvariant()}-";
+        long markerSize = fs.FileInfo.New(At(fs, updateDeltaArtifact, "release.json")).Length;
+        var update = pipeline.CreateFeedEntry(updateStockArtifact, stockUpdate, "fixture-linux-update", CHANNEL, "2.0.0.1.201",
+            "https://fixture.test/build/release.json", "https://fixture-backup.test/build/release.json",
+            [new FullSourceBaselineDefinition(stock.ToJson(), [])], DateTime.UtcNow,
+            prepatchManifest: common.ToJson(), prepatchResources: resources);
+        update = update with
+        {
+            FullSource = update.FullSource! with
+            {
+                UpdateArtifacts = [new FullSourceUpdateArtifact(prior, deltaUpdate.ArtifactSha256, markerSize,
+                    markerSize + deltaUpdate.StoredPackBytes, $"https://fixture.test/build/{prefix}release.json",
+                    $"https://fixture-backup.test/build/{prefix}release.json")]
+            }
+        };
+        fixture.SuppliedFeed = feed with { Patches = [update] };
+        fixture.Artifact = updateStockArtifact;
+        fixture.ResponseOverride = (url, offset, _) =>
+        {
+            string name = new Uri(url).Segments.Last();
+            return name.StartsWith(prefix, StringComparison.Ordinal)
+                ? fixture.Response(url, offset, updateDeltaArtifact, name[prefix.Length..])
+                : fixture.Response(url, offset);
+        };
+        fixture.Requests.Clear();
+        Assert.That(await consumer.UpdateManifest(), Is.True);
+        await Apply(consumer.GetFullSourcePlan(consumer.GetAllVersions().Single())!);
+        Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()),
+            Does.Contain(prefix + "release.json").And.All.StartsWith(prefix));
+        AssertTree(fs, fixture.Install, updated);
+        AssertNoFullPreparationCopies();
 
         await fixture.Coordinator().UninstallAsync(fixture.Entry.Id, _ => { }, CancellationToken.None);
         AssertTree(fs, fixture.Install, stock);
         foreach (var (path, mode) in modes)
             Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, path)), Is.EqualTo(mode), path);
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, "Redux/new.bin")), Is.False);
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
     }
 }
