@@ -77,6 +77,21 @@ public partial class InstallTransactionEngineTest
         Assert.That(fs.File.ReadAllText("/stage/Existing.bin"), Is.EqualTo("existing entry"));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ApplyReportsArchiveCheckAndStagingOnce(bool withProgressClock)
+    {
+        var (fs, plan) = Fixture();
+        var events = new List<string>();
+        using var clock = withProgressClock ? new InstallProgressClock(events.Add) : null;
+        using var scope = clock?.Enter();
+
+        Engine(fs).Apply(plan, progress: events.Add);
+
+        Assert.That(events, Has.Exactly(1).EqualTo("Checking zip integrity..."));
+        Assert.That(events, Has.Exactly(1).EqualTo("Preparing the new installation and rollback files..."));
+    }
+
     private static (IFileSystem Fs, InstallTransactionPlan Plan) Fixture()
     {
         var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));

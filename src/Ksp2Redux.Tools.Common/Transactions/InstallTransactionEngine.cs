@@ -128,7 +128,9 @@ public partial class InstallTransactionEngine
         using FileSystemStream installationLock = AcquireLock(plan);
         if (Exists(Active(plan)) || Exists(plan.TransactionRoot))
             throw new IOException("An active marker or stale transaction exists. Recover it explicitly first.");
-        progress?.Invoke("Checking zip integrity...");
+        // The archive check and file staging report their own start through the install clock.
+        var untrackedProgress = InstallProgressClock.Current is null ? progress : null;
+        untrackedProgress?.Invoke("Checking zip integrity...");
         using FileSystemStream archive = OpenVerifiedArchive(plan, ct);
         using StockArchive.PinnedEntries? stockSource = plan.UsesStockArchiveSource ? OpenStockEntries(plan, archive, ct) : null;
         progress?.Invoke("Recovery ZIP verified. Checking current game files...");
@@ -154,7 +156,7 @@ public partial class InstallTransactionEngine
             {
                 Mutate($"create-{directory}", () => CreateDirectory(Work(plan, directory)));
             }
-            progress?.Invoke("Preparing the new installation and rollback files...");
+            untrackedProgress?.Invoke("Preparing the new installation and rollback files...");
             PrepareFileSlots(plan, stockSource, ct);
             progress?.Invoke("Transaction staging complete. Rechecking the current game files...");
             using (RecipePerformance.Measure("install-transaction-current-check"))
