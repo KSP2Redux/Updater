@@ -92,10 +92,11 @@ public partial class HomeTabViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasInstallPhase), nameof(IsPhaseIndeterminate), nameof(PhaseMaximum),
-        nameof(PhaseValue), nameof(PhaseCaption))]
+        nameof(PhaseValue), nameof(PhaseCaption), nameof(IsPhaseStalled))]
     public partial InstallPhaseProgress? InstallPhase { get; set; }
 
     public bool HasInstallPhase => InstallPhase is not null;
+    public bool IsPhaseStalled => InstallPhase?.IsStalled == true;
     public bool IsPhaseIndeterminate => InstallPhase is { Total: null };
     public int PhaseMaximum => Math.Max(1, InstallPhase?.Total ?? 1);
     public int PhaseValue => InstallPhase?.Total == 0 ? 1 : InstallPhase?.Completed ?? 0;

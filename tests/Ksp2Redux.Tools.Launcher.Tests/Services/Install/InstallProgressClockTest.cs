@@ -5,7 +5,7 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 public class InstallProgressClockTest
 {
     [Test]
-    public void BarSamplesEveryTwoSecondsAndFinishesImmediatelyWithoutLoggingCounts()
+    public void BarSamplesEvery330MillisecondsAndFinishesImmediatelyWithoutLoggingCounts()
     {
         var events = new List<string>();
         var samples = new List<InstallPhaseProgress>();
@@ -14,11 +14,11 @@ public class InstallProgressClockTest
         using var context = clock.Enter();
         using var files = new FileWorkProgress("Checking stock files", 3);
         files.BeginFile().Complete();
-        time.Advance(1);
+        time.AdvanceMilliseconds(329);
         Assert.That(samples.Select(s => s.Completed), Is.EqualTo(new[] { 0 }));
-        time.Advance(1);
+        time.AdvanceMilliseconds(1);
         files.BeginFile().Complete();
-        time.Advance(2);
+        time.AdvanceMilliseconds(330);
         var last = files.BeginFile();
         last.Complete();
         last.Complete();
@@ -44,7 +44,7 @@ public class InstallProgressClockTest
             time.Advance(30);
             Assert.That(reports[^1].Remaining, Is.Null);
             files.BeginFile().Complete(460);
-            time.Advance(10);
+            time.AdvanceMilliseconds(10260);
             Assert.That(reports[^1].Caption, Is.EqualTo("Reconstructing (2/3 files)"));
             Assert.That(reports[^1].Remaining, Is.EqualTo(TimeSpan.FromSeconds(40)));
             files.BeginFile().Complete(500);
@@ -52,6 +52,33 @@ public class InstallProgressClockTest
             Assert.That(reports[^1].Caption, Is.EqualTo("Checking ZIP"));
         }
         Assert.That(events, Is.EqualTo(new[] { "Checking ZIP...", "Reconstructing...", "Finished reconstructing." }));
+    }
+
+    [Test]
+    public void OnlyAnUnchangedPartialCountShimmersAndNewActivityResetsTheDelay()
+    {
+        var samples = new List<InstallPhaseProgress>();
+        var time = new ManualTime();
+        using var clock = new InstallProgressClock(_ => { }, samples.Add, time);
+        using var context = clock.Enter();
+        for (int pass = 0; pass < 2; pass++)
+        {
+            using var files = new FileWorkProgress("Checking", 3);
+            time.AdvanceMilliseconds(1320);
+            Assert.That(samples[^1].IsStalled, Is.False);
+            files.BeginFile().Complete();
+            time.AdvanceMilliseconds(330);
+            time.AdvanceMilliseconds(989);
+            Assert.That(samples[^1].IsStalled, Is.False);
+            time.AdvanceMilliseconds(1);
+            Assert.That(samples[^1], Has.Property("IsStalled").True.And.Property("Completed").EqualTo(1));
+            files.BeginFile().Complete();
+            time.AdvanceMilliseconds(330);
+            Assert.That(samples[^1].IsStalled, Is.False);
+            files.BeginFile().Complete();
+            Assert.That(samples[^1].Completed, Is.EqualTo(3));
+            Assert.That(samples[^1].IsStalled, Is.False);
+        }
     }
 
     [TestCase(0)]
@@ -100,32 +127,33 @@ public class InstallProgressClockTest
     internal sealed class ManualTime : TimeProvider
     {
         private Timer? _timer;
-        private long _seconds;
+        private long _milliseconds;
         private long _next;
         private long _period;
 
-        public override long TimestampFrequency => 1;
-        public override long GetTimestamp() => _seconds;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => _milliseconds;
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            _next = _seconds + (long)dueTime.TotalSeconds;
-            _period = (long)period.TotalSeconds;
+            _next = _milliseconds + (long)dueTime.TotalMilliseconds;
+            _period = (long)period.TotalMilliseconds;
             _timer = new Timer(() => callback(state));
             return _timer;
         }
 
-        public void Advance(int seconds)
+        public void Advance(int seconds) => AdvanceMilliseconds(seconds * 1000);
+
+        public void AdvanceMilliseconds(int milliseconds)
         {
-            for (int i = 0; i < seconds; i++)
+            long end = _milliseconds + milliseconds;
+            while (_period > 0 && _next <= end)
             {
-                _seconds++;
-                if (_seconds == _next)
-                {
-                    _timer?.Fire();
-                    _next += _period;
-                }
+                _milliseconds = _next;
+                _next += _period;
+                _timer?.Fire();
             }
+            _milliseconds = end;
         }
 
         private sealed class Timer(Action callback) : ITimer

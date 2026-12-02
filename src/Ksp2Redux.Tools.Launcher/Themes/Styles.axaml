@@ -56,9 +56,34 @@
     <Style Selector=":is(Window).motion ProgressBar:not(.instant) /template/ Border#PART_Indicator">
         <Setter Property="Transitions">
             <Transitions>
-                <DoubleTransition Property="Width" Duration="0:0:0.65" Easing="0.2,0,0,1" />
+                <DoubleTransition Property="Width" Duration="0:0:0.4" Easing="LinearEasing" />
             </Transitions>
         </Setter>
+    </Style>
+    <!-- Sweep a low-contrast highlight across the confirmed fill while the file count holds. -->
+    <Style Selector=":is(Window).motion ProgressBar.stalled /template/ Border#PART_Indicator">
+        <Style.Animations>
+            <Animation Duration="0:0:1.6" IterationCount="Infinite">
+                <KeyFrame Cue="0%">
+                    <Setter Property="OpacityMask">
+                        <LinearGradientBrush StartPoint="-100%,0%" EndPoint="0%,0%">
+                            <GradientStop Color="#E0FFFFFF" Offset="0" />
+                            <GradientStop Color="White" Offset="0.5" />
+                            <GradientStop Color="#E0FFFFFF" Offset="1" />
+                        </LinearGradientBrush>
+                    </Setter>
+                </KeyFrame>
+                <KeyFrame Cue="100%">
+                    <Setter Property="OpacityMask">
+                        <LinearGradientBrush StartPoint="100%,0%" EndPoint="200%,0%">
+                            <GradientStop Color="#E0FFFFFF" Offset="0" />
+                            <GradientStop Color="White" Offset="0.5" />
+                            <GradientStop Color="#E0FFFFFF" Offset="1" />
+                        </LinearGradientBrush>
+                    </Setter>
+                </KeyFrame>
+            </Animation>
+        </Style.Animations>
     </Style>
     <Style Selector="Button.tonal">
         <Setter Property="Background" Value="{StaticResource TonalContainerBrush}" />

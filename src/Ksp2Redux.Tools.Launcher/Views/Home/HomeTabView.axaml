@@ -126,6 +126,7 @@
 					           Text="{loc:T Home.Progress.CurrentTask}" />
 					<ProgressBar x:Name="InstallPhaseBar" Grid.Row="2" Grid.Column="1" Minimum="0"
 					             IsVisible="{Binding HasInstallPhase}" ShowProgressText="False"
+					             Classes.stalled="{Binding IsPhaseStalled}"
 					             IsIndeterminate="{Binding IsPhaseIndeterminate}"
 					             Maximum="{Binding PhaseMaximum}" Value="{Binding PhaseValue}"
 					             AutomationProperties.Name="{Binding PhaseCaption}" />

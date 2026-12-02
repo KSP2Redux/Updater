@@ -2,13 +2,14 @@ namespace Ksp2Redux.Tools.Common.Services;
 
 /// <summary>A sampled phase for the install bar.</summary>
 public sealed record InstallPhaseProgress(string Caption, int Completed = 0,
-    int? Total = null, TimeSpan? Remaining = null);
+    int? Total = null, TimeSpan? Remaining = null, bool IsStalled = false);
 
 /// <summary>Coalesces work from one install into a single timed progress stream.</summary>
 public sealed class InstallProgressClock : IDisposable
 {
     private static readonly AsyncLocal<InstallProgressClock?> Active = new();
-    private static readonly TimeSpan REPORT_INTERVAL = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan REPORT_INTERVAL = TimeSpan.FromMilliseconds(330);
+    private static readonly TimeSpan STALL_INTERVAL = TimeSpan.FromMilliseconds(990);
     private static readonly AsyncLocal<bool> Background = new();
     private readonly TimeProvider _time;
     private readonly Action<string> _writeEvent;
@@ -17,6 +18,9 @@ public sealed class InstallProgressClock : IDisposable
     private readonly object _gate = new();
     private readonly List<(Func<long, InstallPhaseProgress> Sample, bool Background)> _activities = new();
     private string _phase = "Preparing the install";
+    private Func<long, InstallPhaseProgress>? _lastActivity;
+    private int _lastCount;
+    private long _lastChange;
     private int _owners = 1;
     private bool _ownerDisposed;
     private bool _outputUnavailable;
@@ -153,7 +157,19 @@ public sealed class InstallProgressClock : IDisposable
         {
             var activity = _activities.FirstOrDefault(activity => !activity.Background);
             var sample = activity.Sample ?? _activities.FirstOrDefault().Sample;
-            _progress(sample is null ? new InstallPhaseProgress(_phase) : sample(now));
+            var progress = sample is null ? new InstallPhaseProgress(_phase) : sample(now);
+            if (!ReferenceEquals(sample, _lastActivity) || progress.Completed != _lastCount)
+            {
+                _lastActivity = sample;
+                _lastCount = progress.Completed;
+                _lastChange = now;
+            }
+            else if (progress.Completed > 0 && progress.Completed < progress.Total &&
+                _time.GetElapsedTime(_lastChange, now) >= STALL_INTERVAL)
+            {
+                progress = progress with { IsStalled = true };
+            }
+            _progress(progress);
         }
         catch (Exception failure) when (failure is IOException or ObjectDisposedException)
         {

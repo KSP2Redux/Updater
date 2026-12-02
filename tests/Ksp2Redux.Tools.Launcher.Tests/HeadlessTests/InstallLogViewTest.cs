@@ -4,6 +4,7 @@ using Avalonia.Headless;
 using Avalonia.Headless.NUnit;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CodeHollow.FeedReader;
@@ -85,6 +86,49 @@ public class InstallLogViewTest
             }
             Assert.That(bar.Value, Is.EqualTo(10));
             Assert.That(widths.Any(width => width > 0 && width < widths[^1] - 1), Is.True, string.Join(", ", widths));
+        }
+        finally
+        {
+            MainWindow.AnimationsSupported = false;
+        }
+    }
+
+    [AvaloniaTest]
+    public async Task StalledHighlightMovesInsideTheConfirmedFillAndStopsWhenWorkResumes()
+    {
+        MainWindow.AnimationsSupported = true;
+        try
+        {
+            var (window, home) = Start();
+            home.IsProgressVisible = true;
+            home.InstallPhase = new("Checking files (4/10)", 4, 10, IsStalled: true);
+            Pump();
+            var bar = window.GetVisualDescendants().OfType<ProgressBar>().Single(b => b.Name == "InstallPhaseBar");
+            var fill = bar.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "PART_Indicator");
+            var positions = new List<double>();
+            var elapsed = Stopwatch.StartNew();
+            while (elapsed.Elapsed < TimeSpan.FromMilliseconds(550))
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Pump();
+                if (fill.OpacityMask is ILinearGradientBrush highlight)
+                    positions.Add(highlight.StartPoint.Point.X);
+                await Task.Delay(20);
+            }
+
+            Assert.That(positions.Distinct().Count(), Is.GreaterThan(1), "The highlight should sweep across the fill.");
+            Assert.That(bar.Value, Is.EqualTo(4));
+            window.Classes.Remove("motion");
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Pump();
+            Assert.That(fill.OpacityMask, Is.Null);
+
+            window.Classes.Add("motion");
+            home.InstallPhase = new("Checking files (5/10)", 5, 10);
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Pump();
+            Assert.That(bar.Value, Is.EqualTo(5));
+            Assert.That(fill.OpacityMask, Is.Null);
         }
         finally
         {
