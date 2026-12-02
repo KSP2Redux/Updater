@@ -19,6 +19,9 @@ public partial class InstallTransactionEngine
             .Where(index => plan.RequiresTargetBlob(plan.Target.Files[index])).ToArray();
         int[] undo = Enumerable.Range(0, plan.Current.Files.Count)
             .Where(index => plan.RequiresUndoBlob(plan.Current.Files[index])).ToArray();
+        // This stage only loses files as they move into work slots. Every source name is used once.
+        var sourceListings = (IsNativeWindows || IsNativeLinux) && plan.UsesOwnedSourceStaging && targets.Length >= 64
+            ? new StablePathListings() : null;
         using var files = new FileWorkProgress("Staging target and rollback files", targets.Length + undo.Length);
 
         void StageTarget(int index)
@@ -30,13 +33,13 @@ public partial class InstallTransactionEngine
             if (plan.MovesSourceFile(file))
             {
                 string source = At(plan.SourceRoot, file.Path);
-                Mutate($"stage-{index}:move", () => MoveVerifiedFile(source, staged, file));
+                Mutate($"stage-{index}:move", () => MoveVerifiedFile(source, staged, file, sourceListings));
             }
             else
             {
                 StockBaselineFile? old = plan.CurrentFile(file.Path);
                 string? securitySource = old is not null && old != file ? At(plan.InstallRoot, old.Path) : null;
-                using Stream input = stockSource is null ? OpenFileSource(At(plan.SourceRoot, file.Path)) : stockSource.Open(file);
+                using Stream input = stockSource is null ? OpenFileSource(At(plan.SourceRoot, file.Path), sourceListings) : stockSource.Open(file);
                 CopyVerified(input, staged, file, ct, $"stage-{index}", securitySource,
                     currentIndices is not null && securitySource is not null ? (plan, currentIndices[file.Path]) : null);
             }
@@ -54,14 +57,14 @@ public partial class InstallTransactionEngine
             item.Complete();
         }
 
-        if (currentIndices is not null && stockSource is null && plan.UsesOwnedSourceStaging && targets.Length >= 64)
+        if (sourceListings is not null && stockSource is null)
         {
             using var timing = RecipePerformance.Measure("install-transaction-stage-slots");
             var rest = new HashSet<int>(undo);
             var slots = new List<(int Target, int Undo)>(targets.Length + undo.Length);
             foreach (int target in targets)
             {
-                int old = currentIndices.GetValueOrDefault(plan.Target.Files[target].Path, -1);
+                int old = currentIndices?.GetValueOrDefault(plan.Target.Files[target].Path, -1) ?? -1;
                 slots.Add((target, rest.Remove(old) ? old : -1));
             }
             slots.AddRange(rest.Select(index => (-1, index)));

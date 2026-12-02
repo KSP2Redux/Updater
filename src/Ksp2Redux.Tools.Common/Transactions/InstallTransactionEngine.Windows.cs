@@ -26,9 +26,9 @@ public partial class InstallTransactionEngine
     // These BCL calls are confined to the guarded real Windows filesystem bridge.
 #pragma warning disable RS0030
     [SupportedOSPlatform("windows")]
-    private byte[] ReadWindowsFileSecurity(string path)
+    private byte[] ReadWindowsFileSecurity(string path, StablePathListings? listings = null)
     {
-        Safe(path);
+        Safe(path, listings);
         return FileSystemAclExtensions.GetAccessControl(new FileInfo(path), WINDOWS_SECURITY_SECTIONS)
             .GetSecurityDescriptorBinaryForm();
     }

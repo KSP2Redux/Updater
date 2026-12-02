@@ -8,6 +8,7 @@ using System.Text.Json;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
+using Moq;
 using Testably.Abstractions;
 using Testably.Abstractions.Testing;
 
@@ -43,6 +44,37 @@ public partial class InstallTransactionEngineTest
         fs.File.WriteAllText("/fixture/Later.bin", "new entry");
         Assert.Throws<InvalidDataException>(() => engine.ValidateStableControlledPath("/fixture/later.bin", listings));
         engine.ValidateStableControlledPath("/fixture/Later.bin", listings);
+    }
+
+    /// <summary>Creating distinct files in a private manifest stage reuses its directory listing.</summary>
+    [Test]
+    public void NewManifestFiles_ReuseListingAndRejectExistingCaseAliases()
+    {
+        var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Linux));
+        const string STAGE = "/stage";
+        fs.Directory.CreateDirectory(STAGE);
+        fs.File.WriteAllText("/stage/Existing.bin", "existing entry");
+        var directories = new Mock<IDirectory>();
+        directories.Setup(directory => directory.Exists(It.IsAny<string>())).Returns((string path) => fs.Directory.Exists(path));
+        directories.Setup(directory => directory.EnumerateFileSystemEntries(It.IsAny<string>()))
+            .Returns((string path) => fs.Directory.EnumerateFileSystemEntries(path));
+        var observed = new Mock<IFileSystem>();
+        observed.SetupGet(filesystem => filesystem.Path).Returns(fs.Path);
+        observed.SetupGet(filesystem => filesystem.File).Returns(fs.File);
+        observed.SetupGet(filesystem => filesystem.Directory).Returns(directories.Object);
+        var engine = Engine(observed.Object);
+        var listings = new InstallTransactionEngine.StablePathListings();
+
+        Assert.Throws<InvalidDataException>(() => engine.ValidateNewManifestFilePath("/stage/existing.bin", listings));
+        foreach (string path in new[] { "/stage/first.bin", "/stage/second.bin", "/stage/third.bin" })
+        {
+            engine.ValidateNewManifestFilePath(path, listings);
+            fs.File.WriteAllText(path, path);
+        }
+        Assert.Throws<InvalidDataException>(() => engine.ValidateNewManifestFilePath("/stage/second.bin", listings));
+
+        directories.Verify(directory => directory.EnumerateFileSystemEntries(STAGE), Times.Once);
+        Assert.That(fs.File.ReadAllText("/stage/Existing.bin"), Is.EqualTo("existing entry"));
     }
 
     private static (IFileSystem Fs, InstallTransactionPlan Plan) Fixture()

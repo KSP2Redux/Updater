@@ -31,7 +31,7 @@ public partial class InstallTransactionEngine
     private readonly IFileSystem _fileSystem;
     private readonly Func<string, long?> _availableSpace;
     private readonly Action<string, bool>? _operationBoundary;
-    private readonly Action<string> _validateFileStreams;
+    private readonly Action<string>? _validateFileStreams;
     private readonly Func<string, string> _pathIdentity;
 
     /// <summary>
@@ -52,7 +52,7 @@ public partial class InstallTransactionEngine
         _fileSystem = fileSystem;
         _availableSpace = availableSpace ?? AvailableSpace;
         _operationBoundary = operationBoundary;
-        _validateFileStreams = validateFileStreams ?? ValidateNativeFileStreams;
+        _validateFileStreams = validateFileStreams;
         _pathIdentity = pathIdentity ?? (fileSystem is RealFileSystem ? NativePathIdentity : path => path);
     }
 
@@ -79,6 +79,17 @@ public partial class InstallTransactionEngine
     {
         DiskPath(path);
         Safe(path, listings);
+    }
+
+    /// <summary>Validate a new file path in a private stage populated from a case-unique manifest.</summary>
+    /// <remarks>The stage must be exclusive to the caller. Only create each manifested name once,
+    /// without overwriting, and verify the finished stage with fresh listings.</remarks>
+    /// <param name="path">The canonical absolute path of the file to create.</param>
+    /// <param name="listings">Directory listings used only during this stage's creation.</param>
+    public void ValidateNewManifestFilePath(string path, StablePathListings listings)
+    {
+        DiskPath(path);
+        Safe(path, listings, useListedAbsence: true);
     }
 
     /// <summary>
@@ -446,9 +457,9 @@ public partial class InstallTransactionEngine
             using var item = publication.BeginFile();
             Mutate($"install-{index}", () =>
             {
-                Safe(active);
                 if (IsNativeWindows)
                 {
+                    Safe(active);
                     string? undo = old is null ? null : Blob(plan, "undo", windowsUndoIndices![old.Path]);
                     PublishWindowsManagedFile(plan, staged, active, target, old, undo, index, ct);
                     return;
@@ -469,11 +480,11 @@ public partial class InstallTransactionEngine
         }
     }
 
-    private void MoveVerifiedFile(string source, string destination, StockBaselineFile file)
+    private void MoveVerifiedFile(string source, string destination, StockBaselineFile file, StablePathListings? sourceListings = null)
     {
-        RequireMatch(source, file);
+        RequireMatch(source, file, sourceListings);
         RequireAbsent(destination);
-        byte[]? security = IsNativeWindows ? ReadWindowsFileSecurity(source) : null;
+        byte[]? security = IsNativeWindows ? ReadWindowsFileSecurity(source, sourceListings) : null;
         StockArchive.PublishFile(_fileSystem, source, destination, false);
         if (IsNativeWindows && security is not null)
             RequireWindowsFileSecurity(destination, security);
@@ -481,18 +492,21 @@ public partial class InstallTransactionEngine
 
     private void VerifyInitial(InstallTransactionPlan plan, CancellationToken ct)
     {
-        VerifyGeneration(plan, false, ct);
+        var listings = IsNativeWindows || IsNativeLinux ? new StablePathListings() : null;
+        VerifyGeneration(plan, false, ct, listings);
         foreach (string directory in NewDirectories(plan))
         {
             ct.ThrowIfCancellationRequested();
-            RequireAbsent(At(plan.InstallRoot, directory));
+            RequireAbsent(At(plan.InstallRoot, directory), listings);
         }
     }
 
-    private void VerifyGeneration(InstallTransactionPlan plan, bool target, CancellationToken ct)
+    private void VerifyGeneration(InstallTransactionPlan plan, bool target, CancellationToken ct, StablePathListings? listings = null)
     {
+        if (listings is null && (IsNativeWindows || IsNativeLinux))
+            listings = new StablePathListings();
         StockBaselineManifest manifest = target ? plan.Target : plan.Current;
-        VerifyFiles(plan.InstallRoot, manifest.Files, ct);
+        VerifyFiles(plan.InstallRoot, manifest.Files, ct, listings: listings);
         foreach (string directory in manifest.Directories)
         {
             RequireDirectory(At(plan.InstallRoot, directory));
@@ -503,7 +517,8 @@ public partial class InstallTransactionEngine
             if ((target ? plan.TargetFile(file.Path) : plan.CurrentFile(file.Path)) is not null ||
                 plan.RetainedUnownedFiles.Contains(file.Path))
                 continue;
-            RequireAbsent(At(plan.InstallRoot, file.Path));
+            ct.ThrowIfCancellationRequested();
+            RequireAbsent(At(plan.InstallRoot, file.Path), listings);
         }
         foreach (string path in plan.RetainedUnownedFiles)
         {
@@ -516,13 +531,13 @@ public partial class InstallTransactionEngine
     }
 
     private void VerifyFiles(string root, IReadOnlyList<StockBaselineFile> files, CancellationToken ct,
-        string phase = "Verifying game files")
+        string phase = "Verifying game files", StablePathListings? listings = null)
     {
         using var verified = new FileWorkProgress(phase, files.Count);
         if ((IsNativeWindows || IsNativeLinux) && files.Count >= 64)
         {
             // Only independent readers run in parallel. Publication and recovery journals stay ordered.
-            var listings = new StablePathListings();
+            listings ??= new StablePathListings();
             try
             {
                 Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
@@ -543,7 +558,7 @@ public partial class InstallTransactionEngine
         {
             ct.ThrowIfCancellationRequested();
             using var item = verified.BeginFile();
-            RequireMatch(At(root, file.Path), file);
+            RequireMatch(At(root, file.Path), file, listings);
             item.Complete();
         }
     }
@@ -751,9 +766,9 @@ public partial class InstallTransactionEngine
     private StockArchive.PinnedEntries OpenStockEntries(InstallTransactionPlan plan, Stream archive, CancellationToken ct) =>
         new StockArchive(_fileSystem, new ZipFileService(_fileSystem)).OpenPinnedEntries(archive, plan.Stock, ct);
 
-    private FileSystemStream OpenFileSource(string source)
+    private FileSystemStream OpenFileSource(string source, StablePathListings? listings = null)
     {
-        Safe(source);
+        Safe(source, listings);
         return _fileSystem.FileStream.New(source, FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
@@ -863,9 +878,9 @@ public partial class InstallTransactionEngine
             throw new InvalidDataException($"Expected bytes are absent or changed at '{path}'.");
     }
 
-    private void RequireAbsent(string path)
+    private void RequireAbsent(string path, StablePathListings? listings = null)
     {
-        Safe(path);
+        Safe(path, listings, useListedAbsence: listings is not null);
         if (Exists(path))
             throw new InvalidDataException($"An unowned or conflicting path already exists: '{path}'.");
     }
@@ -1241,22 +1256,13 @@ public partial class InstallTransactionEngine
 
     private void RequireUnlistedPathAbsent(string parent, string path)
     {
-        try
-        {
-            _ = _fileSystem.File.GetAttributes(path);
+        if (TryGetAttributes(path) is not null)
             throw new InvalidDataException($"An existing path is not explained by its enumerated name: '{path}'.");
-        }
-        catch (FileNotFoundException)
-        {
-        }
-        catch (DirectoryNotFoundException)
-        {
-        }
         if (_fileSystem is RealFileSystem)
             ValidateNativePathIdentity(parent);
     }
 
-    private void Safe(string path, StablePathListings? listings = null)
+    private void Safe(string path, StablePathListings? listings = null, bool useListedAbsence = false)
     {
         string root = _fileSystem.Path.GetPathRoot(path)!;
         string current = root;
@@ -1267,13 +1273,31 @@ public partial class InstallTransactionEngine
             if (!_fileSystem.Directory.Exists(current))
                 throw new InvalidDataException($"A path ancestor is a file: '{current}'.");
             string next = _fileSystem.Path.Combine(current, segment);
-            if (listings is not null && listings.TryGetEntry(_fileSystem, current, segment, out string? entry))
+            FileAttributes attributes;
+            bool listed = false;
+            // A numbered work slot has no case variants. Native identity still rejects filesystem aliases.
+            if (next == path && (IsNativeLinux || IsNativeWindows) && IsNumberedLeaf(segment))
+            {
+                if (TryGetAttributes(next) is not { } observed)
+                {
+                    ValidateNativePathIdentity(current);
+                    return;
+                }
+                attributes = observed;
+            }
+            else if (listings is not null && listings.TryGetEntry(_fileSystem, current, segment, out string? entry, out listed))
             {
                 if (entry != next)
                     throw new InvalidDataException($"Case alias or collision at '{next}'.");
+                attributes = _fileSystem.File.GetAttributes(next);
             }
             else
             {
+                if (listings is not null && listed && useListedAbsence)
+                {
+                    RequireUnlistedPathAbsent(current, next);
+                    return;
+                }
                 var matches = _fileSystem.Directory.EnumerateFileSystemEntries(current)
                     .Where(path => _fileSystem.Path.GetFileName(path).Equals(segment, StringComparison.OrdinalIgnoreCase))
                     .Take(2).ToArray();
@@ -1284,8 +1308,9 @@ public partial class InstallTransactionEngine
                     RequireUnlistedPathAbsent(current, next);
                     return;
                 }
+                attributes = _fileSystem.File.GetAttributes(next);
             }
-            if ((_fileSystem.File.GetAttributes(next) & FileAttributes.ReparsePoint) != 0)
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException($"Reparse point at '{next}'.");
             // Ancestor streams outside participating roots are never changed or deleted.
             // Every managed directory is also validated as a leaf through its own contract entry.
@@ -1293,9 +1318,30 @@ public partial class InstallTransactionEngine
             {
                 if (_fileSystem is RealFileSystem)
                     ValidateNativePathIdentity(next);
-                _validateFileStreams(next);
+                if (_validateFileStreams is not null)
+                    _validateFileStreams(next);
+                else if (!IsNativeLinux)
+                    ValidateNativeFileStreams(next);
             }
             current = next;
+        }
+    }
+
+    private static bool IsNumberedLeaf(string name) => name.Length == 8 && name.All(char.IsAsciiDigit);
+
+    private FileAttributes? TryGetAttributes(string path)
+    {
+        try
+        {
+            return _fileSystem.File.GetAttributes(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
         }
     }
 

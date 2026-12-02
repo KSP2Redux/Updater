@@ -1,6 +1,7 @@
 using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.Buffers;
 using System.IO.Abstractions;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using Ksp2Redux.Tools.Common.Restoration;
@@ -1045,8 +1046,27 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 throw new InvalidDataException($"Generation directory permissions differ from their contract: '{directory}'.");
         }
         using var files = new FileWorkProgress(phase, manifest.Files.Count);
-        foreach (StockBaselineFile file in manifest.Files)
+        if (listings is not null && manifest.Files.Count >= 64)
         {
+            try
+            {
+                Parallel.ForEach(manifest.Files, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
+                    VerifyFile);
+            }
+            catch (AggregateException failure)
+            {
+                var failures = failure.Flatten().InnerExceptions;
+                var first = failures.FirstOrDefault(error => error is not OperationCanceledException) ?? failures[0];
+                ExceptionDispatchInfo.Capture(first).Throw();
+            }
+            return;
+        }
+        foreach (StockBaselineFile file in manifest.Files)
+            VerifyFile(file);
+
+        void VerifyFile(StockBaselineFile file)
+        {
+            ct.ThrowIfCancellationRequested();
             using var item = files.BeginFile();
             StockBaselineFile actual;
             try

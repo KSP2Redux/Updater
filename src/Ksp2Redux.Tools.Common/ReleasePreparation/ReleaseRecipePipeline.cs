@@ -210,7 +210,8 @@ public partial class ReleaseRecipePipeline
             }
             metadataBytes = checked(metadataBytes + sourceContract.Length * 2L);
             manifest.Variants.Add(variant);
-            ValidateSources(variant, baseline.Manifest);
+            var baselineFiles = baseline.Manifest.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+            ValidateSources(variant, baselineFiles);
             using var nativePool = new NativeSourcePool(this);
             var sources = new List<Stream>();
             try
@@ -218,7 +219,7 @@ public partial class ReleaseRecipePipeline
                 var descriptors = new List<BundleRecipeSource>();
                 foreach (var binding in baseline.Sources)
                 {
-                    var expected = baseline.Manifest.Files.Single(file => file.Path == binding.Path);
+                    var expected = baselineFiles[binding.Path];
                     Stream stream = nativePool.Create(Child(baseline.Root, binding.Path), expected.Length);
                     sources.Add(stream);
                     if (binding.Kind == BundleRecipeSourceKind.UnityFsData)
@@ -620,11 +621,12 @@ public partial class ReleaseRecipePipeline
             using (var reconstruction = new FileWorkProgress("Reconstructing game files", staged.Files.Count))
             using (RecipePerformance.Measure("install-recipe-write-target"))
             {
+                var outputListings = _fileSystem is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
                 foreach (var expected in staged.Files)
                 {
                     ct.ThrowIfCancellationRequested();
                     using var item = reconstruction.BeginFile();
-                    string destination = Child(stageRoot, expected.Path);
+                    string destination = Child(stageRoot, expected.Path, outputListings, newManifestFile: true);
                     using Stream output = _fileSystem.File.Open(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
                     if (selected.ExactCopies?.TryGetValue(expected.Path, out string? sourcePath) == true)
                     {
@@ -886,15 +888,14 @@ public partial class ReleaseRecipePipeline
         }
     }
 
-    private static void ValidateSources(ReleaseRecipeVariant variant, StockBaselineManifest contract)
+    private static void ValidateSources(ReleaseRecipeVariant variant, IReadOnlyDictionary<string, StockBaselineFile> contract)
     {
         if (variant.Sources is null || variant.Sources.Count > 100000)
             throw new InvalidDataException("A recipe variant supports at most 100000 matching source files.");
         var paths = new HashSet<string>(StringComparer.Ordinal);
         foreach (var source in variant.Sources)
         {
-            if (source is null || !paths.Add(source.Path) ||
-                !contract.Files.Any(file => file.Path == source.Path) ||
+            if (source is null || source.Path is null || !paths.Add(source.Path) || !contract.ContainsKey(source.Path) ||
                 source.Kind is not (BundleRecipeSourceKind.RawFile or BundleRecipeSourceKind.UnityFsData))
                 throw new InvalidDataException("Recipe source is absent, duplicated or has an unsupported coordinate space.");
         }
@@ -937,11 +938,11 @@ public partial class ReleaseRecipePipeline
             if (variant is null || variant.SourceManifest is null || !sourceContracts.Add(Digest(variant.SourceManifest)))
                 throw new InvalidDataException("Missing or duplicate release source contract.");
             var baseline = StockBaselineManifest.FromJson(variant.SourceManifest);
-            ValidateSources(variant, baseline);
+            var baselineFiles = baseline.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+            ValidateSources(variant, baselineFiles);
             var exactCopies = variant.ExactCopies;
             if (exactCopies is not null && manifest.Version < EXACT_COPY_VERSION)
                 throw new InvalidDataException("Exact copies require release format three.");
-            var baselineFiles = baseline.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
             if (variant.Files is null || variant.Files.Count + (long)(exactCopies?.Count ?? 0) != target.Files.Count)
                 throw new InvalidDataException("Recipe set does not cover the complete target.");
             int recipeIndex = 0;
@@ -1003,7 +1004,8 @@ public partial class ReleaseRecipePipeline
         return full;
     }
 
-    private string Child(string root, string relative, InstallTransactionEngine.StablePathListings? pathListings = null)
+    private string Child(string root, string relative, InstallTransactionEngine.StablePathListings? pathListings = null,
+        bool newManifestFile = false)
     {
         string normalized = StockBaselineManifest.NormalizePath(relative);
         string full = _fileSystem.Path.Combine(root, normalized.Replace('/', _fileSystem.Path.DirectorySeparatorChar));
@@ -1011,6 +1013,8 @@ public partial class ReleaseRecipePipeline
         {
             if (pathListings is null)
                 _pathValidator.ValidateControlledPath(full);
+            else if (newManifestFile)
+                _pathValidator.ValidateNewManifestFilePath(full, pathListings);
             else
                 _pathValidator.ValidateStableControlledPath(full, pathListings);
         }

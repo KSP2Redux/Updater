@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.ComponentModel;
 using System.IO.Abstractions;
 using System.Runtime.InteropServices;
@@ -181,10 +182,18 @@ public partial class StockArchive
             ValidateLinuxStatus(status, path);
             if (status.Inode != before.Inode || status.Mount != before.Mount || status.DeviceMajor != before.DeviceMajor || status.DeviceMinor != before.DeviceMinor)
                 throw new InvalidDataException($"Linux path identity changed while opening '{path}'.");
-            var buffer = new byte[32768];
-            nint length = LinuxReadLink($"/proc/self/fd/{descriptor}", buffer, (nuint)buffer.Length);
-            if (length <= 0 || length >= buffer.Length || Encoding.UTF8.GetString(buffer, 0, (int)length) != path)
-                throw new InvalidDataException($"Linux path does not resolve to its canonical declared identity: '{path}'.");
+            const int pathCapacity = 32768;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(pathCapacity);
+            try
+            {
+                nint length = LinuxReadLink($"/proc/self/fd/{descriptor}", buffer, pathCapacity);
+                if (length <= 0 || length >= pathCapacity || Encoding.UTF8.GetString(buffer, 0, (int)length) != path)
+                    throw new InvalidDataException($"Linux path does not resolve to its canonical declared identity: '{path}'.");
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
             return status;
         }
         finally { _ = LinuxClose(descriptor); }

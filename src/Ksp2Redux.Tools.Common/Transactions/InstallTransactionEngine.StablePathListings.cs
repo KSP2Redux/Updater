@@ -4,8 +4,9 @@ namespace Ksp2Redux.Tools.Common.Transactions;
 
 public partial class InstallTransactionEngine
 {
-    /// <summary>Bounded directory-name index for one read-only validation phase.</summary>
-    /// <remarks>Discard the index before publishing or modifying directory entries.</remarks>
+    /// <summary>Bounded directory-name index for a phase with stable names.</summary>
+    /// <remarks>In a private manifest stage, callers may create or consume each case-unique name once.
+    /// Use fresh listings for the next phase.</remarks>
     public sealed class StablePathListings
     {
         private const long MAX_BYTES = 16 * 1024 * 1024;
@@ -13,7 +14,7 @@ public partial class InstallTransactionEngine
         private readonly Dictionary<string, Dictionary<string, string?>?> _directories = new(StringComparer.Ordinal);
         private long _remaining = MAX_BYTES;
 
-        internal bool TryGetEntry(IFileSystem fs, string parent, string name, out string? entry)
+        internal bool TryGetEntry(IFileSystem fs, string parent, string name, out string? entry, out bool listed)
         {
             lock (_gate)
             {
@@ -24,9 +25,9 @@ public partial class InstallTransactionEngine
                     _directories.Add(parent, names);
                 }
 
-                // A miss is checked against the live directory. This cache only accelerates names
-                // already seen in this pass. Null records an ambiguous case-insensitive name.
+                // Most callers check a miss against the live directory. Null records an ambiguous case-insensitive name.
                 entry = null;
+                listed = names is not null;
                 return names is not null && names.TryGetValue(name, out entry);
             }
         }
