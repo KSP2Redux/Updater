@@ -50,6 +50,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     internal record RecipeSource(StockBaselineManifest Contract, string Root, Guid? InstalledId = null, bool Projected = false)
     {
         internal string? PublishedSourceSha256 { get; init; }
+        internal ReleaseRecipeSourceOverlay? Overlay { get; init; }
     }
 
     /// <summary>
@@ -257,8 +258,16 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 ? await PreparePrepatchSourceAsync(descriptor, prepatch,
                     ReleaseRecipePipeline.GetRecipeInputContract(stock.Manifest, prepatch, retention?.Paths), stockPreparation, ct, reportPreparation)
                 : await SelectBaselineAsync(descriptor.Baselines, ct, stock.Manifest, retention?.Paths, reportPreparation);
-            return await PrepareArtifactAsync(release, stock, source, markerBytes, downloadProgress, ct,
-                installationId, retention, reportPreparation, prepareBackup ? stockPreparation : null);
+            try
+            {
+                return await PrepareArtifactAsync(release, stock, source, markerBytes, downloadProgress, ct,
+                    installationId, retention, reportPreparation, prepareBackup ? stockPreparation : null);
+            }
+            finally
+            {
+                if (source.Overlay is { } overlay)
+                    DeleteTrash(overlay.Root);
+            }
         }
         finally
         {
@@ -379,12 +388,13 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             if (installed is not null || projected)
                 return _pipeline.PrepareDownloadedFromRecipeInputs(artifact.Marker, artifact.Sha256,
-                    descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail);
+                    descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail,
+                    selection.Overlay);
             return _pipeline.PrepareDownloaded(artifact.Marker, artifact.Sha256,
                 descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail);
         }
         var (target, preparedArchive) = await ReconstructWithBackupAsync(
-            stage, staged.TotalBytes, source, recoveryStock, Reconstruct,
+            stage, staged.TotalBytes, source, selection.Overlay is not null, recoveryStock, Reconstruct,
             overlap => reportPreparation?.Invoke(packCount != 0
                 ? Loc.Message(overlap ? "Install.Preparation.PacksReadyWithBackup" : "Install.Preparation.PacksReady", packCount)
                 : Loc.Message(overlap ? "Install.Preparation.ReconstructingWithBackup" : "Install.Preparation.Reconstructing")),

@@ -274,6 +274,23 @@ public partial class StockArchive
         finally { _ = LinuxClose(descriptor); }
     }
 
+    /// <summary>Flush the filesystem once before a private prepared tree can enter a transaction.</summary>
+    public static void FlushPreparedLinuxTree(IFileSystem fileSystem, string path)
+    {
+        if (fileSystem is not RealFileSystem || !RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            return;
+        _ = LinuxIdentity(path);
+        int descriptor = LinuxOpen(path, 0xB0000);
+        if (descriptor < 0)
+            throw LinuxFailure("open prepared tree for flush", path);
+        try
+        {
+            if (LinuxSyncFileSystem(descriptor) != 0)
+                throw LinuxFailure("flush prepared tree", path);
+        }
+        finally { _ = LinuxClose(descriptor); }
+    }
+
     private static IOException LinuxFailure(string operation, string path) =>
         new($"Linux {operation} failed at '{path}'.", new Win32Exception(Marshal.GetLastWin32Error()));
 
@@ -311,6 +328,8 @@ public partial class StockArchive
     private static safe extern int LinuxChmod(int descriptor, uint mode);
     [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
     private static safe extern int LinuxSync(int descriptor);
+    [DllImport("libc", EntryPoint = "syncfs", SetLastError = true)]
+    private static safe extern int LinuxSyncFileSystem(int descriptor);
     [DllImport("libc", EntryPoint = "geteuid")]
     private static safe extern uint LinuxUser();
     [DllImport("libc", EntryPoint = "getegid")]

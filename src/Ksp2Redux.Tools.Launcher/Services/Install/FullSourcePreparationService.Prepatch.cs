@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Patching;
+using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Localization;
@@ -166,14 +167,12 @@ public partial class FullSourcePreparationService
         if (distribution is null)
         {
             (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, stockPreparation, ct, reportPreparation);
+            if (_os.IsLinux() && !prepatch.HasUnixMetadata && stockPreparation is { ExistingArchive: null } &&
+                original.Root == stockPreparation.SourceRoot)
+                return await PrepareTouchedPrepatchAsync(descriptor, prepatch, original, distribution, staging, ct, reportPreparation);
             backup = await PreparePrepatchWorkingCopyAsync(original, staging, ct, reportPreparation);
         }
-        reportPreparation?.Invoke(Loc.Message("Install.ApplyingPrepatch"));
-        using (RecipePerformance.Measure("install-prepatch-apply"))
-        using (Stream input = OpenVerifiedPrepatch(descriptor, distribution))
-        using (var patch = new Ksp2Patch(_fs, _zip.NewArchive(input, ZipArchiveMode.Read, true)))
-            await patch.AsyncApply(SystemEnvironmentProvider.Instance, staging,
-                error: message => throw new InvalidDataException(message));
+        await ApplyVerifiedPrepatchAsync(descriptor, distribution, staging, reportPreparation);
         reportPreparation?.Invoke(Loc.Message("Install.Preparation.VerifyingPrepatch"));
         bool verified;
         using (RecipePerformance.Measure("install-prepatch-verify"))
@@ -188,6 +187,62 @@ public partial class FullSourcePreparationService
             PruneSupersededBackups(original.Contract, backup);
         PruneSupersededBaselines(prepatch);
         return new RecipeSource(prepatch, final, Projected: true);
+    }
+
+    private async Task<RecipeSource> PrepareTouchedPrepatchAsync(FullSourceReleaseDescriptor descriptor,
+        StockBaselineManifest prepatch, RecipeSource original, string distribution, string staging,
+        CancellationToken ct, Action<LogMessage>? reportPreparation)
+    {
+        var ignored = FileInformation.IgnoreFiles(_fs);
+        var operations = ReadPrepatch(descriptor, distribution).Operations
+            .Select(operation => (Path: StockBaselineManifest.NormalizePath(operation.FileName.Replace('\\', '/')), operation.Action))
+            .Where(operation => !ignored.Contains(operation.Path.Replace('/', _fs.Path.DirectorySeparatorChar)))
+            .ToArray();
+        var originalFiles = original.Contract.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+        var touched = operations.Where(operation => operation.Action != PatchOperation.PatchAction.Remove)
+            .Select(operation => operation.Path).ToHashSet(StringComparer.Ordinal);
+        var patched = new StockBaselineManifest(prepatch.BaselineIdentity, prepatch.Provenance,
+            prepatch.Files.Where(file => touched.Contains(file.Path)));
+        if (prepatch.Files.Any(file => !touched.Contains(file.Path) && originalFiles.GetValueOrDefault(file.Path) != file))
+            throw new InvalidDataException("The untouched prepatch files do not match the publisher's stock contract.");
+        var inputs = operations.Where(operation => operation.Action == PatchOperation.PatchAction.Patch)
+            .Select(operation => originalFiles[operation.Path]).ToArray();
+        EnsureSpace(CacheRoot(), checked(inputs.Sum(file => file.Length) + patched.TotalBytes));
+        CreateDirectory(staging);
+        try
+        {
+            reportPreparation?.Invoke(LogMessage.Literal($"Preparing {inputs.Length} stock files modified by the prepatch..."));
+            foreach (var file in inputs)
+            {
+                string output = At(staging, file.Path);
+                CreateDirectory(_fs.Path.GetDirectoryName(output)!);
+                await CopyFileAsync(At(original.Root, file.Path), output, file, ct);
+            }
+            await ApplyVerifiedPrepatchAsync(descriptor, distribution, staging, reportPreparation);
+            if (!await TreeMatchesAsync(staging, patched, ct))
+                throw new InvalidDataException("The patched files differ from the pinned common baseline.");
+            reportPreparation?.Invoke(LogMessage.Literal($"Verified {patched.Files.Count} prepatch outputs. Using unchanged stock files directly."));
+            return new RecipeSource(prepatch, original.Root, Projected: true)
+            {
+                Overlay = new ReleaseRecipeSourceOverlay(staging, patched.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal))
+            };
+        }
+        catch
+        {
+            DeleteTrash(staging);
+            throw;
+        }
+    }
+
+    private async Task ApplyVerifiedPrepatchAsync(FullSourceReleaseDescriptor descriptor, string distribution,
+        string staging, Action<LogMessage>? reportPreparation)
+    {
+        reportPreparation?.Invoke(Loc.Message("Install.ApplyingPrepatch"));
+        using var timing = RecipePerformance.Measure("install-prepatch-apply");
+        using Stream input = OpenVerifiedPrepatch(descriptor, distribution);
+        using var patch = new Ksp2Patch(_fs, _zip.NewArchive(input, ZipArchiveMode.Read, true));
+        await patch.AsyncApply(SystemEnvironmentProvider.Instance, staging,
+            error: message => throw new InvalidDataException(message));
     }
 
     private async Task<string?> RestorePrepatchArchiveAsync(FullSourceReleaseDescriptor descriptor,

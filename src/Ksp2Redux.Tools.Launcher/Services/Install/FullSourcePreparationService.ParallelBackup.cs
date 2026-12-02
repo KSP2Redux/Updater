@@ -7,10 +7,10 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 public partial class FullSourcePreparationService
 {
     private async Task<(StockBaselineManifest Target, PreparedStockArchive? Archive)> ReconstructWithBackupAsync(
-        string stage, long stageBytes, string recipeSource, FullSourceStockPreparation? stock,
+        string stage, long stageBytes, string recipeSource, bool hasPrepatchOverlay, FullSourceStockPreparation? stock,
         Func<CancellationToken, StockBaselineManifest> reconstruct, Action<bool> reportStart, Action<string>? progress, CancellationToken ct)
     {
-        bool overlap = CanBuildBackupAlongsideTarget(stage, stageBytes, recipeSource, stock);
+        bool overlap = CanBuildBackupAlongsideTarget(stage, stageBytes, recipeSource, hasPrepatchOverlay, stock);
         reportStart(overlap);
         if (!overlap)
             return (await Task.Run(() => reconstruct(ct), ct), null);
@@ -20,12 +20,15 @@ public partial class FullSourcePreparationService
         var token = stop.Token;
         string archivePath = stage + ".zip";
         _paths.ValidateControlledPath(archivePath);
-        var archive = new StockArchive(_fs, _zip, availableSpace: _space.GetAvailableFreeSpace, compressEntries: true);
+        var archive = new StockArchive(_fs, _zip, availableSpace: _space.GetAvailableFreeSpace, compressEntries: _os.IsWindows());
+        StockBaselineManifest archiveContract = _os.IsLinux()
+            ? FullSourceInstallationService.ObserveLinuxStockPermissions(_fs, _paths, stock!.Stock, stock.SourceRoot, ct)
+            : stock!.Stock;
         var targetTask = Task.Run(() => reconstruct(token), token);
         var archiveTask = Task.Run(async () =>
         {
-            StockBaselineFile pin = await archive.CreateWithPinAsync(stock!.SourceRoot, archivePath, stock.Stock, token, progress);
-            return new PreparedStockArchive(pin, Digest(stock.Stock.ToJson()));
+            StockBaselineFile pin = await archive.CreateWithPinAsync(stock.SourceRoot, archivePath, archiveContract, token, progress);
+            return new PreparedStockArchive(pin, Digest(archiveContract.ToJson()));
         }, token);
 
         try
@@ -57,14 +60,20 @@ public partial class FullSourcePreparationService
         }
     }
 
-    private bool CanBuildBackupAlongsideTarget(string stage, long stageBytes, string recipeSource,
+    private bool CanBuildBackupAlongsideTarget(string stage, long stageBytes, string recipeSource, bool hasPrepatchOverlay,
         FullSourceStockPreparation? stock)
     {
-        if (!_os.IsWindows() || _fs is not RealFileSystem ||
+        bool linux = _os.IsLinux();
+        if ((!_os.IsWindows() && !linux) || _fs is not RealFileSystem ||
             stock is not { ExistingArchive: null, InstallationId: { } id, SourceRoot.Length: > 0 } ||
-            stock.SourceRoot != InstallRoot(Entry(id)) ||
-            !string.Equals(_fs.Path.GetPathRoot(stage), _fs.Path.GetPathRoot(stock.SourceRoot), StringComparison.OrdinalIgnoreCase) ||
-            Overlaps(stock.SourceRoot, recipeSource))
+            stock.SourceRoot != InstallRoot(Entry(id)))
+            return false;
+        string stageParent = _fs.Path.GetDirectoryName(stage)!;
+        // The Linux overlay and backup both open the original stock tree read-only.
+        if (linux
+            ? !hasPrepatchOverlay || recipeSource != stock.SourceRoot || !StockArchive.CanRenameOnLinux(stock.SourceRoot, stageParent)
+            : !string.Equals(_fs.Path.GetPathRoot(stage), _fs.Path.GetPathRoot(stock.SourceRoot), StringComparison.OrdinalIgnoreCase) ||
+              Overlaps(stock.SourceRoot, recipeSource))
             return false;
 
         // A prior stock handoff may already own a recovery archive. The coordinator handles reuse.
@@ -75,7 +84,7 @@ public partial class FullSourcePreparationService
         // Reserve both writers' full lengths, including conservative ZIP expansion, headers and reserve.
         long required = checked(stageBytes + stock.Stock.TotalBytes + stock.Stock.TotalBytes / 8 +
                                 (128L * 1024 * 1024) + 1024L * stock.Stock.Files.Count);
-        return _space.GetAvailableFreeSpace(_fs.Path.GetDirectoryName(stage)!) is { } free && free >= required;
+        return _space.GetAvailableFreeSpace(stageParent) is { } free && free >= required;
     }
 
     internal void ValidatePreparedArchivePath(string stage, PreparedStockArchive archive)

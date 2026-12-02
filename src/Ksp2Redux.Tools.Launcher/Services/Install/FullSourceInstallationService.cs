@@ -968,26 +968,31 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     {
         if (stock.Stock.HasUnixMetadata)
             return stock;
-        StockBaselineManifest WithObservedPermissions(StockBaselineManifest manifest, string root)
-        {
-            int ReadMode(string relative)
-            {
-                ct.ThrowIfCancellationRequested();
-                string path = At(root, relative);
-                _engine.ValidateControlledPath(path);
-                return StockArchive.ReadUnixPermissions(_fs, path)
-                    ?? throw new InvalidDataException("Linux stock permissions could not be read.");
-            }
-            return new StockBaselineManifest(manifest.BaselineIdentity, manifest.Provenance,
-                manifest.Files.Select(file => file with { UnixMode = ReadMode(file.Path) }), manifest.Directories,
-                manifest.Directories.ToDictionary(path => path, ReadMode, StringComparer.Ordinal));
-        }
 
-        var archiveStock = WithObservedPermissions(stock.Stock, stock.SourceRoot);
+        var archiveStock = ObserveLinuxStockPermissions(_fs, _engine, stock.Stock, stock.SourceRoot, ct);
         var owned = stock.SourceRoot == Root(entry) && stock.Stock.Files.SequenceEqual(stock.CurrentOwned.Files)
             ? archiveStock
-            : WithObservedPermissions(stock.CurrentOwned, Root(entry));
+            : ObserveLinuxStockPermissions(_fs, _engine, stock.CurrentOwned, Root(entry), ct);
         return stock with { Stock = archiveStock, CurrentOwned = owned };
+    }
+
+    internal static StockBaselineManifest ObserveLinuxStockPermissions(IFileSystem fs, InstallTransactionEngine paths,
+        StockBaselineManifest manifest, string root, CancellationToken ct)
+    {
+        if (manifest.HasUnixMetadata)
+            return manifest;
+        var listings = new InstallTransactionEngine.StablePathListings();
+        int ReadMode(string relative)
+        {
+            ct.ThrowIfCancellationRequested();
+            string path = fs.Path.Combine(root, relative.Replace('/', fs.Path.DirectorySeparatorChar));
+            paths.ValidateStableControlledPath(path, listings);
+            return StockArchive.ReadUnixPermissions(fs, path)
+                ?? throw new InvalidDataException("Linux stock permissions could not be read.");
+        }
+        return new StockBaselineManifest(manifest.BaselineIdentity, manifest.Provenance,
+            manifest.Files.Select(file => file with { UnixMode = ReadMode(file.Path) }), manifest.Directories,
+            manifest.Directories.ToDictionary(path => path, ReadMode, StringComparer.Ordinal));
     }
 
     private static StockBaselineManifest WithLinuxInstallPermissions(StockBaselineManifest target, StockBaselineManifest current)

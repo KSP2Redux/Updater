@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -111,8 +112,10 @@ public partial class FullSourcePreparationServiceTest
             fixture.Config.Feeds.Single());
         Assert.That(await consumer.UpdateManifest(), Is.True);
         var plan = consumer.GetFullSourcePlan(consumer.GetAllVersions().Single())!;
+        var progress = new ConcurrentQueue<string>();
         async Task Apply(InstallPlan selected) => await services.GetRequiredService<IInstallPlanService>()
-            .ApplyToFolder(selected, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+            .ApplyToFolder(selected, fixture.Install, line => progress.Enqueue(line.English), (_, _) => { }, (_, _) => { },
+                CancellationToken.None);
 
         string preparationRoot = At(fs, fixture.Storage, "full-source-preparation-v1");
         string downloads = At(fs, preparationRoot, "downloads/patches");
@@ -120,6 +123,9 @@ public partial class FullSourcePreparationServiceTest
         string unrelatedDownload = At(fs, downloads, "unrelated.keep");
         fs.File.WriteAllText(unrelatedDownload, "outside the selected release");
         await Apply(plan);
+        Assert.That(progress, Does.Contain("Verified 1 prepatch outputs. Using unchanged stock files directly."));
+        if (!migrateLegacy)
+            Assert.That(progress, Does.Contain("Checking and publishing the recovery ZIP prepared during reconstruction..."));
         AssertTree(fs, fixture.Install, target);
         foreach (var (path, mode) in modes)
             Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, path)), Is.EqualTo(mode), path);
@@ -128,7 +134,10 @@ public partial class FullSourcePreparationServiceTest
         void AssertNoFullPreparationCopies()
         {
             Assert.That(fs.Directory.GetDirectories(At(fs, preparationRoot, "stages")), Is.Empty);
-            Assert.That(fs.Directory.GetDirectories(At(fs, preparationRoot, "baselines")), Is.Empty);
+            string baselines = At(fs, preparationRoot, "baselines");
+            if (fs.Directory.Exists(baselines))
+                Assert.That(fs.Directory.GetDirectories(baselines), Is.Empty);
+            Assert.That(fs.Directory.GetDirectories(preparationRoot, "prepatch-*"), Is.Empty);
             Assert.That(fs.Directory.GetFiles(downloads), Is.EqualTo(new[] { unrelatedDownload }));
         }
 
