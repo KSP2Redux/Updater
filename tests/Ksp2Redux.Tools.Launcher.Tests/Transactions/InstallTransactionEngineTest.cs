@@ -708,7 +708,7 @@ public partial class InstallTransactionEngineTest
             var insufficient = new InstallTransactionEngine(fs, _ => stagingSpace - 1);
 
             Assert.That(() => insufficient.Apply(plan),
-                Throws.TypeOf<IOException>().With.Message.StartsWith("Insufficient or unknown transaction disk space."));
+                Throws.TypeOf<IOException>().With.Message.StartsWith("Insufficient or unknown transaction disk space"));
             Assert.That(fs.Directory.Exists(plan.TransactionRoot), Is.False);
             AssertGeneration(fs, plan, false);
 
