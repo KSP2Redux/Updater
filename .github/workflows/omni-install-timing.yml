@@ -1,0 +1,59 @@
+name: Omni install timing
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline branch, tag or full commit SHA
+        required: true
+        default: main
+        type: string
+      candidate:
+        description: Candidate branch, tag or full commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Bundle reconstruction (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      # Keep the benchmark independent of either checkout so old commits can run it.
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: baseline
+          ref: ${{ inputs.baseline || github.event.pull_request.base.sha || github.event.before }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: candidate
+          ref: ${{ inputs.candidate || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Compare release builds on this runner
+        run: python harness/benchmarks/omni-install/compare.py baseline candidate
+      - uses: actions/upload-artifact@v7
+        with:
+          name: omni-install-timing-${{ matrix.os }}
+          path: omni-install-timing.json
+          if-no-files-found: error
