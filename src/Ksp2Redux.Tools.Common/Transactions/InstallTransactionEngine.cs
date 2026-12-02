@@ -128,7 +128,7 @@ public partial class InstallTransactionEngine
         using FileSystemStream installationLock = AcquireLock(plan);
         if (Exists(Active(plan)) || Exists(plan.TransactionRoot))
             throw new IOException("An active marker or stale transaction exists. Recover it explicitly first.");
-        // The archive check and file staging report their own start through the install clock.
+        // Tracked phases report their own start through the install clock.
         var untrackedProgress = InstallProgressClock.Current is null ? progress : null;
         untrackedProgress?.Invoke("Checking zip integrity...");
         using FileSystemStream archive = OpenVerifiedArchive(plan, ct);
@@ -164,7 +164,7 @@ public partial class InstallTransactionEngine
             AppendState(plan, "prepared");
             ct.ThrowIfCancellationRequested();
             AppendState(plan, "mutating");
-            progress?.Invoke("Putting the new game files in place...");
+            untrackedProgress?.Invoke("Writing game files...");
             using (RecipePerformance.Measure("install-transaction-publish"))
             {
                 CreateTargetDirectories(plan, ct);
@@ -425,7 +425,7 @@ public partial class InstallTransactionEngine
             plan.Current.Files.Count(file => plan.TargetFile(file.Path) is null) +
             plan.Target.Files.Count(file => !plan.RetainedUnownedFiles.Contains(file.Path) &&
                 plan.CurrentFile(file.Path) != file);
-        using var publication = new FileWorkProgress("Publishing game files", filesToPublish);
+        using var publication = new FileWorkProgress("Writing game files", filesToPublish);
         Dictionary<string, int>? windowsUndoIndices = IsNativeWindows
             ? plan.Current.Files.Select((file, index) => (file.Path, Index: index))
                 .ToDictionary(file => file.Path, file => file.Index, StringComparer.Ordinal)

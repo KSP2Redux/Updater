@@ -79,7 +79,7 @@ public partial class InstallTransactionEngineTest
 
     [TestCase(true)]
     [TestCase(false)]
-    public void ApplyReportsArchiveCheckAndStagingOnce(bool withProgressClock)
+    public void ApplyReportsTrackedPhasesOnce(bool withProgressClock)
     {
         var (fs, plan) = Fixture();
         var events = new List<string>();
@@ -88,6 +88,7 @@ public partial class InstallTransactionEngineTest
 
         Engine(fs).Apply(plan, progress: events.Add);
 
+        Assert.That(events, Has.Exactly(1).EqualTo("Writing game files..."));
         Assert.That(events, Has.Exactly(1).EqualTo("Checking zip integrity..."));
         Assert.That(events, Has.Exactly(1).EqualTo("Preparing the new installation and rollback files..."));
     }
