@@ -27,6 +27,24 @@ public static class ShaderBundleIds
     public const string SYNTHETIC_PREFIX = "redux-urp:";
 
     /// <summary>
+    /// The CAB prefix reserved for Redux subsystem shader bundles.
+    /// </summary>
+    public const string SYNTHETIC_CAB_PREFIX = "CAB-7265647578";
+
+    /// <summary>
+    /// Computes the serialized file name of a subsystem shader bundle.
+    /// </summary>
+    /// <param name="bundleKey">The subsystem bundle key.</param>
+    /// <returns>The reserved CAB prefix followed by 22 lowercase hexadecimal hash digits.</returns>
+    public static string SyntheticCab(string bundleKey)
+    {
+        using var sha256 = SHA256.Create();
+        byte[] digest = sha256.ComputeHash(Encoding.UTF8.GetBytes($"redux-urp-bundle:{bundleKey}"));
+        string suffix = BitConverter.ToString(digest, 0, 11).Replace("-", "").ToLowerInvariant();
+        return $"{SYNTHETIC_CAB_PREFIX}{suffix}";
+    }
+
+    /// <summary>
     /// Computes the path ID a ported shader gets when the stock shared bundle has no slot for it.
     /// </summary>
     /// <param name="shaderName">The shader name.</param>

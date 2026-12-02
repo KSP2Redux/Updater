@@ -237,12 +237,11 @@ internal static class ConversionPlanner
     }
 
     /// <summary>
-    /// Finds bundles holding in-place edits nobody can put back: references into the stock shader bundles at path
-    /// IDs those bundles do not contain. A stock bundle only ever points at objects that exist, so such a
-    /// reference is a retarget to a shader only a replacement bundle holds. Edits a journal records are not
-    /// found when the scan overlaid their stock bytes.
+    /// Finds unrecorded retargets to missing shader objects in stock or synthetic replacement CABs.
+    /// A synthetic CAB can also be identified when the entire target bundle is absent. Journaled edits
+    /// are not found when the scan overlays their stock bytes.
     /// </summary>
-    /// <param name="bundles">Every scanned bundle, including the stock shader bundles.</param>
+    /// <param name="bundles">Every scanned bundle, including any available shader bundles.</param>
     /// <returns>The bundle file names, ordered.</returns>
     public static IReadOnlyList<string> FindUnrecordedEdits(IReadOnlyList<ScannedBundle> bundles)
     {
@@ -250,16 +249,11 @@ internal static class ConversionPlanner
         foreach (var file in bundles.Where(bundle => bundle.Error is null).SelectMany(bundle => bundle.Files))
         {
             if (string.Equals(file.Name, ShaderBundleIds.SHARED_SHADERS_CAB, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(file.Name, ShaderBundleIds.BUILTIN_SHADERS_CAB, StringComparison.OrdinalIgnoreCase))
+                string.Equals(file.Name, ShaderBundleIds.BUILTIN_SHADERS_CAB, StringComparison.OrdinalIgnoreCase) ||
+                IsSyntheticCab(file.Name))
             {
                 shaderFiles.TryAdd(file.Name, file);
             }
-        }
-
-        // Without a stock shader bundle there is nothing to tell a retargeted reference from a stock one by.
-        if (shaderFiles.Count == 0)
-        {
-            return [];
         }
 
         return bundles
@@ -278,9 +272,14 @@ internal static class ConversionPlanner
             }
 
             var cab = file.ResolveFileId(fileId);
-            return cab is not null && shaderFiles.TryGetValue(cab, out var owner) && !owner.ObjectIds.Contains(pathId);
+            return cab is not null && (shaderFiles.TryGetValue(cab, out var owner)
+                ? !owner.ObjectIds.Contains(pathId)
+                : IsSyntheticCab(cab));
         }
     }
+
+    private static bool IsSyntheticCab(string cab) =>
+        cab.StartsWith(ShaderBundleIds.SYNTHETIC_CAB_PREFIX, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Plans one bundle.
