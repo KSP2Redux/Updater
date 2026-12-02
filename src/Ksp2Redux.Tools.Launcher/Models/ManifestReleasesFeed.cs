@@ -118,6 +118,7 @@ public class ManifestReleasesFeed(
         HashSet<string> visiting = [with(StringComparer.OrdinalIgnoreCase)];
         if (GetPlan(startVersion, targetVersion, new InstallPlan()) is {} result)
         {
+            result.TargetVersion = toGameVersion;
             return result;
         }
 

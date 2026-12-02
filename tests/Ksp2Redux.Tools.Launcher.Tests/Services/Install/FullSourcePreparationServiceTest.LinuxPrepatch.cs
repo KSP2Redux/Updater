@@ -123,7 +123,7 @@ public partial class FullSourcePreparationServiceTest
         string unrelatedDownload = At(fs, downloads, "unrelated.keep");
         fs.File.WriteAllText(unrelatedDownload, "outside the selected release");
         await Apply(plan);
-        Assert.That(progress, Does.Contain("Verified 1 prepatch outputs. Using unchanged stock files directly."));
+        Assert.That(progress, Does.Contain("Checked 1 prepared file. The remaining files can be used directly."));
         if (!migrateLegacy)
             Assert.That(progress, Does.Contain("Checking and publishing the recovery ZIP prepared during reconstruction..."));
         AssertTree(fs, fixture.Install, target);

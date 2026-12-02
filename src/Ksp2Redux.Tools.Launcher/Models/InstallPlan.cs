@@ -29,6 +29,8 @@ public class InstallPlan
 
     public union Step(UninstallStep, RevertToStockStep, PrepatchStep, ApplyPatchStep);
 
+    internal GameVersion? TargetVersion { get; set; }
+
     public List<Step> Steps { get; init; } = [];
 
     /// <summary>

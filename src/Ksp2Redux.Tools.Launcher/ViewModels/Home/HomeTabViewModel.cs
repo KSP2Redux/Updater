@@ -1138,11 +1138,11 @@ public partial class HomeTabViewModel : ViewModelBase
         var operation = _cancelCurrentOperation!;
         bool finished = false;
         if (plan.IsFullSource)
-            InstallPhase = new("", "");
+            InstallPhase = new("");
         try
         {
-            await Task.Run(() => _installPlanService.ApplyToFolder(plan, ksp2.InstallDir, Report,
-                UpdateDownloadProgress, UpdateStepsProgress, operation.Token), operation.Token);
+            await Task.Run(() => _installPlanService.ApplyToFolder(plan, ksp2.InstallDir, Log,
+                UpdateDownloadProgress, UpdateStepsProgress, operation.Token, Report), operation.Token);
         }
         finally
         {
@@ -1150,18 +1150,14 @@ public partial class HomeTabViewModel : ViewModelBase
             InstallPhase = null;
         }
 
-        void Report(LogMessage message)
+        void Report(InstallPhaseProgress phase)
         {
-            Log(message);
-            if (message.Phase is { } phase)
+            Dispatcher.UIThread.Post(() =>
             {
-                Dispatcher.UIThread.Post(() =>
-                {
-                    // Cleanup can keep the old plan's clock alive after another operation starts.
-                    if (!finished && ReferenceEquals(_cancelCurrentOperation, operation))
-                        InstallPhase = phase;
-                });
-            }
+                // Cleanup can keep the old plan's clock alive after another operation starts.
+                if (!finished && ReferenceEquals(_cancelCurrentOperation, operation))
+                    InstallPhase = phase;
+            });
         }
 
         void UpdateStepsProgress(int current, int max)
@@ -1232,7 +1228,7 @@ public partial class HomeTabViewModel : ViewModelBase
     internal void Log(LogMessage message)
     {
         _log.Info(message.English);
-        AppendToInstallLog(message.Localized, summaryGroup: message.SummaryGroup);
+        AppendToInstallLog(message.Localized);
     }
 
     // Real install/patch failures used to go through Log(), which always writes at Info - grepping a
@@ -1252,12 +1248,12 @@ public partial class HomeTabViewModel : ViewModelBase
         AppendToInstallLog(message.Localized, kind);
     }
 
-    private void AppendToInstallLog(string message, InstallLogKind kind = InstallLogKind.Info, object? summaryGroup = null)
+    private void AppendToInstallLog(string message, InstallLogKind kind = InstallLogKind.Info)
     {
         bool queueUpdate;
         lock (_installLogLock)
         {
-            _pendingLogEntries.Add(new InstallLogEntry(DateTime.Now, message, kind) { SummaryGroup = summaryGroup });
+            _pendingLogEntries.Add(new InstallLogEntry(DateTime.Now, message, kind));
             queueUpdate = !_installLogUpdateQueued;
             if (queueUpdate) _installLogUpdateQueued = true;
         }
@@ -1277,17 +1273,7 @@ public partial class HomeTabViewModel : ViewModelBase
             _installLogUpdateQueued = false;
         }
         foreach (var entry in entries)
-        {
-            if (entry.SummaryGroup is not null && InstallLogEntries.Count > 0 &&
-                ReferenceEquals(InstallLogEntries[^1].SummaryGroup, entry.SummaryGroup))
-            {
-                InstallLogEntries[^1] = entry;
-            }
-            else
-            {
-                InstallLogEntries.Add(entry);
-            }
-        }
+            InstallLogEntries.Add(entry);
     }
 
     private Task FlushPendingLogWrites() =>
@@ -1338,7 +1324,6 @@ public enum InstallLogKind
 /// <summary>A line of the install log, in the user's language.</summary>
 public sealed record InstallLogEntry(DateTime Time, string Text, InstallLogKind Kind)
 {
-    internal object? SummaryGroup { get; init; }
     public string TimeText => Time.ToString("HH:mm:ss");
     public string DisplayText => Kind == InstallLogKind.Success ? $"✓ {Text}" : Text;
     public bool IsError => Kind == InstallLogKind.Error;

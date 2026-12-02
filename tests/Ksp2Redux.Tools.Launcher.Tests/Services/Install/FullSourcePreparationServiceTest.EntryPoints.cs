@@ -162,7 +162,7 @@ public partial class FullSourcePreparationServiceTest
             Operation = "apply", Release = RELEASE_ID, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
         }), Is.Zero, output.ToString());
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
-        Assert.That(progress.Output, Does.Contain("Preparing local game files").And.Contain("Release packs ready"));
+        Assert.That(progress.Output, Does.Contain("Preparing local game files").And.Contain("packs are ready"));
     }
 
     /// <summary>
@@ -419,7 +419,7 @@ public partial class FullSourcePreparationServiceTest
         Dispatcher.UIThread.RunJobs();
         Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.Version, Is.EqualTo(VERSION), string.Join("\n", home.InstallLogEntries.Select(entry => entry.Text)));
         int targetFiles = fixture.Target.Files.Count;
-        Assert.That(phases.Any(phase => phase.Caption.StartsWith("Reconstructing game files", StringComparison.Ordinal) &&
+        Assert.That(phases.Any(phase => phase.Caption.StartsWith("Building game files", StringComparison.Ordinal) &&
             phase.Completed == targetFiles && phase.Total == targetFiles), Is.True);
         Assert.That(home.HasInstallPhase, Is.False);
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);

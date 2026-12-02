@@ -271,17 +271,24 @@ public class Ksp2Patch : IDisposable
         return new Ksp2Patch(fileSystem, zipFileService.OpenRead(path));
     }
 
+    public Task AsyncApply(IEnvironmentProvider environmentProvider, string targetDirectory,
+        Action<string>? log = null, Action<string>? error = null) =>
+        AsyncApply(environmentProvider, targetDirectory, log, error, logFiles: true);
+
     public async Task AsyncApply(
         IEnvironmentProvider environmentProvider,
         string targetDirectory,
-        Action<string>? log = null,
-        Action<string>? error = null
+        Action<string>? log,
+        Action<string>? error,
+        bool logFiles
     )
     {
         if (!_fileSystem.Directory.Exists(targetDirectory))
         {
             throw new DirectoryNotFoundException(targetDirectory);
         }
+
+        var detail = logFiles ? log : null;
 
         // 1. Extract patch entries to temp folder
         string tempPatchDir = _fileSystem.Path.Combine(_fileSystem.Path.GetTempPath(),
@@ -316,7 +323,7 @@ public class Ksp2Patch : IDisposable
             using var semaphore = new SemaphoreSlim(maxConcurrency);
             var tasks = new List<Task>();
 
-            using var applying = new FileWorkProgress("Applying patch operations", operations.Length, "operations");
+            using var applying = new FileWorkProgress("Applying patches", operations.Length, "");
             foreach (PatchOperation operation in operations)
             {
                 await semaphore.WaitAsync();
@@ -339,7 +346,7 @@ public class Ksp2Patch : IDisposable
                             await using FileSystemStream existingFile = _fileSystem.File.OpenRead(targetPath);
                             if (await ValidateFileHashAsync(existingFile, operation.FinalHash))
                             {
-                                log?.Invoke($"{trueName} already matches the expected result, skipping.");
+                                detail?.Invoke($"{trueName} already matches the expected result, skipping.");
                                 item.Complete();
                                 return;
                             }
@@ -347,7 +354,7 @@ public class Ksp2Patch : IDisposable
 
                         if (operation.Action == PatchOperation.PatchAction.Patch)
                         {
-                            log?.Invoke($"Applying binary patch to {trueName}");
+                            detail?.Invoke($"Applying binary patch to {trueName}");
                             IDirectoryInfo? parent = _fileSystem.FileInfo.New(targetPath).Directory;
                             _fileSystem.Directory.CreateDirectory(parent!.FullName);
                             if (!_fileSystem.File.Exists(targetPath))
@@ -418,7 +425,7 @@ public class Ksp2Patch : IDisposable
                         }
                         else if (operation.Action == PatchOperation.PatchAction.Remove)
                         {
-                            log?.Invoke($"Deleting {trueName}");
+                            detail?.Invoke($"Deleting {trueName}");
 
                             if (_fileSystem.Directory.Exists(targetPath))
                             {
@@ -431,7 +438,7 @@ public class Ksp2Patch : IDisposable
                         }
                         else // Add
                         {
-                            log?.Invoke($"Copying {trueName} from patch");
+                            detail?.Invoke($"Copying {trueName} from patch");
 
                             IDirectoryInfo? parent = _fileSystem.FileInfo.New(targetPath).Directory;
                             _fileSystem.Directory.CreateDirectory(parent!.FullName);

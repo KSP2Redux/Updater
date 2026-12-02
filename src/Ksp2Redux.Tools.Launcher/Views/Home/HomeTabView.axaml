@@ -130,8 +130,8 @@
 					             Maximum="{Binding PhaseMaximum}" Value="{Binding PhaseValue}"
 					             AutomationProperties.Name="{Binding PhaseCaption}" />
 					<TextBlock x:Name="InstallPhaseCaption" Grid.Row="3" Grid.Column="1" Margin="12,0,0,0"
-					           Classes="progress-label" HorizontalAlignment="Center" TextWrapping="Wrap"
-					           IsVisible="{Binding HasInstallPhase}" Text="{Binding PhaseCaption}" />
+					           Classes="progress-label" TextAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+					           IsVisible="{Binding HasInstallPhase}" Text="{Binding PhaseCaption}" ToolTip.Tip="{Binding PhaseCaption}" />
 				</Grid>
 				</Border>
 			</Grid>

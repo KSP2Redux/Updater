@@ -1143,7 +1143,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <comment>Line in the install log. {0} = the download service name, for example R2 or GitHub.</comment>
   </data>
   <data name="Home.Log.Installed" xml:space="preserve">
-    <value>KSP2 Redux Successfully Installed</value>
+    <value>KSP2 Redux installed successfully.</value>
     <comment>Last line in the install log after a successful install or update.</comment>
   </data>
   <data name="Home.Log.NoRoute" xml:space="preserve">
@@ -1328,36 +1328,44 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>One program that holds a game file open. {0} = the program name. {1} = its process number.</comment>
   </data>
   <!-- Install log lines -->
+  <data name="Install.ApplyingReduxPatch" xml:space="preserve">
+    <value>Applying the Redux patch...</value>
+    <comment>Install log when patching starts.</comment>
+  </data>
+  <data name="Install.PreparingRelease" xml:space="preserve">
+    <value>Preparing to install {0}.</value>
+    <comment>Install log. {0} identifies the selected release.</comment>
+  </data>
   <data name="Install.PlanMade" xml:space="preserve">
-    <value>Install/Update plan has been made, it has {0} steps.</value>
+    <value>Installation has {0} steps.</value>
     <comment>Line in the install log. {0} = the number of steps.</comment>
   </data>
   <data name="Install.Step.Uninstall" xml:space="preserve">
-    <value>Step {0}: Uninstalling KSP2 Redux</value>
-    <comment>Line in the install log that lists the plan. {0} = the step number.</comment>
+    <value>Step {0} of {1} — Uninstall KSP2 Redux.</value>
+    <comment>Plan step. {0} is the step number and {1} is the total number of steps.</comment>
   </data>
   <data name="Install.Step.RevertToStock" xml:space="preserve">
-    <value>Step {0}: Revert to Stock Install</value>
-    <comment>Line in the install log that lists the plan. {0} = the step number. Stock means the unmodified game.</comment>
+    <value>Step {0} of {1} — Restore the base game files if needed.</value>
+    <comment>Plan step. {0} is the step number and {1} is the total number of steps.</comment>
   </data>
   <data name="Install.Step.Prepatch" xml:space="preserve">
-    <value>Step {0}: Going to prepatch from stock</value>
-    <comment>Line in the install log that lists the plan. {0} = the step number. Stock means the unmodified game.</comment>
+    <value>Step {0} of {1} — Prepare the base game for the Redux patch.</value>
+    <comment>Plan step. {0} is the step number and {1} is the total number of steps.</comment>
   </data>
   <data name="Install.Step.ApplyPatchFile" xml:space="preserve">
-    <value>Step {0}: {1}</value>
-    <comment>Line in the install log that lists the plan. {0} = the step number. {1} = the step description, see the Plan keys.</comment>
+    <value>Step {0} of {2} — {1}</value>
+    <comment>Plan step. {0} is the step number, {1} is the description, and {2} is the total number of steps.</comment>
   </data>
   <data name="Plan.ApplyingPatchFile" xml:space="preserve">
     <value>Applying patch file at {0}</value>
     <comment>Description of a plan step. {0} = the path of the patch file.</comment>
   </data>
   <data name="Plan.ApplyPatchFromVersion" xml:space="preserve">
-    <value>applying patch for version: {0} from version {1}</value>
+    <value>Apply the Redux patch from version {1} to {0}.</value>
     <comment>Description of a plan step. {0} = the version the patch leads to. {1} = the version it starts from.</comment>
   </data>
   <data name="Plan.ApplyPatchFromPrepatch" xml:space="preserve">
-    <value>applying patch for version: {0} from prepatch</value>
+    <value>Apply the Redux patch for version {0}.</value>
     <comment>Description of a plan step. {0} = the version the patch leads to. A prepatch is the first patch that turns the unmodified game into a Redux base.</comment>
   </data>
   <data name="Install.CheckingFiles" xml:space="preserve">
@@ -1381,11 +1389,11 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. Stock means the unmodified game.</comment>
   </data>
   <data name="Install.NoRevertNeeded" xml:space="preserve">
-    <value>Did not need to revert to stock</value>
+    <value>The original game files are ready. No restore needed.</value>
     <comment>Line in the install log. Stock means the unmodified game.</comment>
   </data>
   <data name="Install.ApplyingPrepatch" xml:space="preserve">
-    <value>Applying the correct prepatch</value>
+    <value>Preparing the base game for Redux...</value>
     <comment>Line in the install log.</comment>
   </data>
   <data name="Install.DeletingModloader" xml:space="preserve">
@@ -1393,15 +1401,15 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log.</comment>
   </data>
   <data name="Install.Prepatch.Portable" xml:space="preserve">
-    <value>Applying portable prepatch</value>
+    <value>Preparing the portable installation for the Redux patch...</value>
     <comment>Line in the install log for a game copy that is neither from Steam nor Epic.</comment>
   </data>
   <data name="Install.Prepatch.Steam" xml:space="preserve">
-    <value>Applying steam prepatch</value>
+    <value>Preparing the Steam installation for the Redux patch...</value>
     <comment>Line in the install log for a game copy from Steam.</comment>
   </data>
   <data name="Install.Prepatch.Epic" xml:space="preserve">
-    <value>Applying epic prepatch</value>
+    <value>Preparing the Epic installation for the Redux patch...</value>
     <comment>Line in the install log for a game copy from the Epic Games Store.</comment>
   </data>
   <data name="Install.Error.PrepatchOnRedux" xml:space="preserve">
@@ -1409,8 +1417,8 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Error shown when the base patch is applied to a game that already has Redux.</comment>
   </data>
   <data name="Install.CleaningPatch" xml:space="preserve">
-    <value>Cleaning up downloaded patch {0}</value>
-    <comment>Line in the install log. {0} = the path of the patch file.</comment>
+    <value>Patch applied. Removing the downloaded patch file...</value>
+    <comment>Install log after applying a downloaded patch.</comment>
   </data>
   <data name="Install.PatchDeleteFailed" xml:space="preserve">
     <value>Failed to delete patch {0}: {1}</value>
@@ -1490,12 +1498,12 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. {0} = the version the patch is for.</comment>
   </data>
   <data name="Download.Parts" xml:space="preserve">
-    <value>Downloading {0} part(s) for patch {1} from {2}.</value>
-    <comment>Line in the install log. {0} = the number of parts. {1} = the version the patch is for. {2} = the download service name.</comment>
+    <value>Downloading the patch in {0} parts...</value>
+    <comment>Install log. {0} is the number of patch parts.</comment>
   </data>
   <data name="Download.Reconstructed" xml:space="preserve">
-    <value>Patch {0} was reconstructed and verified.</value>
-    <comment>Line in the install log. {0} = the version the patch is for.</comment>
+    <value>Patch downloaded and verified.</value>
+    <comment>Install log after verifying a downloaded patch.</comment>
   </data>
   <data name="Download.CouldNotDownload" xml:space="preserve">
     <value>Could not download a verified patch part from {0}.</value>
@@ -1511,7 +1519,7 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. {0} = a warning about the shader list, in English.</comment>
   </data>
   <data name="Bundles.Converting" xml:space="preserve">
-    <value>Converting the stock bundles to the URP shaders...</value>
+    <value>Updating the base game assets to work with Redux’s graphics...</value>
     <comment>Line in the install log.</comment>
   </data>
   <data name="Bundles.Warning" xml:space="preserve">
@@ -1530,9 +1538,89 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>{0} converted shader references could not be undone even after Steam's copies were put back, the first in {1}.</value>
     <comment>Error shown in the install log. {0} = the number of references. {1} = the first bundle file name.</comment>
   </data>
-  <data name="Bundles.ApplySummary" xml:space="preserve">
-    <value>Bundle conversion: {0} edits written, {1} already applied, {2} bundle copies written, {3} up to date, {4} removed, {5} texture overlays written, {6} up to date, {7} removed.</value>
-    <comment>Summary line in the install log. Every placeholder is a count. {0} edits written, {1} edits already applied, {2} bundle copies written, {3} copies up to date, {4} copies removed, {5} texture overlays written, {6} overlays up to date, {7} overlays removed.</comment>
+  <data name="Bundles.UpToDate" xml:space="preserve">
+    <value>Game graphics are up to date.</value>
+    <comment>Install log when the graphics need no changes.</comment>
+  </data>
+  <data name="Bundles.Updated" xml:space="preserve">
+    <value>Updated the game graphics with {0}.</value>
+    <comment>Install log. {0} lists the graphics changes.</comment>
+  </data>
+  <data name="Bundles.Pair" xml:space="preserve">
+    <value>{0} and {1}</value>
+    <comment>Joins exactly two graphics count phrases.</comment>
+  </data>
+  <data name="Bundles.Last" xml:space="preserve">
+    <value>{0}, and {1}</value>
+    <comment>Joins a graphics count list and its final phrase.</comment>
+  </data>
+  <data name="Bundles.List" xml:space="preserve">
+    <value>{0}, {1}</value>
+    <comment>Joins two graphics count phrases in a longer list.</comment>
+  </data>
+  <data name="Bundles.Count.EditsWritten" xml:space="preserve">
+    <value>{0:N0} edits</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.EditsWrittenOne" xml:space="preserve">
+    <value>{0:N0} edit</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesWritten" xml:space="preserve">
+    <value>{0:N0} converted bundles</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesWrittenOne" xml:space="preserve">
+    <value>{0:N0} converted bundle</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysWritten" xml:space="preserve">
+    <value>{0:N0} texture overlays</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysWrittenOne" xml:space="preserve">
+    <value>{0:N0} texture overlay</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyApplied" xml:space="preserve">
+    <value>{0:N0} existing edits</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyAppliedOne" xml:space="preserve">
+    <value>{0:N0} existing edit</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDate" xml:space="preserve">
+    <value>{0:N0} unchanged bundles</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDateOne" xml:space="preserve">
+    <value>{0:N0} unchanged bundle</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesDeleted" xml:space="preserve">
+    <value>{0:N0} removed bundles</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesDeletedOne" xml:space="preserve">
+    <value>{0:N0} removed bundle</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDate" xml:space="preserve">
+    <value>{0:N0} unchanged overlays</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDateOne" xml:space="preserve">
+    <value>{0:N0} unchanged overlay</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysDeleted" xml:space="preserve">
+    <value>{0:N0} removed overlays</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysDeletedOne" xml:space="preserve">
+    <value>{0:N0} removed overlay</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
   </data>
   <data name="Bundles.LeftAlone" xml:space="preserve">
     <value>Left alone, {0} holds unexpected bytes at offset {1}.</value>
@@ -1627,11 +1715,11 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Shown when another installation job created a full-source catalog before a queued legacy upgrade acquired its reservation.</comment>
   </data>
   <data name="Install.Preparation.CheckingStock" xml:space="preserve">
-    <value>Checking the original game files on disk...</value>
+    <value>Checking the original game files...</value>
     <comment>Install log message while checking the original stock game.</comment>
   </data>
   <data name="Install.Preparation.PreparingStock" xml:space="preserve">
-    <value>Release manifest verified. Preparing local game files before fetching release packs...</value>
+    <value>Release manifest verified. Preparing local game files...</value>
     <comment>Install log message after reading the release recipe and before preparing the local source files.</comment>
   </data>
   <data name="Install.Preparation.PopulatingStockCache" xml:space="preserve">
@@ -1651,23 +1739,23 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Install log message while verifying the prepatch working copy.</comment>
   </data>
   <data name="Install.Preparation.ReleasePacks" xml:space="preserve">
-    <value>Fetching release packs and reusing cached packs where available...</value>
+    <value>Downloading only the packs you don’t have...</value>
     <comment>Install log message before fetching the release recipe's payload packs.</comment>
   </data>
   <data name="Install.Preparation.PacksReady" xml:space="preserve">
-    <value>Release packs ready ({0:N0}). Reconstructing and verifying the release files on disk...</value>
+    <value>All {0:N0} packs are ready. Building the new game files...</value>
     <comment>Install log message on completion of pack preparation, including cached packs. {0} = pack count.</comment>
   </data>
   <data name="Install.Preparation.PacksReadyWithBackup" xml:space="preserve">
-    <value>Release packs ready ({0:N0}). Preparing the recovery ZIP alongside release reconstruction...</value>
+    <value>All {0:N0} packs are ready. Creating a backup and building the new game files...</value>
     <comment>Install log message before concurrent recovery ZIP creation and release reconstruction. {0} = pack count.</comment>
   </data>
   <data name="Install.Preparation.ReconstructingWithBackup" xml:space="preserve">
-    <value>Preparing the recovery ZIP alongside release reconstruction...</value>
+    <value>Creating a backup and building the new game files...</value>
     <comment>Install log message before concurrent recovery ZIP creation and a release reconstruction that needs no packs.</comment>
   </data>
   <data name="Install.Preparation.Reconstructing" xml:space="preserve">
-    <value>Reconstructing and verifying the release files on disk...</value>
+    <value>Building the new game files...</value>
     <comment>Install log message while reconstructing and verifying the release on disk.</comment>
   </data>
 </root>

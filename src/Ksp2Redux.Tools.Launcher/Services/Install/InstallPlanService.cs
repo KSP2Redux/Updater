@@ -15,7 +15,8 @@ public interface IInstallPlanService
     void Describe(InstallPlan installPlan, Action<LogMessage> log);
 
     Task ApplyToFolder(InstallPlan installPlan, string install, Action<LogMessage> log,
-        Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct);
+        Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct,
+        Action<InstallPhaseProgress>? progress = null);
 }
 
 public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheService, IEnvironmentProvider environmentProvider,
@@ -57,25 +58,35 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
 
     public void Describe(InstallPlan installPlan, Action<LogMessage> log)
     {
-        if (installPlan.FullSourceReleaseId is { } selector)
+        if (installPlan.FullSourceReleaseId is not null)
         {
-            log(LogMessage.Literal($"Prepare and install verified game generation {installPlan.FullSourceVersion} ({installPlan.FullSourceChannel}, {selector})."));
+            log(LogMessage.Literal($"Preparing to install {ReleaseChannels.DisplayName(installPlan.FullSourceChannel)} build {installPlan.FullSourceVersion}."));
             return;
         }
         if (installPlan.FullSourceTarget is { } target)
         {
-            log(LogMessage.Literal($"Install verified game generation {target.Identity.Version} ({target.Identity.Channel})."));
+            log(LogMessage.Literal($"Preparing to install {ReleaseChannels.DisplayName(target.Identity.Channel)} build {target.Identity.Version}."));
             return;
         }
-        log(Loc.Message("Install.PlanMade", installPlan.Steps.Count));
+        if (installPlan.TargetVersion is { } version)
+        {
+            string channel = ReleaseChannels.DisplayName(version.Channel);
+            string build = $"{version.VersionNumber}.{version.BuildNumber}";
+            string release = string.IsNullOrWhiteSpace(version.Label)
+                ? $"{channel} build {build}"
+                : $"{channel} {version.Label} ({build})";
+            log(Loc.Message("Install.PreparingRelease", release));
+        }
+        else
+            log(Loc.Message("Install.PlanMade", installPlan.Steps.Count));
         for (var i = 0; i < installPlan.Steps.Count; i++)
         {
             log(installPlan.Steps[i] switch
             {
-                UninstallStep => Loc.Message("Install.Step.Uninstall", i + 1),
-                RevertToStockStep => Loc.Message("Install.Step.RevertToStock", i + 1),
-                PrepatchStep => Loc.Message("Install.Step.Prepatch", i + 1),
-                ApplyPatchStep apply => Loc.Message("Install.Step.ApplyPatchFile", i + 1, apply.Description),
+                UninstallStep => Loc.Message("Install.Step.Uninstall", i + 1, installPlan.Steps.Count),
+                RevertToStockStep => Loc.Message("Install.Step.RevertToStock", i + 1, installPlan.Steps.Count),
+                PrepatchStep => Loc.Message("Install.Step.Prepatch", i + 1, installPlan.Steps.Count),
+                ApplyPatchStep apply => Loc.Message("Install.Step.ApplyPatchFile", i + 1, apply.Description, installPlan.Steps.Count),
             });
         }
     }
@@ -91,17 +102,17 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     }
 
     public async Task ApplyToFolder(InstallPlan installPlan, string install, Action<LogMessage> log,
-        Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct)
+        Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct,
+        Action<InstallPhaseProgress>? progress = null)
     {
         using var qos = InstallQualityOfService.Acquire(diagnostics);
         Action<LogMessage> sink = log;
         using var clock = InstallProgressClock.Current is null
-            ? new InstallProgressClock((text, group, phase) => sink(LogMessage.Progress(text, group, phase)))
+            ? new InstallProgressClock(text => sink(LogMessage.Literal(text)), progress)
             : null;
         using var scope = clock?.Enter();
         if (clock is not null)
-            log = message => clock.Milestone(message.English, foreground =>
-                sink(foreground ? message with { Phase = new(message.Localized, message.English) } : message));
+            log = message => clock.Milestone(message.Localized, () => sink(message));
         Action<string> patchLog = installPlan.IsFullSource
             ? text => log(LogMessage.Literal(text))
             : text => sink(LogMessage.Literal(text));
@@ -373,7 +384,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     {
                         installationStateService.EnsureLegacyMutationAllowed(install);
                         using var patch = Ksp2Patch.FromFile(fileSystem, zipFileService, patchFile);
-                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog);
+                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false);
                     }
                     finally
                     {
@@ -396,9 +407,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
 
                     installationStateService.EnsureLegacyMutationAllowed(install);
                     mutationStarted = true;
+                    log(Loc.Message("Install.ApplyingReduxPatch"));
                     using (var patch = Ksp2Patch.FromFile(fileSystem, zipFileService, patchPath))
                     {
-                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog);
+                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false);
                     }
                     if (apply.DeleteAfter && fileSystem.File.Exists(patchPath))
                     {

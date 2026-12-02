@@ -128,7 +128,7 @@ public partial class InstallTransactionEngine
         using FileSystemStream installationLock = AcquireLock(plan);
         if (Exists(Active(plan)) || Exists(plan.TransactionRoot))
             throw new IOException("An active marker or stale transaction exists. Recover it explicitly first.");
-        progress?.Invoke("Checking the recovery ZIP checksum...");
+        progress?.Invoke("Checking zip integrity...");
         using FileSystemStream archive = OpenVerifiedArchive(plan, ct);
         using StockArchive.PinnedEntries? stockSource = plan.UsesStockArchiveSource ? OpenStockEntries(plan, archive, ct) : null;
         progress?.Invoke("Recovery ZIP verified. Checking current game files...");
@@ -154,7 +154,7 @@ public partial class InstallTransactionEngine
             {
                 Mutate($"create-{directory}", () => CreateDirectory(Work(plan, directory)));
             }
-            progress?.Invoke("Staging target and rollback files...");
+            progress?.Invoke("Preparing the new installation and rollback files...");
             PrepareFileSlots(plan, stockSource, ct);
             progress?.Invoke("Transaction staging complete. Rechecking the current game files...");
             using (RecipePerformance.Measure("install-transaction-current-check"))
@@ -162,14 +162,14 @@ public partial class InstallTransactionEngine
             AppendState(plan, "prepared");
             ct.ThrowIfCancellationRequested();
             AppendState(plan, "mutating");
-            progress?.Invoke("Publishing the verified game files...");
+            progress?.Invoke("Putting the new game files in place...");
             using (RecipePerformance.Measure("install-transaction-publish"))
             {
                 CreateTargetDirectories(plan, ct);
                 ApplyFiles(plan, ct);
                 RemoveOldEmptyDirectories(plan);
             }
-            progress?.Invoke("Files published. Verifying the installed game...");
+            progress?.Invoke("Checking the installed game files...");
             using (RecipePerformance.Measure("install-transaction-target-check"))
             {
                 VerifyGeneration(plan, true, ct);
@@ -758,7 +758,7 @@ public partial class InstallTransactionEngine
         FileSystemStream stream = _fileSystem.FileStream.New(plan.Archive.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
-            using (InstallProgressClock.TrackActivity("Checking the recovery ZIP checksum"))
+            using (InstallProgressClock.TrackActivity("Checking zip integrity"))
             using (RecipePerformance.Measure("install-open-archive-hash"))
                 VerifyStream(stream, null, plan.Archive, ct);
             return stream;

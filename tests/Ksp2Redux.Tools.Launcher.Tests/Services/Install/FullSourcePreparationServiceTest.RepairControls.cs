@@ -95,8 +95,8 @@ public partial class FullSourcePreparationServiceTest
         var planService = new Mock<IInstallPlanService>();
         var applied = new List<InstallPlan>();
         planService.Setup(service => service.ApplyToFolder(It.IsAny<InstallPlan>(), fixture.Install, It.IsAny<Action<LogMessage>>(),
-                It.IsAny<Action<long, long>>(), It.IsAny<Action<int, int>>(), It.IsAny<CancellationToken>()))
-            .Callback((InstallPlan plan, string _, Action<LogMessage> _, Action<long, long> _, Action<int, int> _, CancellationToken _) =>
+                It.IsAny<Action<long, long>>(), It.IsAny<Action<int, int>>(), It.IsAny<CancellationToken>(), It.IsAny<Action<InstallPhaseProgress>?>()))
+            .Callback((InstallPlan plan, string _, Action<LogMessage> _, Action<long, long> _, Action<int, int> _, CancellationToken _, Action<InstallPhaseProgress>? _) =>
                 applied.Add(plan))
             .Returns(Task.CompletedTask);
         var messages = new Mock<IMessageBoxService>();

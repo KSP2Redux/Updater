@@ -6,7 +6,7 @@ public sealed class FileWorkProgress : IDisposable
     private readonly InstallProgressClock? _clock = InstallProgressClock.Current;
     private readonly IDisposable? _activity;
     private readonly object _gate = new();
-    private readonly Dictionary<long, long> _active = new();
+    private readonly HashSet<long> _active = new();
     private readonly string _phase;
     private readonly string _unit;
     private readonly int _total;
@@ -30,7 +30,7 @@ public sealed class FileWorkProgress : IDisposable
         _totalBytes = totalBytes;
         _started = _clock?.Timestamp ?? 0;
         _unit = unit;
-        _activity = _clock?.Track(Snapshot, () => Volatile.Read(ref _completed) == _total);
+        _activity = _clock?.Track(phase, Snapshot, () => Volatile.Read(ref _completed) == _total);
         if (total == 0)
             _activity?.Dispose();
     }
@@ -44,7 +44,7 @@ public sealed class FileWorkProgress : IDisposable
         lock (_gate)
         {
             long item = ++_nextItem;
-            _active.Add(item, _clock.Timestamp);
+            _active.Add(item);
             return new WorkItem(this, item);
         }
     }
@@ -68,9 +68,9 @@ public sealed class FileWorkProgress : IDisposable
     {
         lock (_gate)
         {
-            string running = _active.Count == 0 ? "" :
-                $", {_active.Count} in flight, longest active {_clock!.Seconds(_active.Values.Min(), now)}s";
-            string count = $"{_completed:N0}/{_total:N0} {_unit}";
+            string count = $"{_completed:N0}/{_total:N0}";
+            if (_unit.Length != 0)
+                count += " " + _unit;
             long elapsed = _clock!.Seconds(_started, now);
             TimeSpan? remaining = null;
             if (_completed < _total && _completedBytes > 0 && _completedBytes < _totalBytes &&
@@ -79,7 +79,7 @@ public sealed class FileWorkProgress : IDisposable
                 double seconds = (double)(_totalBytes - _completedBytes) / _completedBytes * elapsed;
                 remaining = TimeSpan.FromSeconds(seconds);
             }
-            return new($"{_phase} ({count})", $"{_phase} ({count}{running})", _completed, _total, remaining);
+            return new($"{_phase} ({count})", _completed, _total, remaining);
         }
     }
 

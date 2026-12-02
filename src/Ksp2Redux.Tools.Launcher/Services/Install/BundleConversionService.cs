@@ -142,8 +142,35 @@ public class BundleConversionService(
     private static IReadOnlyList<string> Apply(BundleConverter converter, ShaderManifestIndex manifest, Action<LogMessage> log, CancellationToken ct)
     {
         var result = converter.Apply(manifest, false, ct);
-        log(Loc.Message("Bundles.ApplySummary", result.EditsWritten, result.EditsAlreadyApplied, result.CopiesWritten,
-            result.CopiesUpToDate, result.CopiesDeleted, result.OverlaysWritten, result.OverlaysUpToDate, result.OverlaysDeleted));
+        List<LogMessage> counts = [];
+        void AddCount(string key, int count)
+        {
+            if (count > 0)
+            {
+                const string prefix = "Bundles.Count";
+                counts.Add(Loc.Message($"{prefix}.{key}{(count == 1 ? "One" : "")}", count));
+            }
+        }
+        AddCount("EditsWritten", result.EditsWritten);
+        AddCount("CopiesWritten", result.CopiesWritten);
+        AddCount("OverlaysWritten", result.OverlaysWritten);
+        AddCount("EditsAlreadyApplied", result.EditsAlreadyApplied);
+        AddCount("CopiesUpToDate", result.CopiesUpToDate);
+        AddCount("CopiesDeleted", result.CopiesDeleted);
+        AddCount("OverlaysUpToDate", result.OverlaysUpToDate);
+        AddCount("OverlaysDeleted", result.OverlaysDeleted);
+        if (counts.Count == 0)
+            log(Loc.Message("Bundles.UpToDate"));
+        else
+        {
+            var summary = counts[0];
+            for (int i = 1; i < counts.Count; i++)
+            {
+                string key = counts.Count == 2 ? "Bundles.Pair" : i == counts.Count - 1 ? "Bundles.Last" : "Bundles.List";
+                summary = Loc.Message(key, summary, counts[i]);
+            }
+            log(Loc.Message("Bundles.Updated", summary));
+        }
         foreach (var edit in result.ForeignEdits)
         {
             log(Loc.Message("Bundles.LeftAlone", edit.File, edit.Offset));

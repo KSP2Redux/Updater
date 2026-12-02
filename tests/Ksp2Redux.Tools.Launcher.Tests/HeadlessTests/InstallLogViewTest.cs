@@ -7,9 +7,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CodeHollow.FeedReader;
-using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
-using Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 using Ksp2Redux.Tools.Launcher.ViewModels;
 using Ksp2Redux.Tools.Launcher.ViewModels.Home;
 using Ksp2Redux.Tools.Launcher.Views;
@@ -62,60 +60,66 @@ public class InstallLogViewTest
     }
 
     [AvaloniaTest]
-    public async Task ASlowFileReportsFromTheWorkerToTheInstallLog()
+    public async Task PhaseFillMovesThroughIntermediateWidthsWhileTheCountIsAlreadyCurrent()
     {
-        var (window, home) = Start();
-        var time = new InstallProgressClockTest.ManualTime();
-        using var clock = new InstallProgressClock((line, group, phase) => home.Log(LogMessage.Progress(line, group, phase)), time);
-        using var context = clock.Enter();
-        using var files = new FileWorkProgress("Verifying the staged game files", 1);
-        using var item = files.BeginFile();
-
-        for (int second = 10; second <= 60; second += 10)
+        MainWindow.AnimationsSupported = true;
+        try
         {
-            await Task.Run(() => time.Advance(10));
+            var (window, home) = Start();
+            home.IsProgressVisible = true;
+            home.InstallPhase = new("Checking files", 0, 10);
             Pump();
-            Assert.That(home.InstallLogEntries[^1].Text,
-                Is.EqualTo($"Verifying the staged game files (0/1 files, 1 in flight, longest active {second}s)."));
+            var bar = window.GetVisualDescendants().OfType<ProgressBar>().Single(b => b.Name == "InstallPhaseBar");
+            var fill = bar.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "PART_Indicator");
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Pump();
+            home.InstallPhase = new("Checking files (10/10)", 10, 10);
+            var widths = new List<double>();
+            var elapsed = Stopwatch.StartNew();
+            while (elapsed.Elapsed < TimeSpan.FromSeconds(1))
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Pump();
+                widths.Add(fill.Bounds.Width);
+                await Task.Delay(20);
+            }
+            Assert.That(bar.Value, Is.EqualTo(10));
+            Assert.That(widths.Any(width => width > 0 && width < widths[^1] - 1), Is.True, string.Join(", ", widths));
         }
-        using (InstallProgressClock.TrackActivity("Checking ZIP"))
+        finally
         {
-            await Task.Run(() => time.Advance(20));
-            Pump();
-            Assert.That(home.InstallLogEntries, Has.Count.EqualTo(2));
-            Assert.That(home.InstallLogEntries[^1].Text, Does.Contain("Checking ZIP (20s elapsed)"));
+            MainWindow.AnimationsSupported = false;
         }
-        await Task.Run(() => time.Advance(10));
-        Pump();
-        item.Complete();
-        clock.Milestone("The staged game files are verified",
-            () => home.Log(LogMessage.Literal("The staged game files are verified.")));
-        clock.Dispose();
-        await Task.Run(() => time.Advance(20));
-        Pump();
-
-        Assert.That(LogList(window).ItemCount, Is.EqualTo(4));
-        Assert.That(home.InstallLogEntries[^2].Text, Is.EqualTo("Verifying the staged game files (1/1 files)."));
-        foreach (var line in home.InstallLogEntries)
-            TestContext.Out.WriteLine(line.Text);
     }
 
     [AvaloniaTest]
-    public void PhaseBarShowsCountsAndSwitchesToElapsedTimeForUnmeasuredWork()
+    public void PhaseBarShowsCountsAndKeepsLongTaskNamesOnOneLine()
     {
         var (window, home) = Start();
         home.IsProgressVisible = true;
         var bar = window.GetVisualDescendants().OfType<ProgressBar>().Single(b => b.Name == "InstallPhaseBar");
         var caption = window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "InstallPhaseCaption");
-        home.InstallPhase = new("Reconstructing (2/3 files)", "", 2, 3, TimeSpan.FromSeconds(40));
+        home.InstallPhase = new("Reconstructing (2/3 files)", 2, 3, TimeSpan.FromSeconds(40));
         Pump();
         Assert.That(bar.Value, Is.EqualTo(2));
         Assert.That(bar.Maximum, Is.EqualTo(3));
         Assert.That(caption.Text, Does.Contain("2/3 files").And.Contain("40"));
-        home.InstallPhase = new("Checking ZIP (50s elapsed)", "");
+        home.InstallPhase = new("Checking ZIP");
         Pump();
         Assert.That(bar.IsIndeterminate, Is.True);
-        Assert.That(caption.Text, Is.EqualTo("Checking ZIP (50s elapsed)"));
+        Assert.That(caption.Text, Is.EqualTo("Checking ZIP"));
+        double singleLineHeight = caption.Bounds.Height;
+        Assert.That(singleLineHeight, Is.Positive);
+        string longCaption = string.Join(" ", Enumerable.Repeat("Preparing local game files", 16));
+        home.InstallPhase = new(longCaption);
+        foreach (double width in new[] { window.Width, window.MinWidth })
+        {
+            window.Width = width;
+            Pump();
+            Assert.That(ToolTip.GetTip(caption), Is.EqualTo(longCaption));
+            Assert.That(caption.Bounds.Height, Is.EqualTo(singleLineHeight));
+            Assert.That(caption.Bounds.Width, Is.LessThanOrEqualTo(bar.Bounds.Width + 1));
+        }
         home.InstallPhase = null;
         Pump();
         Assert.That(bar.IsVisible, Is.False);

@@ -355,8 +355,12 @@ public class DownloadTest
         Console.WriteLine($"TEST: File system after test:\n{TestHelpers.DescribeFoldersAndFiles(@"C:\")}");
         Console.WriteLine();
 
+        var events = homeTabViewModel.InstallLogEntries.Select(entry => entry.Text).ToArray();
+        Assert.That(events, Does.Contain("Finished applying patches."));
+        Assert.That(events.Any(text => text.StartsWith("Applying binary patch to ") || text.StartsWith("Copying ") ||
+            text.StartsWith("Applying patches (") || text.StartsWith("Extracting patch entries (")), Is.False);
         Assert.That(phases, Does.Contain("Extracting patch entries (2/2 entries)"));
-        Assert.That(phases, Does.Contain("Applying patch operations (3/3 operations)"));
+        Assert.That(phases, Does.Contain("Applying patches (3/3)"));
 
         // Assert Prepatch
         Assert.That(TestAppBuilder.FileSystem.File.Exists(@"C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program 2\prepatchFileToAdd.file"),

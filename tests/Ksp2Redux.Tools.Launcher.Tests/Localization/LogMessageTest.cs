@@ -173,7 +173,7 @@ public class LogMessageTest
 
         var neutral = new ResourceStringSource();
         string Expected(string key, int step) =>
-            string.Format(CultureInfo.CurrentCulture, neutral.GetString(key, CultureInfo.GetCultureInfo("en"))!, step);
+            string.Format(CultureInfo.CurrentCulture, neutral.GetString(key, CultureInfo.GetCultureInfo("en"))!, step, 2);
         // Prepatch() was added last, so it is step 1.
         Assert.That(captured.Select(line => line.English), Is.EqualTo(new[]
         {

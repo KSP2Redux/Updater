@@ -266,12 +266,12 @@ public partial class FullSourcePreparationServiceTest
             CancellationToken.None, reportPreparation: message => events.Enqueue(message.English));
 
         string[] order = events.ToArray();
-        Assert.That(order[0], Is.EqualTo("Checking the original game files on disk..."));
+        Assert.That(order[0], Is.EqualTo("Checking the original game files..."));
         int manifest = Array.IndexOf(order, "release.json");
-        int stock = Array.IndexOf(order, "Release manifest verified. Preparing local game files before fetching release packs...");
-        int fetching = Array.IndexOf(order, "Fetching release packs and reusing cached packs where available...");
+        int stock = Array.IndexOf(order, "Release manifest verified. Preparing local game files...");
+        int fetching = Array.IndexOf(order, "Downloading only the packs you don’t have...");
         int firstPack = Array.IndexOf(order, "pack");
-        int reconstruction = Array.FindIndex(order, line => line.StartsWith("Release packs ready", StringComparison.Ordinal));
+        int reconstruction = Array.FindIndex(order, line => line.Contains("packs are ready", StringComparison.Ordinal));
         Assert.Multiple(() =>
         {
             Assert.That(manifest, Is.GreaterThan(0));
@@ -280,8 +280,8 @@ public partial class FullSourcePreparationServiceTest
             Assert.That(firstPack, Is.GreaterThan(fetching));
             Assert.That(reconstruction, Is.GreaterThanOrEqualTo(firstPack + 1));
             Assert.That(reconstruction, Is.GreaterThan(Array.LastIndexOf(order, "pack")));
-            Assert.That(order.Count(line => line.StartsWith("Release packs ready", StringComparison.Ordinal)), Is.EqualTo(1));
-            Assert.That(order[reconstruction], Does.EndWith("Reconstructing and verifying the release files on disk..."));
+            Assert.That(order.Count(line => line.Contains("packs are ready", StringComparison.Ordinal)), Is.EqualTo(1));
+            Assert.That(order[reconstruction], Does.EndWith("Building the new game files..."));
         });
         AssertTree(fixture.Fs, target.SourceRoot, fixture.Target);
     }

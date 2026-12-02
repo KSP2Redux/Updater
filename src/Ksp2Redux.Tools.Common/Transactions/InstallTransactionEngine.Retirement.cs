@@ -146,7 +146,7 @@ public partial class InstallTransactionEngine
         else
         {
             using var deleteTiming = RecipePerformance.Measure("install-retirement-verify-delete");
-            progress?.Invoke("Removing temporary files and rollback data...");
+            progress?.Invoke("Removing temporary files used during installation...");
             DeleteRetirementTree(plan.SourceRoot, source, ct);
             using var files = new FileWorkProgress("Removing rollback data",
                 retainedWork.Files.Count(file => PAYLOAD_DIRECTORIES.Contains(file.Path.Split('/')[0], StringComparer.Ordinal)));

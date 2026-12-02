@@ -955,16 +955,16 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>インストール／アップデートのプランが作成されました。全{0}ステップで構成されています。</value>
   </data>
   <data name="Install.Step.Uninstall" xml:space="preserve">
-    <value>ステップ {0}: KSP2 Redux をアンインストールしています</value>
+    <value>手順 {0}/{1} — KSP2 Redux をアンインストールします。</value>
   </data>
   <data name="Install.Step.RevertToStock" xml:space="preserve">
-    <value>ステップ {0}: バニラインストール状態に戻しています</value>
+    <value>手順 {0}/{1} — 必要に応じて元のゲームファイルを復元します。</value>
   </data>
   <data name="Install.Step.Prepatch" xml:space="preserve">
-    <value>ステップ {0}: バニラ状態からプリパッチを適用します</value>
+    <value>手順 {0}/{1} — Redux パッチを適用する準備をします。</value>
   </data>
   <data name="Install.Step.ApplyPatchFile" xml:space="preserve">
-    <value>ステップ {0}: {1}</value>
+    <value>手順 {0}/{2} — {1}</value>
   </data>
   <data name="Plan.ApplyingPatchFile" xml:space="preserve">
     <value>{0} にパッチファイルを適用しています</value>
@@ -1012,7 +1012,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>Reduxインストールにプリパッチを適用できません</value>
   </data>
   <data name="Install.CleaningPatch" xml:space="preserve">
-    <value>ダウンロードしたパッチ {0} をクリーンアップしています</value>
+    <value>パッチを適用しました。ダウンロードしたパッチファイルを削除しています...</value>
   </data>
   <data name="Install.PatchDeleteFailed" xml:space="preserve">
     <value>パッチ {0} を削除できませんでした: {1}</value>
@@ -1063,10 +1063,10 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>{0} 用のレガシーパッチをダウンロードしています。</value>
   </data>
   <data name="Download.Parts" xml:space="preserve">
-    <value>{2} からパッチ {1} 用の {0} 個のパーツをダウンロードしています。</value>
+    <value>パッチを {0} 分割でダウンロードしています...</value>
   </data>
   <data name="Download.Reconstructed" xml:space="preserve">
-    <value>パッチ {0} が再構築および検証されました。</value>
+    <value>パッチのダウンロードと検証が完了しました。</value>
   </data>
   <data name="Download.CouldNotDownload" xml:space="preserve">
     <value>{0} から検証済みのパッチパーツをダウンロードできませんでした。</value>
@@ -1092,8 +1092,68 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Bundles.StillUnreverted" xml:space="preserve">
     <value>Steam上のコピーを元に戻した後であっても、変換されたシェーダー{0}件を元に戻すことはできませんでした。そのうちの最初は{1}です。</value>
   </data>
-  <data name="Bundles.ApplySummary" xml:space="preserve">
-    <value>バンドル変換: {0} 件の編集を書き込み、{1} 件は適用済み、{2} 件のバンドルコピーを書き込み、{3} 件のバンドルは最新状態、{4} 件のバンドルを削除、{5} 件のテクスチャーオーバーレイを書き込み、{6} 件のオーバーレイは最新状態、{7} 件のオーバーレイを削除。</value>
+  <data name="Bundles.UpToDate" xml:space="preserve">
+    <value>ゲームのグラフィックスは最新です。</value>
+  </data>
+  <data name="Bundles.Updated" xml:space="preserve">
+    <value>ゲームのグラフィックスを更新しました（{0}）。</value>
+  </data>
+  <data name="Bundles.Pair" xml:space="preserve">
+    <value>{0}、{1}</value>
+  </data>
+  <data name="Bundles.Last" xml:space="preserve">
+    <value>{0}、{1}</value>
+  </data>
+  <data name="Bundles.List" xml:space="preserve">
+    <value>{0}、{1}</value>
+  </data>
+  <data name="Bundles.Count.EditsWritten" xml:space="preserve">
+    <value>編集 {0:N0} 件</value>
+  </data>
+  <data name="Bundles.Count.EditsWrittenOne" xml:space="preserve">
+    <value>編集 {0:N0} 件</value>
+  </data>
+  <data name="Bundles.Count.CopiesWritten" xml:space="preserve">
+    <value>変換したバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.CopiesWrittenOne" xml:space="preserve">
+    <value>変換したバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysWritten" xml:space="preserve">
+    <value>テクスチャオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysWrittenOne" xml:space="preserve">
+    <value>テクスチャオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyApplied" xml:space="preserve">
+    <value>適用済みの編集 {0:N0} 件</value>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyAppliedOne" xml:space="preserve">
+    <value>適用済みの編集 {0:N0} 件</value>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDate" xml:space="preserve">
+    <value>変更不要のバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDateOne" xml:space="preserve">
+    <value>変更不要のバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.CopiesDeleted" xml:space="preserve">
+    <value>削除したバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.CopiesDeletedOne" xml:space="preserve">
+    <value>削除したバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDate" xml:space="preserve">
+    <value>変更不要のオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDateOne" xml:space="preserve">
+    <value>変更不要のオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysDeleted" xml:space="preserve">
+    <value>削除したオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysDeletedOne" xml:space="preserve">
+    <value>削除したオーバーレイ {0:N0} 個</value>
   </data>
   <data name="Bundles.LeftAlone" xml:space="preserve">
     <value>そのままの状態では、{0} のオフセット {1} の位置に予期しないバイトが含まれています。</value>

@@ -1,5 +1,3 @@
-using Ksp2Redux.Tools.Common.Services;
-
 namespace Ksp2Redux.Tools.Launcher.Localization;
 
 /// <summary>
@@ -10,13 +8,6 @@ namespace Ksp2Redux.Tools.Launcher.Localization;
 /// <param name="Localized">What the user sees.</param>
 public readonly record struct LogMessage(string English, string Localized)
 {
-    internal object? SummaryGroup { get; init; }
-
-    internal InstallPhaseProgress? Phase { get; init; }
-
-    internal static LogMessage Progress(string text, object group, InstallPhaseProgress phase) =>
-        Literal(text) with { SummaryGroup = group, Phase = phase };
-
     /// <summary>Text that is never translated, such as process output or the message of a framework exception.</summary>
     public static LogMessage Literal(string text) => new(text, text);
 

@@ -48,11 +48,15 @@
             </Transitions>
         </Setter>
     </Style>
+    <!-- A numeric starting width lets the first update interpolate from an empty bar. -->
+    <Style Selector="ProgressBar:horizontal:not(:indeterminate) /template/ Border#PART_Indicator">
+        <Setter Property="Width" Value="0" />
+    </Style>
     <!-- A progress bar's fill eases toward each new value; ProgressFill marks drops as instant. -->
     <Style Selector=":is(Window).motion ProgressBar:not(.instant) /template/ Border#PART_Indicator">
         <Setter Property="Transitions">
             <Transitions>
-                <DoubleTransition Property="Width" Duration="0:0:0.3" Easing="0.2,0,0,1" />
+                <DoubleTransition Property="Width" Duration="0:0:0.65" Easing="0.2,0,0,1" />
             </Transitions>
         </Setter>
     </Style>

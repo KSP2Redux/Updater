@@ -39,7 +39,7 @@ public partial class FullSourcePreparationService
             if (!first.IsCompletedSuccessfully)
                 await stop.CancelAsync();
             if (first == archiveTask && archiveTask.IsCompletedSuccessfully && !targetTask.IsCompleted)
-                progress?.Invoke("The stock recovery ZIP is verified. Release reconstruction is still running.");
+                progress?.Invoke("Backup verified. Continuing to build the new game files...");
             await Task.WhenAll(targetTask, archiveTask);
             ct.ThrowIfCancellationRequested();
             return (targetTask.Result, archiveTask.Result);

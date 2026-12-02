@@ -618,8 +618,8 @@ public partial class ReleaseRecipePipeline
             }
             using var packReader = new PackReader(this, manifest, GetPackPath);
             checkingInputs?.Dispose();
-            progress?.Invoke("Recipe inputs verified. Reconstructing game files...");
-            using (var reconstruction = new FileWorkProgress("Reconstructing game files", staged.Files.Count, totalBytes: staged.TotalBytes))
+            progress?.Invoke("Source files verified. Building game files...");
+            using (var reconstruction = new FileWorkProgress("Building game files", staged.Files.Count, totalBytes: staged.TotalBytes, unit: ""))
             using (RecipePerformance.Measure("install-recipe-write-target"))
             {
                 var outputListings = _fileSystem is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
@@ -661,7 +661,7 @@ public partial class ReleaseRecipePipeline
                 item.Complete();
             }
             sourcesProgress.Dispose();
-            progress?.Invoke("Recipe sources verified. Verifying the staged game files...");
+            progress?.Invoke("New game files built. Checking them before installation...");
             using (RecipePerformance.Measure("final-stage-verification"))
                 ValidateTree(stageRoot, staged, ct, pathListings: new InstallTransactionEngine.StablePathListings(),
                     progressPhase: "Verifying the staged game files");

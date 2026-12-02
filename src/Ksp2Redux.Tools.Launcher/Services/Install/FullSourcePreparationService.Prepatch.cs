@@ -211,7 +211,7 @@ public partial class FullSourcePreparationService
         CreateDirectory(staging);
         try
         {
-            reportPreparation?.Invoke(LogMessage.Literal($"Preparing {inputs.Length} stock files modified by the prepatch..."));
+            reportPreparation?.Invoke(LogMessage.Literal($"Preparing {inputs.Length:N0} base game files for Redux..."));
             foreach (var file in inputs)
             {
                 string output = At(staging, file.Path);
@@ -221,7 +221,7 @@ public partial class FullSourcePreparationService
             await ApplyVerifiedPrepatchAsync(descriptor, distribution, staging, reportPreparation);
             if (!await TreeMatchesAsync(staging, patched, ct))
                 throw new InvalidDataException("The patched files differ from the pinned common baseline.");
-            reportPreparation?.Invoke(LogMessage.Literal($"Verified {patched.Files.Count} prepatch outputs. Using unchanged stock files directly."));
+            reportPreparation?.Invoke(LogMessage.Literal($"Checked {patched.Files.Count:N0} prepared file{(patched.Files.Count == 1 ? "" : "s")}. The remaining files can be used directly."));
             return new RecipeSource(prepatch, original.Root, Projected: true)
             {
                 Overlay = new ReleaseRecipeSourceOverlay(staging, patched.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal))

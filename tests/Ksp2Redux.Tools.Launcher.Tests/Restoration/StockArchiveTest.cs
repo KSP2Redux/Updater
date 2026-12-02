@@ -868,8 +868,8 @@ public class StockArchiveTest
         }
         Assert.That(messages, Is.EqualTo(new[]
         {
-            "Recovery ZIP written. Verifying its stock entries...",
-            "Stock ZIP entries verified. Checking the recovery ZIP checksum..."
+            "Backup created. Checking its contents...",
+            "Backup contents verified. Checking zip integrity..."
         }));
         await service.RestoreToNewDirectoryAsync(ARCHIVE, manifest, RESTORED);
         Assert.That(fs.File.ReadAllBytes(fs.Path.Combine(RESTORED, "packed.wem")), Is.EqualTo(packed));
