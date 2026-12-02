@@ -12,21 +12,22 @@ namespace Ksp2Redux.Tools.Common.Restoration;
 public partial class StockArchive
 {
     private const int ARCHIVE_READERS = 4;
-    private const long PARALLEL_ARCHIVE_MIN_BYTES = 128L * 1024 * 1024;
+    private const long LARGE_ARCHIVE_MIN_BYTES = 128L * 1024 * 1024;
 
-    private FileSystemStream OpenVerificationInput(string path, StockBaselineManifest expected, out SafeFileHandle? handle)
+    private FileSystemStream OpenVerificationInput(string path, StockBaselineManifest expected, int bufferBytes,
+        out SafeFileHandle? handle)
     {
         const FileOptions options = FileOptions.Asynchronous | FileOptions.SequentialScan;
         handle = null;
         if ((RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) &&
             _fileSystem is RealFileSystem &&
             _zipFileService.GetType() == typeof(Services.ZipFileService) &&
-            expected.Files.Count >= ARCHIVE_READERS && expected.TotalBytes >= PARALLEL_ARCHIVE_MIN_BYTES)
+            expected.Files.Count >= ARCHIVE_READERS && expected.TotalBytes >= LARGE_ARCHIVE_MIN_BYTES)
         {
             handle = _fileSystem.File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, options);
             try
             {
-                return _fileSystem.FileStream.New(handle, FileAccess.Read, _limits.BufferBytes, true);
+                return _fileSystem.FileStream.New(handle, FileAccess.Read, bufferBytes, true);
             }
             catch
             {
@@ -34,7 +35,7 @@ public partial class StockArchive
                 throw;
             }
         }
-        return _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read, _limits.BufferBytes, options);
+        return _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferBytes, options);
     }
 
     private async Task VerifyFileAsync(FileSystemStream input, SafeFileHandle? handle, StockBaselineManifest expected,

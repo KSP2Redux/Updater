@@ -640,7 +640,7 @@ public partial class ReleaseRecipePipeline
                         using var payload = new ReleasePayloadStream(packReader, manifest, file.PayloadChunks, ct);
                         var indices = (file.SourceIndices ?? Enumerable.Range(0, file.Recipe.Sources.Count))
                             .Select(index => sourceOrder[index]).ToArray();
-                        file.Recipe.ReconstructPinned(indices.Select(index => sources[index]).ToArray(), payload, output,
+                        file.Recipe.ReconstructForStage(indices.Select(index => sources[index]).ToArray(), payload, output,
                             verifiedNativeSources, indices.Select(index => decoded.Data[index]).ToArray());
                     }
                     output.Flush();
@@ -844,9 +844,9 @@ public partial class ReleaseRecipePipeline
         try
         {
             using var decodeTime = RecipePerformance.Measure("literal-block-decode");
-            bytes = chunk.IsCompressed ? LZ4Codec.Decode32(stored, 0, stored.Length, chunk.Length) : stored;
+            bytes = chunk.IsCompressed ? UnityFsBundle.DecodeLz4(stored, chunk.Length) : stored;
         }
-        catch (ArgumentException error)
+        catch (InvalidDataException error)
         {
             throw new InvalidDataException("Corrupt release literal compression.", error);
         }

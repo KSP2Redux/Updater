@@ -27,6 +27,7 @@ public partial class StockArchive
     private readonly IFileSystem _fileSystem;
     private readonly IZipFileService _zipFileService;
     private readonly StockArchiveLimits _limits;
+    private readonly int _largeArchivePinBufferBytes;
     private readonly Func<string, long?> _availableSpace;
     private readonly bool _compressEntries;
 
@@ -46,6 +47,7 @@ public partial class StockArchive
         _fileSystem = fileSystem;
         _zipFileService = zipFileService;
         _limits = limits ?? new StockArchiveLimits();
+        _largeArchivePinBufferBytes = limits?.BufferBytes ?? 1024 * 1024;
         _availableSpace = availableSpace ?? GetAvailableSpace;
         _compressEntries = compressEntries;
         _recoveryPaths = fileSystem is RealFileSystem ? new InstallTransactionEngine(fileSystem, _availableSpace) : null;
@@ -220,7 +222,7 @@ public partial class StockArchive
     {
         string path = DiskPath(archivePath);
         EnsureSafePath(path, false);
-        await using FileSystemStream input = OpenVerificationInput(path, expected, out var handle);
+        await using FileSystemStream input = OpenVerificationInput(path, expected, _limits.BufferBytes, out var handle);
         EnsureSafePath(path, false);
         await VerifyFileAsync(input, handle, expected, ct);
     }
@@ -240,7 +242,8 @@ public partial class StockArchive
     {
         string path = DiskPath(archivePath);
         EnsureSafePath(path, false);
-        await using FileSystemStream input = OpenVerificationInput(path, expected, out var handle);
+        int bufferBytes = expected.TotalBytes >= LARGE_ARCHIVE_MIN_BYTES ? _largeArchivePinBufferBytes : _limits.BufferBytes;
+        await using FileSystemStream input = OpenVerificationInput(path, expected, bufferBytes, out var handle);
         EnsureSafePath(path, false);
         await VerifyFileAsync(input, handle, expected, ct).ConfigureAwait(false);
         progress?.Invoke("Stock ZIP entries verified. Checking the recovery ZIP checksum...");

@@ -537,6 +537,26 @@ public class ReleaseRecipePipelineTest
     }
 
     /// <summary>
+    /// A verified pack can supply valid bytes for the wrong file. Reject that stage before returning it.
+    /// </summary>
+    [Test]
+    public void ValidLiteralForWrongTargetLeavesNoStage()
+    {
+        var baseline = WriteContract(BASELINE, ("old.bin", new byte[] { 1 }));
+        var target = WriteContract(TARGET, ("a.bin", new byte[] { 2 }), ("b.bin", new byte[] { 3 }));
+        var published = Publish(target, baseline);
+        var manifest = ReadManifest();
+        var files = manifest.Variants[0].Files;
+        files[0].PayloadChunks[0] = files[1].PayloadChunks[0];
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(manifest);
+        _fileSystem.File.WriteAllBytes(ARTIFACT + @"\release.json", json);
+        published = published with { ArtifactSha256 = Convert.ToHexString(SHA256.HashData(json)) };
+
+        Assert.Throws<InvalidDataException>(() => Prepare(published, baseline));
+        Assert.That(_fileSystem.Directory.Exists(STAGE), Is.False);
+    }
+
+    /// <summary>
     /// Reject an oversized release marker before parsing it into metadata objects.
     /// </summary>
     [Test]
