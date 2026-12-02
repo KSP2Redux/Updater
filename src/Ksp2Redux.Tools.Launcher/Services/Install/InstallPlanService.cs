@@ -118,9 +118,11 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             bool hasCatalog = fullSource.HasCatalog(install);
             if (!hasCatalog && installPlan.IsFullSourceRepair)
                 throw new InvalidDataException("Initial full-source conversion requires independently verified stock and ownership.");
-            FullSourceReleaseIdentity? installedRelease = hasCatalog && !installPlan.IsFullSourceRepair
+            FullSourceReleaseIdentity? installedRelease = hasCatalog
                 ? fullSource.GetPublishedIdentity(entry.Id)
                 : null;
+            if (installPlan.IsFullSourceRepair && !installPlan.MatchesInstalledRelease(installedRelease))
+                throw new InvalidDataException("Repair requires the exact installed release.");
             if (!hasCatalog && IsLegacyBackup(install))
             {
                 if (preparation is FullSourcePreparationService selected)
@@ -185,7 +187,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             var entry = launcherConfigService.Config.Ksp2Installs.Single(item => item.Id == id);
             if (fileSystem.Path.GetDirectoryName(entry.ExePath) != install)
                 throw new InvalidDataException("The full-source plan root differs from its configured installation.");
-            if (!fullSource.HasCatalog(install) && IsLegacyBackup(install))
+            if (!installPlan.IsFullSourceRepair && !fullSource.HasCatalog(install) && IsLegacyBackup(install))
             {
                 if (preparation is null)
                     throw new InvalidDataException(Loc["Install.LegacyStockVerificationFailed"]);

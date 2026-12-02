@@ -690,19 +690,20 @@ public partial class FullSourcePreparationServiceTest
         }
         fixture.Patch = patch;
         fixture.Artifact = artifact;
+        if (scenario == "repair")
+        {
+            await service.ApplyToFolder(await SelectedPlan(fixture), fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+            fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, "Redux/delta.txt"));
+            fixture.Fs.Directory.Delete(At(fixture.Fs, fixture.Storage, "full-source-preparation-v1"), true);
+        }
         fixture.Requests.Clear();
         string stages = At(fixture.Fs, fixture.Storage, "full-source-preparation-v1/stages");
+        fixture.Fs.Directory.CreateDirectory(stages);
         var beforeStages = fixture.Fs.Directory.EnumerateDirectories(stages).ToHashSet(StringComparer.Ordinal);
         if (scenario is "damaged" or "repair")
             Put(fixture.Fs, fixture.Install, BUNDLE, Encoding.UTF8.GetBytes("damaged managed bytes"));
 
-        var plan = new InstallPlan
-        {
-            FullSourceReleaseId = "fixture-release-four",
-            FullSourceChannel = CHANNEL,
-            FullSourceVersion = "2.0.0.1.202",
-            IsFullSourceRepair = scenario == "repair",
-        };
+        var plan = await SelectedPlan(fixture, repair: scenario == "repair");
         var progress = new List<(long Bytes, long Total)>();
         bool changedDuringDownload = false;
         long updateMarkerBytes = fixture.Fs.FileInfo.New(At(fixture.Fs, updateArtifactRoot, "release.json")).Length;

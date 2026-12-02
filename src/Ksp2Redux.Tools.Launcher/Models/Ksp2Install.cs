@@ -37,10 +37,7 @@ public class Ksp2Install
     /// <returns>True if the selected release is installed, false otherwise.</returns>
     public bool IsInstalledVersion(GameVersion version, InstallPlan? plan = null) =>
         plan?.IsFullSource == true
-            ? ManagedRelease is { } release && release.ReleaseId == plan.FullSourceReleaseId &&
-                release.Channel == plan.FullSourceChannel && release.Version == plan.FullSourceVersion &&
-                (release.MatchesManifestDigest(plan.FullSourceManifestSha256) ||
-                 release.MatchesManifestDigest(plan.FullSourcePublishedManifestSha256))
+            ? plan.MatchesInstalledRelease(ManagedRelease)
             : version.Equals(GameVersion);
 
     public Exception? VersionDetectionException { get; private set; }

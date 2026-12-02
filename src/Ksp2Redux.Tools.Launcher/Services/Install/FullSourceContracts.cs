@@ -23,6 +23,10 @@ public record FullSourceReleaseIdentity(string ReleaseId, string Channel, string
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PublishedManifestSha256 { get; init; }
 
+    internal bool MatchesRelease(string? releaseId, string? channel, string? version, string? manifest, string? publishedManifest) =>
+        ReleaseId == releaseId && Channel == channel && Version == version &&
+        (MatchesManifestDigest(manifest) || MatchesManifestDigest(publishedManifest));
+
     internal bool MatchesManifestDigest(string? digest) => digest is not null &&
         (ManifestSha256.Equals(digest, StringComparison.OrdinalIgnoreCase) ||
          string.Equals(PublishedManifestSha256, digest, StringComparison.OrdinalIgnoreCase));

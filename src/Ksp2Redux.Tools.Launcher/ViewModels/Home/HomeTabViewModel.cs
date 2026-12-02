@@ -488,7 +488,7 @@ public partial class HomeTabViewModel : ViewModelBase
             if (FullSourceInstallationService.IsManagedFileMismatch(ex))
             {
                 _repairSuggestedExe = install.ExePath;
-                if (GetRepairPlan(install) is not null)
+                if (CanRepair(install))
                     message += $"{_environmentProvider.NewLine}{_environmentProvider.NewLine}{_localization["Home.Repair.FilesChanged"]}";
             }
             await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"], message,
@@ -660,7 +660,7 @@ public partial class HomeTabViewModel : ViewModelBase
 
         _ksp2InstallService.TryLoadKsp2Install();
         var ksp2 = _ksp2InstallService.Ksp2;
-        IsRepairAvailable = GetRepairPlan(ksp2) is not null;
+        IsRepairAvailable = CanRepair(ksp2);
         IsRepairSuggested = IsRepairAvailable && ksp2 is not null &&
             (!ksp2.IsValid || _repairSuggestedExe == ksp2.ExePath);
         if (ksp2 is null || !ksp2.IsValid)
@@ -747,45 +747,8 @@ public partial class HomeTabViewModel : ViewModelBase
         return install.IsInstalledVersion(selection.Version, plan);
     }
 
-    private InstallPlan? GetRepairPlan(Ksp2Install? install)
-    {
-        if (InstallationDisabled || !(_operatingSystemService.IsWindows() || _operatingSystemService.IsLinux()) ||
-            install?.ManagedRelease is not { } installed || install.GameVersion is not { } installedVersion)
-            return null;
-
-        if (_releasesFeedService.ReleasesFeed.TryGetValue(installed.Channel, out var installedFeed) &&
-            installedFeed.GetFullSourcePlan(installedVersion, repair: true) is { } installedPlan &&
-            install.IsInstalledVersion(installedVersion, installedPlan))
-            return installedPlan;
-
-        var selection = SelectedVersion;
-        return selection is not null && selection.Channel != "installed" &&
-            _releasesFeedService.ReleasesFeed.TryGetValue(selection.Channel, out var selectedFeed)
-            ? selectedFeed.GetFullSourcePlan(selection.Version, repair: true)
-            : null;
-    }
-
-    private async Task<bool> ConfirmRepairVersionSwitch(Ksp2Install install, InstallPlan plan)
-    {
-        if (install.IsInstalledVersion(install.GameVersion!, plan))
-            return true;
-
-        var active = _ksp2InstallService.ActiveEntry;
-        if (active is null)
-            return false;
-        Guid installId = active.Id;
-        string exePath = active.ExePath;
-        var answer = await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Confirm.Title"],
-            _localization.Format("Home.Repair.SwitchVersion", install.ManagedRelease!.Version,
-                ReleaseChannels.DisplayName(install.ManagedRelease.Channel), plan.FullSourceVersion,
-                ReleaseChannels.DisplayName(plan.FullSourceChannel)),
-            ButtonEnum.YesNo, windowStartupLocation: WindowStartupLocation.CenterOwner);
-        if (answer != ButtonResult.Yes || _cancelCurrentOperation is not null || _gameSession is not null || InstallationDisabled ||
-            _ksp2InstallService.ActiveEntry is not { } now || now.Id != installId || now.ExePath != exePath)
-            return false;
-        _ksp2InstallService.TryLoadKsp2Install();
-        return _ksp2InstallService.Ksp2?.ManagedRelease == install.ManagedRelease;
-    }
+    private bool CanRepair(Ksp2Install? install) => install?.ManagedRelease is not null && !InstallationDisabled &&
+        (_operatingSystemService.IsWindows() || _operatingSystemService.IsLinux());
 
     private void RebuildVersionsCollection()
     {
@@ -852,9 +815,21 @@ public partial class HomeTabViewModel : ViewModelBase
         var selectedVersion = SelectedVersion;
         if (ksp2 is null || await BlockIfLauncherInsideInstallDir(ksp2) || (!repair && selectedVersion is null))
             return;
-        var repairPlan = repair ? GetRepairPlan(ksp2) : null;
-        if (repair && (repairPlan is null || !await ConfirmRepairVersionSwitch(ksp2, repairPlan)))
-            return;
+        InstallPlan? repairPlan = null;
+        if (repair)
+        {
+            if (!CanRepair(ksp2) || ksp2.ManagedRelease is not { } installed)
+                return;
+            if (_releasesFeedService.ReleasesFeed.TryGetValue(installed.Channel, out var feed))
+                repairPlan = feed.GetFullSourcePlan(ksp2.GameVersion!, repair: true);
+            if (repairPlan?.MatchesInstalledRelease(installed) != true)
+            {
+                await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Install.Repair.Button"],
+                    _localization.Format("Home.Repair.ReleaseUnavailable", installed.Version, ReleaseChannels.DisplayName(installed.Channel)),
+                    ButtonEnum.Ok, windowStartupLocation: WindowStartupLocation.CenterOwner);
+                return;
+            }
+        }
 
         if (!repair && ksp2.GameVersion is null)
         {
@@ -936,7 +911,7 @@ public partial class HomeTabViewModel : ViewModelBase
             if (FullSourceInstallationService.IsManagedFileMismatch(e))
             {
                 _repairSuggestedExe = ksp2.ExePath;
-                if (GetRepairPlan(ksp2) is not null)
+                if (CanRepair(ksp2))
                     LogOutcome(_localization.Message("Home.Repair.FilesChanged"), InstallLogKind.Notice);
             }
             else

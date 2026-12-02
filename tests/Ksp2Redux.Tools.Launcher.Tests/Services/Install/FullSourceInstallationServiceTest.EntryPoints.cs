@@ -160,6 +160,7 @@ public partial class FullSourceInstallationServiceTest
                 FullSourceReleaseId = identity.ReleaseId,
                 FullSourceChannel = identity.Channel,
                 FullSourceVersion = identity.Version,
+                FullSourceManifestSha256 = identity.ManifestSha256,
                 IsFullSourceRepair = repair
             });
         fixture.Preparation.Setup(service => service.FetchSelectedPlanAsync(

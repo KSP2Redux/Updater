@@ -89,6 +89,10 @@ public class InstallPlan
     /// </summary>
     public bool IsFullSourceRepair { get; init; }
 
+    internal bool MatchesInstalledRelease(FullSourceReleaseIdentity? installed) =>
+        installed?.MatchesRelease(FullSourceReleaseId, FullSourceChannel, FullSourceVersion,
+            FullSourceManifestSha256, FullSourcePublishedManifestSha256) == true;
+
     internal void RequireFullSourceMatch(FullSourceReleaseIdentity identity)
     {
         if (identity.Version != FullSourceVersion || identity.Channel != FullSourceChannel ||

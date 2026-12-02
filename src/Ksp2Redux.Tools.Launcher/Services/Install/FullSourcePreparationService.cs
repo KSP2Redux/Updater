@@ -760,6 +760,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         }
         AuthorityRelease[] matches = releases.Where(release => release.Descriptor.ReleaseId == releaseId &&
             release.Descriptor.Channel == channel).ToArray();
+        if (matches.Length == 0)
+            throw new InvalidDataException($"Release {releaseId} ({ReleaseChannels.DisplayName(channel)}) is unavailable.");
         if (matches.Length != 1)
             throw new InvalidDataException("The requested release and channel do not identify one fresh configured-authority entry.");
         return matches[0];

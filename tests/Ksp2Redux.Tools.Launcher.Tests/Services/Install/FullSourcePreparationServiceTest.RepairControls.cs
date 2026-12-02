@@ -52,23 +52,18 @@ public partial class FullSourcePreparationServiceTest
     }
 
     [AvaloniaTest]
-    public async Task RepairControls_ConfirmSelectedVersionWhenInstalledReleaseIsUnavailable()
+    public async Task RepairControls_ReportUnavailableInstalledReleaseWithoutApplyingSelectedVersion()
     {
-        var (_, homepage, _, _, messages, plans, _) = await RepairControlsAsync(installedAvailable: false);
-        messages.SetupSequence(service => service.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
-            ButtonEnum.YesNo, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()))
-            .ReturnsAsync(ButtonResult.No).ReturnsAsync(ButtonResult.Yes);
+        var (_, home, settings, _, messages, plans, _) = await RepairControlsAsync(installedAvailable: false);
 
-        await homepage.RepairReduxCommand.ExecuteAsync(null);
+        Assert.That(home.IsRepairAvailable, Is.True);
+        await settings.RepairGameFilesCommand.ExecuteAsync(null);
+
         Assert.That(plans, Is.Empty);
-
-        await homepage.RepairReduxCommand.ExecuteAsync(null);
-        Assert.That(plans, Has.Count.EqualTo(1));
-        Assert.That(plans[0].IsFullSourceRepair, Is.True);
-        Assert.That(plans[0].FullSourceVersion, Is.EqualTo(REPAIR_ALTERNATE_VERSION));
         messages.Verify(service => service.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(),
-            It.Is<string>(body => body.Contains(VERSION) && body.Contains(REPAIR_ALTERNATE_VERSION)),
-            ButtonEnum.YesNo, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Exactly(2));
+            It.Is<string>(body => body.Contains(VERSION) && body.Contains(ReleaseChannels.DisplayName(CHANNEL)) &&
+                body.Contains("unavailable") && !body.Contains(REPAIR_ALTERNATE_VERSION)),
+            ButtonEnum.Ok, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Once);
     }
 
     private static async Task<(Fixture Fixture, HomeTabViewModel Home, SettingsTabViewModel Settings,

@@ -291,6 +291,14 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
         var descriptor = fixture.Patch.FullSource! with { ReleaseId = "fixture-release-three", Version = "2.0.0.1.201" };
         fixture.Patch = fixture.Patch with { Version = descriptor.Version, FullSource = descriptor };
+        fixture.Requests.Clear();
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
+            {
+                Operation = "repair", Release = descriptor.ReleaseId, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
+            }));
+        Assert.That(failure!.Message, Does.Contain("exact installed release"));
+        Assert.That(fixture.Requests, Is.Empty);
         Assert.That(await new UpdateCommand().RunWithContextAsync(context, new UpdateSettings
         {
             Channel = CHANNEL, Install = fixture.Entry.Id.ToString()

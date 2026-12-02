@@ -363,6 +363,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             throw new InvalidDataException("The independently verified release identity and manifest disagree.");
         ValidateInputRoot(entry, target.SourceRoot);
         Catalog? catalog = ReadCatalog(entry);
+        if (repair && catalog is not null && catalog.Release?.MatchesRelease(target.Identity.ReleaseId, target.Identity.Channel,
+                target.Identity.Version, target.Identity.ManifestSha256, target.Identity.PublishedManifestSha256) != true)
+            throw new InvalidDataException("Repair requires the exact installed release.");
         if (target.InstalledBaseline is { } installed &&
             (!CanRetirePayloads || repair || installed.InstallationId != entry.Id ||
                 catalog?.Release is not { } liveRelease || !liveRelease.MatchesManifestDigest(Digest(installed.Manifest.ToJson())) ||

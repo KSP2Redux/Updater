@@ -322,7 +322,7 @@ public partial class FullSourceInstallationServiceTest
                 throw new IOException("Repair process loss after mutation");
             }
         });
-        await Assert.ThrowsAsync<IOException>(async () => await Apply(fixture, service, fixture.Target3, false, true));
+        await Assert.ThrowsAsync<IOException>(async () => await Apply(fixture, service, fixture.Target2, false, true));
         FullSourceInstallationStatus status = fixture.Service().Reconcile(fixture.Entry.Id)!;
         Assert.That(status.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
         Assert.That(status.Release, Is.EqualTo(fixture.Target2.Identity));
