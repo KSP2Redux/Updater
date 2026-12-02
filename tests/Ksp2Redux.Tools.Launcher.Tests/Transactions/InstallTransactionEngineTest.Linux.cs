@@ -89,8 +89,8 @@ public partial class InstallTransactionEngineTest
     }
 
     /// <summary>An interrupted large private stage restores all source files before any game change.</summary>
-    [Test, Platform("Linux")]
-    public async Task NativeLinux_InterruptedParallelStagingRestoresOwnedSourceAsync()
+    [TestCase(true), TestCase(false), Platform("Linux")]
+    public async Task NativeLinux_InterruptedParallelStagingRestoresOwnedSourceAsync(bool keepBackup)
     {
         using var fixture = new NativeLinuxFixture();
         var fs = fixture.FileSystem;
@@ -116,10 +116,14 @@ public partial class InstallTransactionEngineTest
         StockBaselineManifest target = LinuxManifest("release", originals.Concat(additions).ToDictionary());
         string archivePath = fs.Path.Combine(install, "uninstall.zip");
         var archive = new StockArchive(fs, new ZipFileService(fs), availableSpace: _ => long.MaxValue);
-        await archive.CreateAsync(install, archivePath, stock);
-        StockBaselineFile pin = await archive.VerifyAndPinAsync(archivePath, stock);
+        StockBaselineFile? pin = null;
+        if (keepBackup)
+        {
+            await archive.CreateAsync(install, archivePath, stock);
+            pin = await archive.VerifyAndPinAsync(archivePath, stock);
+        }
         var plan = new InstallTransactionPlan(Guid.NewGuid(), install, source, work, stock, target, stock, pin,
-            useChangedFileStaging: true, useMovedFileUndo: true, useOwnedSourceStaging: true);
+            useChangedFileStaging: true, useMovedFileUndo: true, useOwnedSourceStaging: true, omitStockArchive: !keepBackup);
         var interrupted = new InstallTransactionEngine(fs, _ => long.MaxValue, (boundary, done) =>
         {
             if (boundary == "stage-35:move" && done)
@@ -139,6 +143,13 @@ public partial class InstallTransactionEngineTest
         {
             Assert.That(fs.File.ReadAllText(fs.Path.Combine(install, file.Key)), Is.EqualTo(file.Value));
         }
+        var retry = new InstallTransactionPlan(Guid.NewGuid(), install, source, fs.Path.Combine(fixture.Root, "retry"),
+            stock, target, stock, pin, useChangedFileStaging: true, useMovedFileUndo: true, useOwnedSourceStaging: true,
+            omitStockArchive: !keepBackup);
+        Assert.That(new InstallTransactionEngine(fs, _ => long.MaxValue).Apply(retry), Is.EqualTo(InstallTransactionResult.Committed));
+        foreach (var file in additions)
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(install, file.Key)), Is.EqualTo(file.Value));
+        Assert.That(fs.File.Exists(archivePath), Is.EqualTo(keepBackup));
     }
 
     private static void LinuxPut(RealFileSystem fs, string root, string relative, string text)

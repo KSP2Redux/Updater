@@ -442,8 +442,10 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             if (verifiedStage is null || !verifiedStage.ToJson().AsSpan().SequenceEqual(preparedLayout.ToJson()))
                 VerifyTree(target.SourceRoot, preparedLayout, ct, portableSource: portableLinuxRelease);
         }
-        if (catalog.Archive is null && stock is null && catalog.ExistingBackup is null)
-            throw new InvalidDataException("The original stock archive needs its separately verified source preparation.");
+        bool omitBackup = !entry.KeepStockBackup;
+        string? archiveSource = stock?.SourceRoot;
+        if (!omitBackup && catalog.Archive is null && archiveSource is null && catalog.ExistingBackup is null)
+            archiveSource = RequireStockFolder(entry, catalog, ct);
         string sourceParent = StorageRoot(entry);
         if (!Exists(sourceParent))
             sourceParent = _fs.Path.GetDirectoryName(sourceParent)!;
@@ -454,13 +456,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 : string.Equals(_fs.Path.GetPathRoot(target.SourceRoot), _fs.Path.GetPathRoot(sourceParent), StringComparison.OrdinalIgnoreCase)) &&
             HasExactSourceLayout(_fs, target.SourceRoot, preparedLayout, ct);
         EnsureMutationAllowed(entry);
-        long archiveBytes = catalog.Archive is null && target.PreparedArchive is null &&
+        long archiveBytes = !omitBackup && catalog.Archive is null && target.PreparedArchive is null &&
             (catalog.ExistingBackup is not null || (!Exists(At(Root(entry), "uninstall.zip")) &&
                 !Exists(ReleasedStockArchivePath(entry, catalog.Stock))))
             ? _archive.EstimateCreationSpace(Manifest(catalog.Stock)) : 0;
         Operation operation = Begin(entry, catalog, current, target.Manifest, target.Identity, log, repair,
             fullDirectorySource: moveSource && fullPreparedStage, bootConfigSettings: target.BootConfigSettings,
-            archiveBytes: archiveBytes, stageOnDisk: moveSource);
+            archiveBytes: archiveBytes, stageOnDisk: moveSource) with { BackupOmitted = omitBackup, Archive = omitBackup ? null : catalog.Archive };
         if (isInitialConversion)
             Write(HeadPath(entry), catalog, "catalog-initialize");
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-prepare");
@@ -469,8 +471,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         Write(HeadPath(entry), catalog, "catalog-pending", previousCatalog);
         try
         {
-            log("Preparing the verified original backup and release files...");
-            StockBaselineFile archive = await EnsureArchiveAsync(entry, catalog, stock, target, log, ct).ConfigureAwait(false);
+            log(omitBackup ? "Preparing the verified release files..." : "Preparing the verified original backup and release files...");
+            StockBaselineFile? archive = omitBackup ? null : await EnsureArchiveAsync(entry, catalog, archiveSource, target, log, ct).ConfigureAwait(false);
             Boundary("stage-create", () =>
             {
                 _engine.ValidateControlledPath(operation.SourceRoot);
@@ -541,7 +543,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         StockBaselineManifest stock = Manifest(catalog.Stock);
         VerifyCollisions(catalog, current, stock, ct);
         EnsureMutationAllowed(entry);
-        var stockSettings = ReadStockBootConfig(catalog.Archive!, stock, log, ct);
+        if (catalog.Archive is null)
+            throw new InvalidOperationException("This installation has no offline stock backup. To restore through the launcher, turn on Keep a stock backup and run Repair to rebuild it from a matching original installation.");
+        var stockSettings = ReadStockBootConfig(catalog.Archive, stock, log, ct);
         Operation operation = Begin(entry, catalog, current, stock, null, log, stockArchiveSource: CanRetirePayloads,
             bootConfigSettings: stockSettings);
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-prepare");
@@ -687,6 +691,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         {
             if (Exists(_fs.Path.Combine(Root(entry), ".redux-transaction.active")))
                 throw new IOException("An active transaction has no pending catalog authority. Evidence retained.");
+            catalog = FinishBackupRemoval(entry, catalog);
             ProjectIdentity(entry, catalog);
             return Status(catalog, ArchiveHealth(catalog));
         }
@@ -729,11 +734,11 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             {
                 throw LegacyPendingRefusal(entry, failure);
             }
-            if (catalog.ExistingBackup is not null && !legacyBackupIncomplete)
+            if (!operation.BackupOmitted && catalog.ExistingBackup is not null && !legacyBackupIncomplete)
                 operation = CompletePendingBackupPromotion(entry, catalog, operation);
             result = InstallTransactionResult.RolledBack;
-            archiveFailure = ArchiveHealth(catalog);
-            if (!legacyBackupIncomplete && catalog.Archive is null && Exists(_fs.Path.Combine(Root(entry), "uninstall.zip")))
+            archiveFailure = operation.BackupOmitted && catalog.Archive is null ? null : ArchiveHealth(catalog);
+            if (!operation.BackupOmitted && !legacyBackupIncomplete && catalog.Archive is null && Exists(_fs.Path.Combine(Root(entry), "uninstall.zip")))
             {
                 try
                 {
@@ -803,6 +808,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 target.HasUnixMetadata ? target.UnixDirectoryModes : null).ToJson();
             release = operation.Release;
         }
+        bool removeBackup = result == InstallTransactionResult.Committed && operation.BackupOmitted;
+        var archive = removeBackup ? null : operation.Archive ?? catalog.Archive;
         Catalog published = catalog with
         {
             Ownership = ownership, Release = release,
@@ -812,7 +819,11 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             StockBootConfigRestore = result == InstallTransactionResult.Committed
                 ? (release is null ? operation.BootConfigSettings : null)
                 : catalog.StockBootConfigRestore,
-            Archive = operation.Archive ?? catalog.Archive,
+            Archive = archive,
+            BackupOmitted = archive is null && (catalog.BackupOmitted || operation.BackupOmitted),
+            BackupToRemove = removeBackup ? catalog.Archive : null,
+            ExistingBackup = removeBackup ? null : catalog.ExistingBackup,
+            RecoverySources = removeBackup ? null : catalog.RecoverySources,
             ReleaseIdentityMigrationPending = result != InstallTransactionResult.Committed && catalog.ReleaseIdentityMigrationPending,
             Pending = null, LastResult = result, LastTransaction = operation.TransactionId, LegacyStored = null,
             UnownedDirectories = result == InstallTransactionResult.Committed
@@ -824,6 +835,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         };
         // The head still holds the earlier build's bytes when its pending operation was rolled back here.
         Write(HeadPath(entry), published, "catalog-ownership", catalog.LegacyStored ?? catalog);
+        published = FinishBackupRemoval(entry, published);
         ProjectIdentity(entry, published);
         return published;
     }
@@ -865,7 +877,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private Exception? ArchiveHealth(Catalog catalog)
     {
         if (catalog.Archive is not { } archive)
-            return new IOException("The complete original stock archive has not yet been published.");
+            return catalog.BackupOmitted ? null : new IOException("The complete original stock archive has not yet been published.");
         try
         {
             _engine.ValidateControlledPath(archive.Path);
@@ -899,7 +911,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private async Task<StockBaselineFile> EnsureArchiveAsync(Ksp2InstallEntry entry, Catalog catalog,
-        FullSourceStockPreparation? stock, FullSourcePreparedTarget target, Action<string> log, CancellationToken ct)
+        string? stockSource, FullSourcePreparedTarget target, Action<string> log, CancellationToken ct)
     {
         // Recovery or initial stock admission checked this pin. Apply reopens and verifies it before any mutation.
         if (catalog.Archive is { } existing)
@@ -914,8 +926,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             EnsureMutationAllowed(entry);
             if (TryReuseReleasedStockArchive(entry, catalog.Stock, ct) is { } retained)
                 return retained;
-            if (stock is null)
-                throw new InvalidDataException("Verified original stock source preparation is required.");
+            string source = stockSource ?? throw FullSourcePreparationService.MissingStockSource(entry.Id);
             _boundary?.Invoke("archive-create", false);
             StockBaselineFile pin;
             if (target.MayConsumeSource && target.PreparedArchive is { } prepared &&
@@ -934,7 +945,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             }
             else
             {
-                pin = await _archive.CreateWithPinAsync(stock.SourceRoot, path, expected, ct, log).ConfigureAwait(false);
+                pin = await _archive.CreateWithPinAsync(source, path, expected, ct, log).ConfigureAwait(false);
             }
             _boundary?.Invoke("archive-create", true);
             log("The original stock recovery ZIP is verified and published.");

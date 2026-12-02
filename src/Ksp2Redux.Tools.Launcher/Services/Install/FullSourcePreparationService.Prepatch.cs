@@ -140,7 +140,7 @@ public partial class FullSourcePreparationService
 
     private async Task<RecipeSource> PreparePrepatchSourceAsync(FullSourceReleaseDescriptor descriptor,
         StockBaselineManifest prepatch, StockBaselineManifest inputs, FullSourceStockPreparation? stockPreparation,
-        CancellationToken ct, Action<LogMessage>? reportPreparation)
+        CancellationToken ct, Action<LogMessage>? reportPreparation, Guid? installationId = null)
     {
         using var timing = RecipePerformance.Measure("install-prepatch-total");
         string final = BaselineRoot(prepatch);
@@ -166,7 +166,7 @@ public partial class FullSourcePreparationService
         string? backup = null;
         if (distribution is null)
         {
-            (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, stockPreparation, ct, reportPreparation);
+            (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, stockPreparation, ct, reportPreparation, installationId);
             if (_os.IsLinux() && !prepatch.HasUnixMetadata && stockPreparation is { ExistingArchive: null } &&
                 original.Root == stockPreparation.SourceRoot)
                 return await PrepareTouchedPrepatchAsync(descriptor, prepatch, original, distribution, staging, ct, reportPreparation);
@@ -287,10 +287,11 @@ public partial class FullSourcePreparationService
     /// <param name="stockPreparation">The stock already admitted for this initial install, if available.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <param name="reportPreparation">Optional stock cache status messages.</param>
+    /// <param name="installationId">The installation requesting stock inputs.</param>
     /// <returns>The source for a private, byte-verified working copy and its distribution.</returns>
     internal async Task<(RecipeSource Source, string Distribution)> SelectPrepatchOriginalAsync(
         FullSourceReleaseDescriptor descriptor, StockBaselineManifest prepatch, FullSourceStockPreparation? stockPreparation,
-        CancellationToken ct, Action<LogMessage>? reportPreparation = null)
+        CancellationToken ct, Action<LogMessage>? reportPreparation = null, Guid? installationId = null)
     {
         using var timing = RecipePerformance.Measure("install-prepatch-original-source");
         ct.ThrowIfCancellationRequested();
@@ -301,7 +302,7 @@ public partial class FullSourcePreparationService
                 return (admitted, admittedDistribution);
         }
 
-        RecipeSource original = await SelectBaselineAsync(BaselineDefinitions(descriptor), ct, reportPreparation: reportPreparation);
+        RecipeSource original = await SelectBaselineAsync(BaselineDefinitions(descriptor), ct, reportPreparation: reportPreparation, installationId: installationId);
         string distribution = MatchPrepatchDistribution(descriptor, prepatch, original)
             ?? throw new InvalidDataException("No pinned storefront prepatch matches the verified original stock contract.");
         return (original, distribution);

@@ -6,6 +6,8 @@ and launch guards. Both normal containers register it. Legacy mutation remains g
 This moves installation coordination forward. It does not complete Omnipatching or
 enable unauthenticated local release installation.
 
+Each installation defaults to keeping its verified stock ZIP. Turning retention off takes effect on the next successful Omni install or update. The launcher records the archive policy in the operation, keeps the old ZIP through rollback, and removes only the previously verified ZIP after commit. Repair and updates can use a verified stock folder selected by the user or a separate Steam download when their inputs are missing. Re-enabling retention on an installation without a ZIP requires verified originals to build a new one.
+
 New operations use the canonical engine's version-two changed-file staging policy.
 The complete prepared target is still verified. New Windows operations copy only
 changed owned inputs into the coordinator's separate source

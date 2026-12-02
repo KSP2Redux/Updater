@@ -14,6 +14,7 @@ using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Game;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
+using Ksp2Redux.Tools.Launcher.Services.Steam;
 using Ksp2Redux.Tools.Launcher.ViewModels.Steam;
 using MsBox.Avalonia.Enums;
 
@@ -21,6 +22,7 @@ namespace Ksp2Redux.Tools.Launcher.ViewModels.Home;
 
 public partial class HomeTabViewModel : ViewModelBase
 {
+    private readonly ISteamDialogService? _stockDialogs;
     private readonly IKsp2InstallService _ksp2InstallService;
     private readonly ILauncherConfigService _launcherConfigService;
     private readonly IReleasesFeedService _releasesFeedService;
@@ -208,8 +210,9 @@ public partial class HomeTabViewModel : ViewModelBase
     /// <param name="gameProcessService">The game lifecycle service.</param>
     /// <param name="installationStateService">The installation ownership and launch leases.</param>
     /// <param name="localization">The localized message source, or the shared service when omitted.</param>
+    /// <param name="steamDialogs">The stock folder picker and Steam download dialog.</param>
     public HomeTabViewModel(IKsp2InstallService ksp2InstallService,
-        ILauncherConfigService launcherConfigService, IReleasesFeedService releasesFeedService, IInstallPlanService installPlanService, IUpdateService updateService, IOperatingSystemService operatingSystemService, IMessageBoxService messageBoxService, IEnvironmentProvider environmentProvider, IFileSystem fileSystem, ILogService log, IWineRuntimeService wineRuntimeService, IGameProcessService gameProcessService, IInstallationStateService installationStateService, ILocalizationService? localization = null)
+        ILauncherConfigService launcherConfigService, IReleasesFeedService releasesFeedService, IInstallPlanService installPlanService, IUpdateService updateService, IOperatingSystemService operatingSystemService, IMessageBoxService messageBoxService, IEnvironmentProvider environmentProvider, IFileSystem fileSystem, ILogService log, IWineRuntimeService wineRuntimeService, IGameProcessService gameProcessService, IInstallationStateService installationStateService, ILocalizationService? localization = null, ISteamDialogService? steamDialogs = null)
     {
         _installationStateService = installationStateService;
         _localization = localization ?? LocalizationService.Default;
@@ -223,6 +226,7 @@ public partial class HomeTabViewModel : ViewModelBase
         _operatingSystemService = operatingSystemService;
         _wineRuntimeService = wineRuntimeService;
         _messageBoxService = messageBoxService;
+        _stockDialogs = steamDialogs;
         _environmentProvider = environmentProvider;
         _fileSystem = fileSystem;
         _log = log;
@@ -862,6 +866,20 @@ public partial class HomeTabViewModel : ViewModelBase
                 {
                     await RunPlanOnInstall(plan, ksp2);
                     break;
+                }
+                catch (InvalidDataException e) when (e.Data["MissingStockSource"] is Guid && _stockDialogs is not null)
+                {
+                    var id = (Guid)e.Data["MissingStockSource"]!;
+                    var profile = _ksp2InstallService.Entries.Single(entry => entry.Id == id);
+                    var choice = await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Install.StockSource.Title"],
+                        _localization["Install.StockSource.Choice"], ButtonEnum.YesNoCancel, Icon.Question,
+                        windowStartupLocation: WindowStartupLocation.CenterOwner);
+                    if (choice is not (ButtonResult.Yes or ButtonResult.No)) throw new OperationCanceledException();
+                    var folder = await _stockDialogs.PickStockSourceAsync(choice == ButtonResult.No);
+                    if (folder is null) throw new OperationCanceledException();
+                    profile.StockSourceFolder = folder;
+                    _launcherConfigService.Save();
+                    _cancelCurrentOperation!.Token.ThrowIfCancellationRequested();
                 }
                 catch (Exception e) when (CanOfferMirrorSwitch(e))
                 {

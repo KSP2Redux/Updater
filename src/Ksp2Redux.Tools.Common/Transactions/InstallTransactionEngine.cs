@@ -131,8 +131,8 @@ public partial class InstallTransactionEngine
         // Tracked phases report their own start through the install clock.
         var untrackedProgress = InstallProgressClock.Current is null ? progress : null;
         untrackedProgress?.Invoke("Checking zip integrity...");
-        using FileSystemStream archive = OpenVerifiedArchive(plan, ct);
-        using StockArchive.PinnedEntries? stockSource = plan.UsesStockArchiveSource ? OpenStockEntries(plan, archive, ct) : null;
+        using FileSystemStream? archive = plan.HasArchive ? OpenVerifiedArchive(plan, ct) : null;
+        using StockArchive.PinnedEntries? stockSource = plan.UsesStockArchiveSource ? OpenStockEntries(plan, archive!, ct) : null;
         progress?.Invoke("Recovery ZIP verified. Checking current game files...");
         using (RecipePerformance.Measure("install-transaction-current-check"))
             VerifyInitial(plan, ct);
@@ -259,6 +259,8 @@ public partial class InstallTransactionEngine
         ValidateRoots(plan, false);
         using FileSystemStream installationLock = AcquireLock(plan);
         InstallTransactionResult result = RecoverCore(plan);
+        if (!plan.HasArchive)
+            return (result, null);
         try
         {
             using FileSystemStream archive = OpenVerifiedArchive(plan, CancellationToken.None);
@@ -700,11 +702,14 @@ public partial class InstallTransactionEngine
             DiskPath(root);
             Safe(root);
         }
-        DiskPath(plan.Archive.Path);
-        if (requireSource)
-            Safe(plan.Archive.Path);
+        if (plan.HasArchive)
+        {
+            DiskPath(plan.Archive.Path);
+            if (requireSource)
+                Safe(plan.Archive.Path);
+        }
         if (Overlaps(roots[0], roots[1]) || Overlaps(roots[0], roots[2]) || Overlaps(roots[1], roots[2]) ||
-            Overlaps(roots[2], plan.Archive.Path) || Overlaps(roots[1], plan.Archive.Path))
+            (plan.HasArchive && (Overlaps(roots[2], plan.Archive.Path) || Overlaps(roots[1], plan.Archive.Path))))
             throw new InvalidDataException("Installation, source, transaction and archive roots conflict.");
         foreach (string root in plan.ProtectedRoots)
         {
@@ -735,7 +740,7 @@ public partial class InstallTransactionEngine
             if (plan.UsesStockArchiveSource && _fileSystem.Directory.EnumerateFileSystemEntries(plan.SourceRoot).Any())
                 throw new InvalidDataException("Archive-backed staging requires an empty owned source directory.");
         }
-        if (Overlaps(plan.InstallRoot, plan.Archive.Path) &&
+        if (plan.HasArchive && Overlaps(plan.InstallRoot, plan.Archive.Path) &&
             !_pathIdentity(plan.Archive.Path).Equals(_pathIdentity(plan.InstallRoot) + _fileSystem.Path.DirectorySeparatorChar + "uninstall.zip", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Only immutable uninstall.zip may occupy the installation root.");
     }

@@ -33,10 +33,7 @@ verifies the actual old observation, including damaged bytes restored by explici
 repair, against its published ownership bounds. The operation's independently saved
 plan digest pins the entire canonical engine plan. Only its original exclusion lists
 are read from disk, and rebuilding every other field must reproduce all plan bytes.
-Original stock identity, complete stock contract and archive reference remain fixed.
-The archive reference was originally published only after complete StockArchive
-verification. Before deleting, the engine rehashes and holds those exact original ZIP
-bytes read-only. A verified completion record grants no further deletion and avoids
+Original stock identity and the complete stock contract remain fixed. Each operation binds its backup policy. With a retained archive, its reference is published only after complete StockArchive verification. Before deleting transaction payloads, the engine rehashes and holds those ZIP bytes read-only. An archive-free operation uses the verified terminal generation and the same retirement authority. A verified completion record grants no further deletion and avoids
 another stock-sized archive scan. Apply/recovery/uninstall retain their existing
 independent archive-health checks.
 

@@ -26,7 +26,7 @@ public partial class FullSourcePreparationService
 
         string install = InstallRoot(Entry(id));
         string storage = At(_fs.Path.GetDirectoryName(install)!, $".redux-fullsource-{id:N}");
-        bool createArchive = stock is { ExistingArchive: null } && !HasReusableBackup(install, storage, stock, ct);
+        bool createArchive = Entry(id).KeepStockBackup && stock is { ExistingArchive: null } && !HasReusableBackup(install, storage, stock, ct);
         long archive = createArchive ? EstimateArchiveSpace(stock!.Stock) : 0;
         bool sameVolume = _fs is RealFileSystem && _os.IsLinux()
             ? StockArchive.CanRenameOnLinux(stages, install)

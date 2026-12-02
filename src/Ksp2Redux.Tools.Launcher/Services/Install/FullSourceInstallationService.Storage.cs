@@ -105,8 +105,8 @@ public partial class FullSourceInstallationService
         if (operation.FormatVersion != FORMAT_VERSION || operation.TransactionId != id ||
             operation.InstallationId != entry.Id || operation.InstallRoot != Root(entry) ||
             operation.SourceRoot != SourceRoot(entry, id) || operation.WorkRoot != WorkRoot(entry, id) ||
-            operation.Phase != "terminal" || operation.Result != result || operation.Archive != catalog.Archive ||
-            catalog.Archive is null || operation.Current is null || operation.Target is null ||
+            operation.Phase != "terminal" || operation.Result != result || (!operation.BackupOmitted && operation.Archive != catalog.Archive) ||
+            (catalog.Archive is null && !operation.BackupOmitted) || operation.Current is null || operation.Target is null ||
             operation.ReleaseManifest is null || operation.ProtectedRoots is null)
             throw new InvalidDataException("Published head and terminal operation conflict. Payloads retained.");
         // An operation written before boot.config left every contract lists it in its contracts and its saved engine plan.
@@ -187,9 +187,9 @@ public partial class FullSourceInstallationService
             string[] retainedFiles = ReadPlanPaths(saved.RootElement, "retainedUnownedFiles");
             string[] unownedDirectories = ReadPlanPaths(saved.RootElement, "existingUnownedDirectories");
             plan = new InstallTransactionPlan(id, Root(entry), operation.SourceRoot, operation.WorkRoot,
-                Manifest(operation.Current), target, Manifest(catalog.Stock), catalog.Archive,
+                Manifest(operation.Current), target, Manifest(catalog.Stock), operation.Archive,
                 retainedFiles, unownedDirectories, operation.ProtectedRoots, operation.ChangedFileStaging,
-                operation.StockArchiveSource, operation.MovedFileUndo, operation.OwnedSourceStaging);
+                operation.StockArchiveSource, operation.MovedFileUndo, operation.OwnedSourceStaging, operation.BackupOmitted);
         }
         if (Digest(planBytes) != operation.PlanDigest)
             throw new InvalidDataException("Terminal plan differs from the independently saved operation pin.");

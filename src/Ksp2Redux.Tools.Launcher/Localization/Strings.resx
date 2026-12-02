@@ -1758,4 +1758,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Building the new game files...</value>
     <comment>Install log message while reconstructing and verifying the release on disk.</comment>
   </data>
+  <data name="Settings.StockBackup.Label" xml:space="preserve"><value>Keep a stock backup for offline restoration</value><comment>Per-install Settings checkbox for the Omni stock recovery ZIP.</comment></data>
+  <data name="Settings.StockBackup.Tooltip" xml:space="preserve"><value>Applies on the next successful Omni install or update. Turning this off removes the managed stock ZIP. Updating or repairing may require original KSP2 files, and offline stock restoration is unavailable.</value><comment>Tooltip explaining when the checkbox changes disk use and recovery options.</comment></data>
+  <data name="Install.StockSource.Title" xml:space="preserve"><value>Original KSP2 files needed</value><comment>Title of the install or repair dialog shown when stock bytes are unavailable.</comment></data>
+  <data name="Install.StockSource.Choice" xml:space="preserve"><value>Omni could not verify the required original game files. Choose Yes to select a stock KSP2 folder, No to download a clean copy from Steam, or Cancel to leave the installation as it is.</value><comment>Yes opens the folder picker. No starts the Steam download flow. Cancel stops the operation.</comment></data>
+  <data name="Install.StockSource.Folder" xml:space="preserve"><value>Choose the original KSP2 game folder</value><comment>Title of the native folder picker for a read-only stock source.</comment></data>
+  <data name="Install.StockSource.Empty" xml:space="preserve"><value>Choose an empty destination for the stock download to protect existing game files.</value><comment>Error when the proposed Steam stock download destination could overwrite game files.</comment></data>
 </root>

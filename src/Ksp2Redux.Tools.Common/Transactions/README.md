@@ -56,7 +56,9 @@ when interrupted. Publication keeps destination ACL inheritance and needs room
 for only one new file beside the already allocated stage.
 The coordinator keeps the original plan version when resuming an older operation.
 
-The launcher must authenticate release contracts and verify `uninstall.zip` with
+With stock backup retention disabled, a version-seven directory-source plan records the original staging policy and omits the archive reference. Its digest binds that choice across restarts. Apply uses the same target verification, temporary undo, journal and commit protocol. Archive-backed stock restoration requires a retained archive.
+
+For a plan with a retained archive, the launcher must authenticate release contracts and verify `uninstall.zip` with
 `StockArchive.VerifyAsync` against the original stock contract before constructing
 the archive reference. Apply verifies the reference's complete byte hash
 and holds the archive read-only through mutation. It never creates,
@@ -73,8 +75,7 @@ operations requiring stock restoration. It must not replace or delete that archi
 The original `Recover(plan)` method also completes recovery, then raises an
 `IOException` for an unhealthy archive with `TransactionRecoveryResult`,
 `TransactionArchiveFailure` and `TransactionRoot` in exception `Data`. An ordinary
-return therefore still means a verified archive. Future `Apply` always requires
-the same valid immutable archive, even after successful undo recovery.
+return therefore still means a verified archive. Future `Apply` of an archive-backed plan requires the same valid immutable archive, even after successful undo recovery.
 
 Current files are owned and must have exactly their supplied bytes. Target-only
 files must be absent. A preexisting unowned target file is accepted only when

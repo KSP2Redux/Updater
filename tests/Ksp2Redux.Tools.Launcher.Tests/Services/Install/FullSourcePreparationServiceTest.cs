@@ -176,6 +176,23 @@ public partial class FullSourcePreparationServiceTest
         }
     }
 
+    [Test]
+    public async Task MissingRepairInputsRequestStockAndRetryVerifiesSelectedFolder()
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        var definition = new FullSourceBaselineDefinition(fixture.Stock.ToJson(), []);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, BUNDLE));
+        fixture.Entry.StockSourceFolder = fixture.Install;
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id));
+        Assert.That(failure.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        fixture.Entry.StockSourceFolder = fixture.StockRoot;
+        var source = await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id);
+        Assert.That(source.Root, Is.EqualTo(fixture.StockRoot));
+        fixture.Steam.VerifyNoOtherCalls();
+    }
+
     private static Fixture Create()
     {
         var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
@@ -504,6 +521,12 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(messages, Has.Some.Contains("MiB is available."));
         Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()), Is.EqualTo(new[] { "release.json" }));
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+
+        fixture.Entry.KeepStockBackup = false;
+        var prepared = await fixture.Preparation.FetchSelectedPlanWithBackupAsync(plan, fixture.Entry.Id, CancellationToken.None,
+            (_, _) => { }, message => messages.Add(message.English));
+        Assert.That(prepared.Target.PreparedArchive, Is.Null);
+        AssertTree(fixture.Fs, prepared.Target.SourceRoot, fixture.Target);
     }
 
     /// <summary>

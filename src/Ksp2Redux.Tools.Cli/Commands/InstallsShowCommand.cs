@@ -40,6 +40,8 @@ public sealed class InstallsShowCommand : ReduxCommand<InstallsShowSettings>
                 channel = entry.ReleaseChannel,
                 launchArguments = entry.LaunchArguments,
                 graphicsJobs = !entry.DisableGraphicsJobs,
+                keepStockBackup = entry.KeepStockBackup,
+                stockSource = entry.StockSourceFolder,
                 steamLaunch = entry.LaunchThroughSteam,
                 steamAppId = entry.SteamAppId,
             },
@@ -54,6 +56,8 @@ public sealed class InstallsShowCommand : ReduxCommand<InstallsShowSettings>
                 Row(context, "channel", ReleaseChannels.DisplayName(entry.ReleaseChannel));
                 var arguments = string.IsNullOrWhiteSpace(entry.LaunchArguments) ? "(none)" : entry.LaunchArguments;
                 Row(context, "launch args", steamLaunchApplies && entry.LaunchThroughSteam ? $"{arguments} (not used while launching via Steam)" : arguments);
+                Row(context, "keep stock backup", entry.KeepStockBackup ? "on" : "off");
+                if (entry.StockSourceFolder is { } source) Row(context, "stock source", source);
                 Row(context, "graphics jobs", entry.DisableGraphicsJobs ? "off" : "on");
                 Row(context, "steam launch", !steamLaunchApplies ? "not used on macOS"
                     : entry.LaunchThroughSteam ? $"on (app {entry.SteamAppId})" : "off");

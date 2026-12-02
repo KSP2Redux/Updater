@@ -260,8 +260,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             }
             var source = ReleaseManifestValidator.GetPrepatchBaseline(descriptor) is { } prepatch
                 ? await PreparePrepatchSourceAsync(descriptor, prepatch,
-                    ReleaseRecipePipeline.GetRecipeInputContract(stock.Manifest, prepatch, retention?.Paths), stockPreparation, ct, reportPreparation)
-                : await SelectBaselineAsync(descriptor.Baselines, ct, stock.Manifest, retention?.Paths, reportPreparation);
+                    ReleaseRecipePipeline.GetRecipeInputContract(stock.Manifest, prepatch, retention?.Paths), stockPreparation, ct, reportPreparation, installationId)
+                : await SelectBaselineAsync(descriptor.Baselines, ct, stock.Manifest, retention?.Paths, reportPreparation, installationId);
             try
             {
                 return await PrepareArtifactAsync(release, stock, source, markerBytes, downloadProgress, ct,
@@ -635,7 +635,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         try
         {
             using FileSystemStream lease = Lease();
-            var prepared = await SelectBaselineAsync([selected], ct);
+            var prepared = await SelectBaselineAsync([selected], ct, installationId: installationId);
             return new FullSourceStockPreparation(prepared.Contract, prepared.Root, Ownership(prepared.Contract, entry),
                 entry.FullSourceRetainedUnownedFiles.ToArray(), entry.FullSourceUnownedDirectories.ToArray(), entry.Id,
                 Identity(authority!), authority!.Feed.SnapshotAuthority());
@@ -713,7 +713,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             throw new InvalidDataException("Initial stock ownership differs from its trusted contract.");
         string install = InstallRoot(entry);
         bool installedSource = CanUseInstalledStock(preparation.Stock) && preparation.SourceRoot == install;
-        if (!installedSource && preparation.SourceRoot != BaselineRoot(preparation.Stock))
+        if (!installedSource && preparation.SourceRoot != BaselineRoot(preparation.Stock) && preparation.SourceRoot != entry.StockSourceFolder)
             throw new InvalidDataException("Stock source is outside its controlled baseline cache.");
         if (!await TreeMatchesAsync(preparation.SourceRoot, preparation.Stock, ct) ||
             (!installedSource && !await TreeMatchesAsync(install, preparation.CurrentOwned, ct)))
@@ -804,9 +804,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     internal async Task<RecipeSource> SelectBaselineAsync(IReadOnlyList<FullSourceBaselineDefinition> definitions,
         CancellationToken ct, ReleaseRecipeManifest? recipe = null, IReadOnlySet<string>? retainedTargetPaths = null,
-        Action<LogMessage>? reportPreparation = null)
+        Action<LogMessage>? reportPreparation = null, Guid? installationId = null)
     {
-        RecipeSource source = await SelectVerifiedBaselineAsync(definitions, ct, recipe, retainedTargetPaths, reportPreparation);
+        RecipeSource source = await SelectVerifiedBaselineAsync(definitions, ct, recipe, retainedTargetPaths, reportPreparation, installationId);
         // A complete cached tree proves the contract, so the tree an earlier build kept for it is no longer needed.
         if (!source.Projected && source.Root == BaselineRoot(source.Contract))
             PruneSupersededBaselines(source.Contract);
@@ -814,8 +814,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     private async Task<RecipeSource> SelectVerifiedBaselineAsync(IReadOnlyList<FullSourceBaselineDefinition> definitions,
-        CancellationToken ct, ReleaseRecipeManifest? recipe, IReadOnlySet<string>? retainedTargetPaths, Action<LogMessage>? reportPreparation)
+        CancellationToken ct, ReleaseRecipeManifest? recipe, IReadOnlySet<string>? retainedTargetPaths, Action<LogMessage>? reportPreparation, Guid? installationId)
     {
+        var profile = installationId is { } id ? Entry(id) : null;
         InvalidDataException? archiveCoverageFailure = null;
         bool windows = _os.IsWindows();
         ReleaseRecipeManifest? stockRecipe = windows ? recipe : null;
@@ -825,6 +826,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             // Patch staging needs only the recipe inputs. Stock ownership and backup preparation still use the full tree.
             var inputs = stockRecipe is null ? stock : ReleaseRecipePipeline.GetRecipeInputContract(stockRecipe, stock, retainedTargetPaths);
             bool projected = stockRecipe is not null;
+            if (profile?.StockSourceFolder is { } chosen && _fs.Path.IsPathFullyQualified(chosen))
+            {
+                _paths.ValidateControlledPath(chosen);
+                if (await TreeMatchesAsync(chosen, inputs, ct))
+                    return new RecipeSource(stock, chosen, Projected: projected);
+            }
             string root = BaselineRoot(stock);
             // A tree an earlier build kept for this contract moves into place before anything needs the space to copy it.
             if (await AdoptSupersededBaselineAsync(stock, inputs, root, ct))
@@ -959,6 +966,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                     return new RecipeSource(stock, root);
             }
         }
+        if (profile is { KeepStockBackup: false } || profile?.StockSourceFolder is not null)
+            throw MissingStockSource(profile.Id);
         if (archiveCoverageFailure is not null)
             ExceptionDispatchInfo.Capture(archiveCoverageFailure).Throw();
         // Exhaust reusable bytes before invoking a signed-in storefront download.
@@ -973,7 +982,16 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 throw new InvalidDataException("Steam download differs from the publisher-pinned complete stock contract.");
             return new RecipeSource(stock, root);
         }
+        if (profile is not null)
+            throw MissingStockSource(profile.Id);
         throw new InvalidDataException("No supported complete baseline is available from verified local files, a full archive or configured Steam depot selectors.");
+    }
+
+    internal static InvalidDataException MissingStockSource(Guid id)
+    {
+        var error = new InvalidDataException("A matching stock KSP2 folder is required. Choose a stock installation or download it from Steam.");
+        error.Data["MissingStockSource"] = id;
+        return error;
     }
 
     private StockBaselineManifest StockArchiveContract(string archive, StockBaselineManifest expected, CancellationToken ct)

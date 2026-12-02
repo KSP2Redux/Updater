@@ -127,9 +127,9 @@ public partial class InstallTransactionEngine
         // A complete receipt grants no new deletion, so avoid hashing a stock-sized archive again.
         // Every path that can still delete payloads below holds the exact archive read-only.
         bool completionExists = Exists(completePath);
-        if (!completionExists)
+        if (!completionExists && plan.HasArchive)
             progress?.Invoke("Cleanup files checked. Rechecking the recovery ZIP before removal...");
-        using FileSystemStream? archive = completionExists ? null : OpenVerifiedArchive(plan, ct);
+        using FileSystemStream? archive = completionExists || !plan.HasArchive ? null : OpenVerifiedArchive(plan, ct);
         if (completionExists)
         {
             Safe(completePath);

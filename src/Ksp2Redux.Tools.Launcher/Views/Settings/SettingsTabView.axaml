@@ -238,6 +238,8 @@
 						<CheckBox Grid.Column="1" HorizontalAlignment="Left"
 						          IsChecked="{Binding SelectedInstall.DisableGraphicsJobs, Mode=TwoWay}" />
 					</Grid>
+					<CheckBox IsVisible="{Binding HasSelectedInstall}" Content="{loc:T Settings.StockBackup.Label}"
+					          ToolTip.Tip="{loc:T Settings.StockBackup.Tooltip}" IsChecked="{Binding SelectedInstall.KeepStockBackup, Mode=TwoWay}" />
 
 					<Separator Margin="0" IsVisible="{Binding HasSelectedInstall}" />
 

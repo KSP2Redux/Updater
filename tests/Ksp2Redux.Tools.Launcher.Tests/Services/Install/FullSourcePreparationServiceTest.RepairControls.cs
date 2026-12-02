@@ -66,11 +66,41 @@ public partial class FullSourcePreparationServiceTest
             ButtonEnum.Ok, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Once);
     }
 
+    [AvaloniaTest]
+    public async Task RepairPromptsForStockAndRetriesSameInstall()
+    {
+        foreach (var choice in new[] { ButtonResult.Yes, ButtonResult.No, ButtonResult.Cancel })
+            await CheckStockPromptAsync(choice);
+    }
+
+    private static async Task CheckStockPromptAsync(ButtonResult choice)
+    {
+        var folders = new Mock<ISteamDialogService>();
+        bool download = choice == ButtonResult.No;
+        folders.Setup(dialog => dialog.PickStockSourceAsync(download)).ReturnsAsync("chosen-stock");
+        var (fixture, home, _, _, messages, plans, _) = await RepairControlsAsync(true, folders.Object);
+        messages.Setup(service => service.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
+            ButtonEnum.YesNoCancel, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>())).ReturnsAsync(choice);
+        await home.RepairReduxCommand.ExecuteAsync(null);
+        if (choice == ButtonResult.Cancel)
+        {
+            folders.VerifyNoOtherCalls();
+            Assert.That(fixture.Entry.StockSourceFolder, Is.Null);
+            Assert.That(plans.Count, Is.EqualTo(1));
+            return;
+        }
+        folders.Verify(dialog => dialog.PickStockSourceAsync(download), Times.Once);
+        Assert.That(fixture.Entry.StockSourceFolder, Is.EqualTo("chosen-stock"));
+        Assert.That(plans.Count, Is.EqualTo(2));
+        Assert.That(plans.All(plan => plan.IsFullSourceRepair), Is.True);
+    }
+
     private static async Task<(Fixture Fixture, HomeTabViewModel Home, SettingsTabViewModel Settings,
         Mock<ITabNavigatorService> Navigator, Mock<IMessageBoxService> Messages, List<InstallPlan> Plans,
-        Mock<IGameProcessService> Processes)> RepairControlsAsync(bool installedAvailable)
+        Mock<IGameProcessService> Processes)> RepairControlsAsync(bool installedAvailable, ISteamDialogService? stockDialog = null)
     {
         Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = stockDialog is null;
         var target = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
         var stock = await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, CancellationToken.None);
         var coordinator = fixture.Coordinator();
@@ -98,14 +128,15 @@ public partial class FullSourcePreparationServiceTest
                 It.IsAny<Action<long, long>>(), It.IsAny<Action<int, int>>(), It.IsAny<CancellationToken>(), It.IsAny<Action<InstallPhaseProgress>?>()))
             .Callback((InstallPlan plan, string _, Action<LogMessage> _, Action<long, long> _, Action<int, int> _, CancellationToken _, Action<InstallPhaseProgress>? _) =>
                 applied.Add(plan))
-            .Returns(Task.CompletedTask);
+            .Returns(() => stockDialog is not null && applied.Count == 1
+                ? Task.FromException(FullSourcePreparationService.MissingStockSource(fixture.Entry.Id)) : Task.CompletedTask);
         var messages = new Mock<IMessageBoxService>();
         var processes = new Mock<IGameProcessService>();
         var navigation = new Mock<ITabNavigatorService>();
         IInstallationStateService state = services.GetRequiredService<IInstallationStateService>();
         var home = new HomeTabViewModel(installs, fixture.Configuration.Object, feeds, planService.Object,
             Mock.Of<IUpdateService>(), fixture.Os.Object, messages.Object, services.GetRequiredService<IEnvironmentProvider>(),
-            fixture.Fs, Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), processes.Object, state);
+            fixture.Fs, Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), processes.Object, state, steamDialogs: stockDialog);
         home.SelectedVersion = new GameVersionViewModel(feed.GetAllVersions().Single(version => version.BuildNumber == "201"));
         home.RefreshMainButtonState();
         var settings = new SettingsTabViewModel(fixture.Fs, fixture.Configuration.Object, installs, navigation.Object, home,
