@@ -3,7 +3,6 @@ using Ksp2Redux.Tools.Common.Services;
 using System.IO.Abstractions;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
 using Testably.Abstractions;
@@ -19,7 +18,8 @@ public partial class StockArchive
     {
         const FileOptions options = FileOptions.Asynchronous | FileOptions.SequentialScan;
         handle = null;
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && _fileSystem is RealFileSystem &&
+        if ((RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) &&
+            _fileSystem is RealFileSystem &&
             _zipFileService.GetType() == typeof(Services.ZipFileService) &&
             expected.Files.Count >= ARCHIVE_READERS && expected.TotalBytes >= PARALLEL_ARCHIVE_MIN_BYTES)
         {
@@ -41,14 +41,13 @@ public partial class StockArchive
         CancellationToken ct)
     {
         using var timing = RecipePerformance.Measure("install-archive-entry-verify-total");
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && handle is not null &&
+        if (handle is not null &&
             await TryVerifyParallelAsync(input, handle, expected, ct).ConfigureAwait(false))
             return;
 
         await VerifyAsync((Stream)input, expected, ct).ConfigureAwait(false);
     }
 
-    [SupportedOSPlatform("windows")]
     private async Task<bool> TryVerifyParallelAsync(FileSystemStream input, SafeFileHandle original,
         StockBaselineManifest expected, CancellationToken ct)
     {
@@ -68,7 +67,9 @@ public partial class StockArchive
                 ct.ThrowIfCancellationRequested();
                 // Each cursor opens the object pinned by the original read-only handle. A changed path
                 // cannot supply a different ZIP to one reader while another reader checks the manifest.
-                SafeFileHandle reader = ReOpenFile(original, 0x80000000, 1, 0x08000000);
+                SafeFileHandle? reader = ReopenArchiveReader(original);
+                if (reader is null)
+                    return false;
                 handles.Add(reader);
                 if (reader.IsInvalid)
                     return false;
@@ -100,6 +101,26 @@ public partial class StockArchive
         {
             foreach (SafeFileHandle handle in handles)
                 handle.Dispose();
+        }
+    }
+
+    private SafeFileHandle? ReopenArchiveReader(SafeFileHandle original)
+    {
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            return ReOpenFile(original, 0x80000000, 1, 0x08000000);
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            return null;
+
+        try
+        {
+            // The caller holds the original read-only stream open until all readers finish.
+            string descriptor = $"/proc/self/fd/{original.DangerousGetHandle()}";
+            return _fileSystem.File.OpenHandle(descriptor, FileMode.Open, FileAccess.Read, FileShare.Read,
+                FileOptions.SequentialScan);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 

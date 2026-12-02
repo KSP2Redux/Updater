@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Abstractions;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -872,7 +873,24 @@ public partial class ReleaseRecipePipeline
                 throw new InvalidDataException("Release tree directory permissions differ from its contract.");
         }
         using var files = progressPhase is null ? null : new FileWorkProgress(progressPhase, contract.Files.Count);
+        if (progressPhase is not null && _fileSystem is RealFileSystem && contract.Files.Count >= 64)
+        {
+            try
+            {
+                Parallel.ForEach(contract.Files, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
+                    VerifyFile);
+            }
+            catch (AggregateException failure)
+            {
+                var failures = failure.Flatten().InnerExceptions;
+                ExceptionDispatchInfo.Capture(failures.FirstOrDefault(error => error is not OperationCanceledException) ?? failures[0]).Throw();
+            }
+            return;
+        }
         foreach (var file in contract.Files)
+            VerifyFile(file);
+
+        void VerifyFile(StockBaselineFile file)
         {
             ct.ThrowIfCancellationRequested();
             using var item = files?.BeginFile() ?? default;

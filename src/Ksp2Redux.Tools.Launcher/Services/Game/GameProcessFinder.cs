@@ -1,14 +1,53 @@
 using System.Diagnostics;
+using System.IO.Abstractions;
+using System.Text;
 using Ksp2Redux.Tools.Launcher.Models;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Game;
 
 /// <summary>
-/// Finds KSP2 running under Wine on macOS.
+/// Finds KSP2 running through Wine or Proton.
 /// </summary>
 // Under Wine every process is named "wine" to .NET, but ps reports the Windows program as the command.
 public static class GameProcessFinder
 {
+    internal static IReadOnlyList<int> FindUnderProton(IFileSystem fileSystem)
+    {
+        List<int> found = [];
+        var argv = new byte[4096];
+        foreach (string directory in fileSystem.Directory.EnumerateDirectories("/proc"))
+        {
+            if (!int.TryParse(fileSystem.Path.GetFileName(directory), out int pid))
+                continue;
+            try
+            {
+                using Stream input = fileSystem.File.OpenRead(fileSystem.Path.Combine(directory, "cmdline"));
+                int length = 0;
+                while (length < argv.Length)
+                {
+                    int read = input.Read(argv, length, argv.Length - length);
+                    if (read == 0)
+                        break;
+                    int separator = Array.IndexOf(argv, (byte)0, length, read);
+                    if (separator >= 0)
+                    {
+                        // Unity can rename its main thread after Wine has started the Windows executable.
+                        string command = Encoding.UTF8.GetString(argv, 0, separator);
+                        if (IsGameCommand(command))
+                            found.Add(pid);
+                        break;
+                    }
+                    length += read;
+                }
+            }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+            {
+                // A process can exit during inspection, and other accounts may be hidden.
+            }
+        }
+        return found;
+    }
+
     /// <summary>
     /// Lists the ids of running KSP2 processes, read from ps.
     /// </summary>
@@ -54,8 +93,7 @@ public static class GameProcessFinder
             }
 
             var command = line[split..].Trim();
-            var name = command[(command.LastIndexOfAny(['/', '\\']) + 1)..];
-            if (string.Equals(name, Ksp2Install.KSP2_EXE_NAME, StringComparison.OrdinalIgnoreCase))
+            if (IsGameCommand(command))
             {
                 found.Add(pid);
             }
@@ -63,4 +101,7 @@ public static class GameProcessFinder
 
         return found;
     }
+
+    private static bool IsGameCommand(string command) => command.AsSpan(command.LastIndexOfAny(['/', '\\']) + 1)
+        .Equals(Ksp2Install.KSP2_EXE_NAME, StringComparison.OrdinalIgnoreCase);
 }

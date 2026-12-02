@@ -1087,6 +1087,15 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             managedInstall ? ManagedFileMismatch(message) : new InvalidDataException(message);
     }
 
+    internal void PreflightInitialInstall(Guid id, string expectedRoot, FullSourceStockPreparation stock,
+        StockBaselineManifest target, CancellationToken ct)
+    {
+        Ksp2InstallEntry entry = Entry(id, expectedRoot);
+        if (_os.IsLinux() && !target.HasUnixMetadata)
+            stock = AddStockPermissions(entry, stock, ct);
+        VerifyDirectoryCollisions(Root(entry), stock.CurrentOwned, target, GetReleasedStockUnownedDirectories(entry, stock), ct);
+    }
+
     private void VerifyCollisions(Catalog catalog, StockBaselineManifest current, StockBaselineManifest target, CancellationToken ct)
     {
         if (_os.IsLinux())
@@ -1098,30 +1107,43 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             }
         }
         var currentFiles = current.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
-        var currentDirectories = current.Directories.ToHashSet(StringComparer.Ordinal);
         var retained = catalog.RetainedFiles.ToHashSet(StringComparer.Ordinal);
-        var unownedDirectories = catalog.UnownedDirectories.ToHashSet(StringComparer.Ordinal);
+        var listings = _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
         foreach (StockBaselineFile file in target.Files.Where(file => !currentFiles.Contains(file.Path)))
         {
+            ct.ThrowIfCancellationRequested();
             string path = At(catalog.InstallRoot, file.Path);
-            _engine.ValidateControlledPath(path);
             if (retained.Contains(file.Path))
             {
-                if (ObserveFile(path, file.Path, ct, file.UnixMode) != file)
+                if (ObserveFile(path, file.Path, ct, file.UnixMode, listings) != file)
                     throw new InvalidDataException("An explicitly retained unowned target differs from its contract.");
             }
-            else if (Exists(path))
+            else
             {
-                throw new InvalidDataException($"The target collides with unowned file '{file.Path}'. Its bytes were preserved. " +
-                    "Legacy installer additions require an independently published legacy ownership contract.");
+                if (listings is null)
+                    _engine.ValidateControlledPath(path);
+                else
+                    _engine.ValidateNewManifestFilePath(path, listings);
+                if (Exists(path))
+                    throw new InvalidDataException($"The target collides with unowned file '{file.Path}'. Its bytes were preserved. " +
+                        "Legacy installer additions require an independently published legacy ownership contract.");
             }
         }
+        VerifyDirectoryCollisions(catalog.InstallRoot, current, target, catalog.UnownedDirectories, ct);
+    }
+
+    private void VerifyDirectoryCollisions(string root, StockBaselineManifest current, StockBaselineManifest target,
+        IReadOnlyList<string> unownedDirectories, CancellationToken ct)
+    {
+        var currentDirectories = current.Directories.ToHashSet(StringComparer.Ordinal);
+        var retained = unownedDirectories.ToHashSet(StringComparer.Ordinal);
         foreach (string directory in target.Directories.Where(path => !currentDirectories.Contains(path)))
         {
-            string path = At(catalog.InstallRoot, directory);
+            ct.ThrowIfCancellationRequested();
+            string path = At(root, directory);
             _engine.ValidateControlledPath(path);
-            if (Exists(path) && !unownedDirectories.Contains(directory))
-                throw new InvalidDataException("The target collides with an unowned directory lacking an explicit retention policy.");
+            if (Exists(path) && (!_fs.Directory.Exists(path) || !retained.Contains(directory)))
+                throw new InvalidDataException($"The target collides with an unowned directory path '{directory}' lacking an explicit retention policy.");
         }
     }
 

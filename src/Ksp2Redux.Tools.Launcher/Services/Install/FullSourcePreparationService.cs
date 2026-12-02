@@ -155,8 +155,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         FetchSelectedPlanCoreAsync(plan, installationId, hasCatalog, installedRelease, ct, downloadProgress, reportPreparation, false);
 
     internal Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanWithBackupAsync(
-        InstallPlan plan, Guid installationId, CancellationToken ct, Action<long, long> downloadProgress, Action<LogMessage> reportPreparation) =>
-        FetchSelectedPlanCoreAsync(plan, installationId, false, null, ct, downloadProgress, reportPreparation, true);
+        InstallPlan plan, Guid installationId, CancellationToken ct, Action<long, long> downloadProgress, Action<LogMessage> reportPreparation,
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null) =>
+        FetchSelectedPlanCoreAsync(plan, installationId, false, null, ct, downloadProgress, reportPreparation, true, preflight);
 
     internal async Task VerifySelectedPlanAsync(InstallPlan plan, CancellationToken ct)
     {
@@ -171,11 +172,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanCoreAsync(
         InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
-        CancellationToken ct, Action<long, long>? downloadProgress, Action<LogMessage>? reportPreparation, bool prepareBackup)
+        CancellationToken ct, Action<long, long>? downloadProgress, Action<LogMessage>? reportPreparation, bool prepareBackup,
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null)
     {
         AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
         if (!hasCatalog)
-            return await PrepareInitialInstallAsync(release, installationId, ct, downloadProgress, reportPreparation, prepareBackup);
+            return await PrepareInitialInstallAsync(release, installationId, ct, downloadProgress, reportPreparation, prepareBackup, preflight);
         if (plan.IsFullSourceRepair)
             return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, repair: true, reportPreparation: reportPreparation), null);
         return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, installedRelease, reportPreparation: reportPreparation), null);
@@ -193,12 +195,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation Stock)> PrepareInitialInstallAsync(
         AuthorityRelease release, Guid installationId, CancellationToken ct, Action<long, long>? downloadProgress,
-        Action<LogMessage>? reportPreparation = null, bool prepareBackup = false)
+        Action<LogMessage>? reportPreparation = null, bool prepareBackup = false,
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null)
     {
         reportPreparation?.Invoke(Loc.Message("Install.Preparation.CheckingStock"));
         FullSourceStockPreparation stock;
         using (RecipePerformance.Measure("install-stock-admission"))
             stock = await PrepareStockAsync(installationId, [release], ct);
+        preflight?.Invoke(stock, StockBaselineManifest.FromJson(release.Descriptor.TargetManifest));
         return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, stockPreparation: stock, reportPreparation: reportPreparation, prepareBackup: prepareBackup), stock);
     }
 

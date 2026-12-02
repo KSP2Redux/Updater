@@ -177,11 +177,12 @@ public partial class FullSourceInstallationServiceTest
         Preserved(fixture);
     }
 
-    [TestCase(true, false)]
-    [TestCase(true, true)]
-    [TestCase(false, false)]
+    [TestCase(true, false, false)]
+    [TestCase(true, true, false)]
+    [TestCase(true, false, true)]
+    [TestCase(false, false, false)]
     public async Task StockHandoff_LearnedDirectoriesAreReusableOnlyByTheOriginalInstallation(bool sameProfile,
-        bool configureCaseAlias)
+        bool configureCaseAlias, bool parkArchive)
     {
         Fixture fixture = Create();
         const string releaseFile = "Redux/managed.bin";
@@ -204,6 +205,12 @@ public partial class FullSourceInstallationServiceTest
 
         await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, releaseFile)), Is.False);
+        if (parkArchive)
+        {
+            string storage = fixture.Fs.Path.Combine(fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+            string archive = fixture.Fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Single();
+            fixture.Fs.File.Move(archive, fixture.Fs.Path.Combine(fixture.Root, "parked-stock.zip"));
+        }
 
         if (sameProfile)
         {
@@ -215,6 +222,7 @@ public partial class FullSourceInstallationServiceTest
                     .Returns(Task.CompletedTask);
                 reinstall = fixture with { Stock = stock };
             }
+            reinstall.Service().PreflightInitialInstall(reinstall.Entry.Id, reinstall.Install, reinstall.Stock, manifest, CancellationToken.None);
             await Apply(reinstall, target: target);
             Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, releaseFile)), Is.EqualTo(releaseContents));
         }
@@ -223,6 +231,9 @@ public partial class FullSourceInstallationServiceTest
             // A separate profile must make its own decision about the occupied path.
             var newEntry = new Ksp2InstallEntry { ExePath = fixture.Entry.ExePath };
             fixture.Configuration.Config.Ksp2Installs = [newEntry];
+            var preflight = Assert.Throws<InvalidDataException>(() => fixture.Service().PreflightInitialInstall(newEntry.Id,
+                fixture.Install, fixture.Stock, manifest, CancellationToken.None));
+            Assert.That(preflight!.Message, Does.Contain("'Redux'"));
             var failure = await Assert.ThrowsAsync<InvalidDataException>(() => Apply(fixture with { Entry = newEntry }, target: target));
             Assert.That(failure?.Message, Does.Contain("unowned directory"));
             Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, releaseFile)), Is.False);

@@ -917,7 +917,7 @@ public class StockArchiveTest
 
     /// <summary>Large native backups retain exact entry checks and release all readers after a failure.</summary>
     /// <returns>The test task.</returns>
-    [Test, Platform("Win")]
+    [Test, Platform("Win,Linux")]
     public async Task NativeLargeArchive_VerifiesPinAndRejectsChangedEntry()
     {
         var fs = new RealFileSystem();

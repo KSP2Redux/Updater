@@ -81,9 +81,9 @@ public partial class InstallTransactionEngine
         Safe(path, listings);
     }
 
-    /// <summary>Validate a new file path in a private stage populated from a case-unique manifest.</summary>
-    /// <remarks>The stage must be exclusive to the caller. Only create each manifested name once,
-    /// without overwriting, and verify the finished stage with fresh listings.</remarks>
+    /// <summary>Validate a prospective file path against a case-unique manifest and stable parent entries.</summary>
+    /// <remarks>Exclude writers for the check. When populating a private stage, only create each
+    /// manifested name once, without overwriting, and verify the finished stage with fresh listings.</remarks>
     /// <param name="path">The canonical absolute path of the file to create.</param>
     /// <param name="listings">Directory listings used only during this stage's creation.</param>
     public void ValidateNewManifestFilePath(string path, StablePathListings listings)

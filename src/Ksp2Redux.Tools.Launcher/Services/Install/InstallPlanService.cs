@@ -147,8 +147,9 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 return;
             }
             var (prepared, stock) = !hasCatalog && preparation is FullSourcePreparationService production &&
-                                    fullSource is FullSourceInstallationService
-                ? await production.FetchSelectedPlanWithBackupAsync(installPlan, entry.Id, ct, downloadProgress, log)
+                                    fullSource is FullSourceInstallationService coordinator
+                ? await production.FetchSelectedPlanWithBackupAsync(installPlan, entry.Id, ct, downloadProgress, log,
+                    (original, target) => coordinator.PreflightInitialInstall(entry.Id, install, original, target, ct))
                 : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log);
             try
             {
