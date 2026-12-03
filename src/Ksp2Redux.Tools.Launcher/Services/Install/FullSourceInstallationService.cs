@@ -5,6 +5,7 @@ using System.Text;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Game;
@@ -284,7 +285,17 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             RemoveLegacyConversionArtifact(root, "Redux");
         foreach (string relative in new[] { "pm_cache", "prepatched.nodelete", "pm_summary.log" })
             RemoveLegacyConversionArtifact(root, relative);
-        var (target, stock) = await prepare();
+        FullSourcePreparedTarget target;
+        FullSourceStockPreparation? stock;
+        try
+        {
+            (target, stock) = await prepare();
+        }
+        catch (InsufficientDiskSpaceException failure)
+        {
+            // Callers report this type as an install that was never touched, and the legacy uninstall above already ran.
+            throw failure.ToLogMessage().ToException(message => new IOException(message, failure));
+        }
         if (stock is null || stock.ExistingArchive is not null || stock.SourceRoot != root)
             throw new InvalidDataException(Localization.LocalizationService.Default["Install.LegacyStockVerificationFailed"]);
         try
