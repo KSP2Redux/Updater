@@ -93,6 +93,19 @@ public partial class InstallTransactionEngineTest
         Assert.That(events, Has.Exactly(1).EqualTo("Preparing the new installation and rollback files..."));
     }
 
+    [Test]
+    public void ArchiveFreeTransactionSkipsZipIntegrityProgress()
+    {
+        var (fs, original) = Fixture();
+        fs.File.Delete(fs.Path.Combine(INSTALL, "uninstall.zip"));
+        var plan = new InstallTransactionPlan(Guid.NewGuid(), INSTALL, SOURCE, WORK, original.Current,
+            original.Target, original.Stock, null, omitStockArchive: true);
+        var events = new List<string>();
+        Engine(fs).Apply(plan, progress: events.Add);
+        Assert.That(events, Does.Not.Contain("Checking zip integrity..."));
+        Assert.That(events, Does.Contain("Writing game files..."));
+    }
+
     private static (IFileSystem Fs, InstallTransactionPlan Plan) Fixture()
     {
         var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));

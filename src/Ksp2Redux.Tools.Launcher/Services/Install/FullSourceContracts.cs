@@ -329,6 +329,10 @@ public interface IFullSourceInstallationService
     /// <returns>The authenticated full-source release identity, or null before publication or after stock restoration.</returns>
     FullSourceReleaseIdentity? GetPublishedIdentity(Guid installationId);
 
+    /// <summary>Get the net changes in snapshot input bytes and live installation size when returning to stock.</summary>
+    (long SnapshotDelta, long InstallGrowth) EstimateStockHandoff(Guid installationId, string root, IReadOnlyList<string> ignoredDirectories);
+
+
     /// <summary>
     /// Read the boot.config settings of the committed release, which are published with its generation.
     /// </summary>

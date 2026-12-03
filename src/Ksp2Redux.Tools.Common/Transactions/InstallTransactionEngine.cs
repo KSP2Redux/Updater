@@ -135,7 +135,8 @@ public partial class InstallTransactionEngine
             throw new IOException("An active marker or stale transaction exists. Recover it explicitly first.");
         // Tracked phases report their own start through the install clock.
         var untrackedProgress = InstallProgressClock.Current is null ? progress : null;
-        untrackedProgress?.Invoke("Checking zip integrity...");
+        if (plan.HasArchive)
+            untrackedProgress?.Invoke("Checking zip integrity...");
         using FileSystemStream? archive = plan.HasArchive ? OpenVerifiedArchive(plan, ct) : null;
         using StockArchive.PinnedEntries? stockSource = plan.UsesStockArchiveSource ? OpenStockEntries(plan, archive!, ct) : null;
         progress?.Invoke("Checking the current installation before staging...");

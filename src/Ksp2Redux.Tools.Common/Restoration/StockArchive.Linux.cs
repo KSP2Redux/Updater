@@ -86,13 +86,20 @@ public partial class StockArchive
     /// <param name="fileSystem">The canonical filesystem.</param>
     /// <param name="path">The exclusively controlled path with checked ancestors.</param>
     /// <param name="mode">The expected ordinary permission bits.</param>
+    /// <param name="externalStock">Accept the ordinary permissions of a read-only stock donor.</param>
     /// <returns>True if native metadata matches or the filesystem has no native Unix contract, false otherwise.</returns>
-    public static bool UnixPermissionsMatch(IFileSystem fileSystem, string path, int mode)
+    public static bool UnixPermissionsMatch(IFileSystem fileSystem, string path, int mode, bool externalStock = false)
     {
         if (fileSystem is not RealFileSystem || RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             return true;
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             throw new PlatformNotSupportedException("Unix permission metadata requires a verified host adapter.");
+        if (externalStock)
+        {
+            // A donor supplies bytes. Validate its native metadata but restore the catalog's ordinary permission bits.
+            ReadUnixPermissions(fileSystem, path);
+            return true;
+        }
         return LinuxModeMatches(path, mode);
     }
 

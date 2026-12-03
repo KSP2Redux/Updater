@@ -30,7 +30,7 @@ public partial class FullSourceInstallationService
             Overlaps(folder, Root(entry)) || !_fs.Directory.Exists(folder))
             throw FullSourcePreparationService.MissingStockSource(entry.Id);
         _engine.ValidateControlledPath(folder);
-        try { VerifyTree(folder, Manifest(catalog.Stock), ct); }
+        try { VerifyTree(folder, Manifest(catalog.Stock), ct, externalStock: true); }
         catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
         {
             throw FullSourcePreparationService.MissingStockSource(entry.Id);

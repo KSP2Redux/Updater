@@ -101,7 +101,7 @@ public partial class FullSourcePreparationServiceTest
         {
             PutLegacyBackup(fixture);
             fs.File.WriteAllText(At(fs, fixture.Install, WEM), "legacy sound bank");
-            Mock.Get(services.GetRequiredService<ICacheService>()).Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false))
+            Mock.Get(services.GetRequiredService<ICacheService>()).Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
                 .Callback(() =>
                 {
                     Put(fs, fixture.Install, WEM, stockFiles[WEM]);

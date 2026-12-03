@@ -154,7 +154,13 @@ public partial class FullSourceInstallationServiceTest
             assembly.Object, modules, zip, fixture.Space, downloads.Object, fixture.Configuration, state,
             fullSource: coordinator, preparation: fixture.Preparation.Object, bootConfig: boot);
 
+        const string livePreference = "Redux/Config/nested/player.json";
+        Put(fs, fixture.Install, livePreference, "older setting in stock snapshot");
+        const string deletedPreference = "Redux/Config/nested/deleted.json";
+        Put(fs, fixture.Install, deletedPreference, "removed by player after snapshot");
         InstallPlan legacyPlan = await InstallLegacyAsync();
+        fs.File.Delete(At(fs, fixture.Install, deletedPreference));
+        Put(fs, fixture.Install, livePreference, configContents);
         AssertLegacySnapshotText(staleFile, "stale content in the first legacy snapshot");
 
         var upgrade = new InstallPlan
@@ -172,6 +178,8 @@ public partial class FullSourceInstallationServiceTest
             .ReturnsAsync(() =>
             {
                 AssertStockBytes();
+                Assert.That(fs.File.Exists(At(fs, fixture.Install, deletedPreference)), Is.False);
+                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, livePreference)), Is.EqualTo(configContents));
                 Assert.That(fs.File.Exists(fixture.Archive), Is.False);
                 preparations++;
                 if (preparations is 1 or 3)
@@ -208,6 +216,14 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
 
         var fromOmni = v2Feed.GetPatchListToVersion(new GameVersion { VersionNumber = new Version(2, 0, 0, 1), BuildNumber = "200" }, v2Feed.GetAllVersions().Single(), true);
+        Put(fs, fixture.Install, "player-notes.txt", new string('x', 64 * 1024));
+        var disk = Mock.Get(fixture.Space);
+        string temp = fs.Path.GetTempPath();
+        disk.Setup(service => service.GetAvailableFreeSpace(temp)).Returns(512L * 1024 * 1024 + versionPatch.Size + 1);
+        await Assert.ThrowsAsync<InsufficientDiskSpaceException>(() => ApplyAsync(fromOmni));
+        AssertV3Bytes();
+        Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
+        disk.Setup(service => service.GetAvailableFreeSpace(temp)).Returns(long.MaxValue);
         if (removeBackup)
         {
             fs.File.Delete(fixture.Archive);

@@ -208,7 +208,7 @@ Uninstall restores and verifies the original stock generation. The coordinator m
 the pinned stock ZIP beside the game and retires its active catalog last, so the folder
 can launch stock or accept a legacy patch. The same profile, root and stock contract
 reuse that ZIP and the verified directory exclusions on the next full-source install.
-Selecting a legacy stable or snapshot release downloads its stock-based patch chain first, restores stock, then runs the legacy installer. When the Omni ZIP is absent, the launcher verifies a matching stock folder or offers to download one through Steam. The legacy prepatch creates its own uninstall snapshot. If the switch stops after stock restoration, select the same release again to finish.
+Selecting a legacy stable or snapshot release downloads its stock-based patch chain first, restores stock, then runs the legacy installer. When the Omni ZIP is absent, the launcher verifies a matching stock folder or offers to download one through Steam. The launcher checks space for the legacy uninstall snapshot before removing Omni. The legacy prepatch then creates that snapshot. If the switch stops after stock restoration, select the same release again to finish.
 
 If the process stops after moving the ZIP, `full-source recover` can complete the handoff.
 

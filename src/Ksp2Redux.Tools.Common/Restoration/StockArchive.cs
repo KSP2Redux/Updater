@@ -80,7 +80,7 @@ public partial class StockArchive
     /// Thrown when cancellation is requested before publication.
     /// </exception>
     public Task CreateAsync(string sourceRoot, string archivePath, StockBaselineManifest expected,
-        CancellationToken ct = default) => CreateCoreAsync(sourceRoot, archivePath, expected, false, ct, null);
+        CancellationToken ct = default) => CreateCoreAsync(sourceRoot, archivePath, expected, false, ct, null, false);
 
     /// <summary>
     /// Creates a verified stock archive at an absent destination and returns the byte pin captured before publication.
@@ -90,13 +90,14 @@ public partial class StockArchive
     /// <param name="expected">The independently supplied baseline contract.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <param name="progress">The optional phase and file progress receiver.</param>
+    /// <param name="externalStock">Read a donor whose ordinary permissions can differ from the stock contract.</param>
     /// <returns>The verified archive length and hash, with the publication path.</returns>
     public async Task<StockBaselineFile> CreateWithPinAsync(string sourceRoot, string archivePath,
-        StockBaselineManifest expected, CancellationToken ct = default, Action<string>? progress = null) =>
-        (await CreateCoreAsync(sourceRoot, archivePath, expected, true, ct, progress).ConfigureAwait(false))!;
+        StockBaselineManifest expected, CancellationToken ct = default, Action<string>? progress = null, bool externalStock = false) =>
+        (await CreateCoreAsync(sourceRoot, archivePath, expected, true, ct, progress, externalStock).ConfigureAwait(false))!;
 
     private async Task<StockBaselineFile?> CreateCoreAsync(string sourceRoot, string archivePath,
-        StockBaselineManifest expected, bool capturePin, CancellationToken ct, Action<string>? progress)
+        StockBaselineManifest expected, bool capturePin, CancellationToken ct, Action<string>? progress, bool externalStock)
     {
         using var timing = RecipePerformance.Measure("install-archive-create-total");
         byte[] manifestBytes = ValidateContract(expected);
@@ -142,14 +143,14 @@ public partial class StockArchive
                         foreach (string directory in expected.Directories)
                         {
                             if (expected.HasUnixMetadata)
-                                RequireNativeUnixMode(ContainedPath(root, directory), expected.UnixDirectoryModes[directory]);
+                                RequireNativeUnixMode(ContainedPath(root, directory), expected.UnixDirectoryModes[directory], externalStock);
                         }
                         var snapshots = new Dictionary<string, (long Length, DateTime LastWrite)>();
                         await WriteContentsAsync(archive, expected, manifestBytes, file =>
                         {
                             string path = ContainedPath(root, file.Path);
                             EnsureSafePath(path, false);
-                            RequireNativeUnixMode(path, file.UnixMode);
+                            RequireNativeUnixMode(path, file.UnixMode, externalStock);
                             var before = _fileSystem.FileInfo.New(path);
                             if (before.Length != file.Length)
                                 throw new InvalidDataException($"Source length differs from the baseline: '{file.Path}'.");
@@ -773,9 +774,9 @@ public partial class StockArchive
             _ = LinuxIdentity(fullPath);
     }
 
-    private void RequireNativeUnixMode(string path, int? mode)
+    private void RequireNativeUnixMode(string path, int? mode, bool externalStock = false)
     {
-        if (mode is not null && !UnixPermissionsMatch(_fileSystem, path, mode.Value))
+        if (mode is not null && !UnixPermissionsMatch(_fileSystem, path, mode.Value, externalStock))
             throw new InvalidDataException($"Unix permissions differ from the expected archive source: '{path}'.");
     }
 

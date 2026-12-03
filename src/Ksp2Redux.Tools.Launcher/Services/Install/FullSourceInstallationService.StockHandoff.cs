@@ -11,6 +11,25 @@ public partial class FullSourceInstallationService
     private const string RELEASED_STOCK_HEAD_SUFFIX = "-released-stock.json";
 
     /// <inheritdoc />
+    public (long SnapshotDelta, long InstallGrowth) EstimateStockHandoff(Guid installationId, string root,
+        IReadOnlyList<string> ignoredDirectories)
+    {
+        var entry = Entry(installationId, root);
+        using var lease = Lock(entry);
+        Catalog catalog = ReadPublished(entry);
+        var stock = Manifest(catalog.Stock);
+        var current = Manifest(catalog.Ownership);
+        var excluded = ignoredDirectories.Select(path => path.Replace('\\', '/') + "/").ToArray();
+        var retained = catalog.RetainedFiles.ToHashSet(StringComparer.Ordinal);
+        long IncludedBytes(IEnumerable<StockBaselineFile> files) =>
+            files.Where(file => !excluded.Any(prefix => file.Path.StartsWith(prefix, StringComparison.Ordinal)))
+                .Sum(file => file.Length);
+        var stockOwned = stock.Files.Where(file => !retained.Contains(file.Path)).ToArray();
+        return (IncludedBytes(stockOwned) - IncludedBytes(current.Files),
+            Math.Max(0, stockOwned.Sum(file => file.Length) - current.TotalBytes));
+    }
+
+    /// <inheritdoc />
     public async Task<FullSourceInstallationStatus> UninstallToStockAsync(Guid installationId, Action<string> log,
         CancellationToken ct, string expectedInstallRoot)
     {
@@ -211,6 +230,11 @@ public partial class FullSourceInstallationService
         var previousDirectories = (ReadReleasedStockHead(entry, contract)?.UnownedDirectories ?? [])
             .Concat(ReadReleasedStockHead(entry, contract, backupOmitted: true)?.UnownedDirectories ?? []);
         string root = Root(entry);
+        if (_fs.Directory.Exists(At(root, "Redux/Config")))
+        {
+            _engine.ValidateControlledPath(At(root, "Redux/Config"));
+            previousDirectories = previousDirectories.Concat(["Redux", "Redux/Config"]);
+        }
         string[] directories = previousDirectories.Where(path => _fs.Directory.Exists(At(root, path)))
             .Concat(configured).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
         ValidatePaths(directories, true);

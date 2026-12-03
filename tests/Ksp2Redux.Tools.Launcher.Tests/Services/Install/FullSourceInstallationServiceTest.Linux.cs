@@ -111,8 +111,25 @@ public partial class FullSourceInstallationServiceTest
                 Coordinator().UninstallToStockAsync(entry.Id, _ => { }, CancellationToken.None, game));
             Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(entry.Id));
             entry.StockSourceFolder = original;
+            string donorExe = fs.Path.Combine(original, Ksp2Install.KSP2_EXE_NAME);
+            StockArchive.ApplyUnixPermissions(fs, donorExe, 384);
+            StockArchive.ApplyUnixPermissions(fs, fs.Path.Combine(original, "KSP2_x64_Data"), 448);
+            string correct = fs.File.ReadAllText(donorExe);
+            fs.File.WriteAllText(donorExe, new string('x', correct.Length));
+            var wrong = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                Coordinator().UninstallToStockAsync(entry.Id, _ => { }, CancellationToken.None, game));
+            Assert.That(wrong!.Data["MissingStockSource"], Is.EqualTo(entry.Id));
+            fs.File.WriteAllText(donorExe, correct);
+
+            // Repair can also rebuild a manually removed ZIP from this same donor.
+            await Coordinator().ApplyAsync(entry.Id, stable, null, true, _ => { }, CancellationToken.None);
+            await new StockArchive(fs, new ZipFileService(fs)).VerifyAsync(archive, stock);
+            fs.File.Delete(archive);
             await Coordinator().UninstallToStockAsync(entry.Id, _ => { }, CancellationToken.None, game);
             Assert.That(Coordinator().HasCatalog(game), Is.False);
+            Assert.That(StockArchive.ReadUnixPermissions(fs, donorExe), Is.EqualTo(384));
+            Assert.That(StockArchive.ReadUnixPermissions(fs, entry.ExePath), Is.EqualTo(493));
+            Assert.That(StockArchive.ReadUnixPermissions(fs, fs.Path.Combine(game, "KSP2_x64_Data")), Is.EqualTo(493));
         }
         else
         {

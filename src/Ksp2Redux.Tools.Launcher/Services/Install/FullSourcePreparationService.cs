@@ -829,7 +829,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             if (profile?.StockSourceFolder is { } chosen && _fs.Path.IsPathFullyQualified(chosen))
             {
                 _paths.ValidateControlledPath(chosen);
-                if (await TreeMatchesAsync(chosen, inputs, ct))
+                if (await TreeMatchesAsync(chosen, inputs, ct, externalStock: true))
                     return new RecipeSource(stock, chosen, Projected: projected);
             }
             string root = BaselineRoot(stock);
@@ -1086,9 +1086,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             stock.HasUnixMetadata ? stock.UnixDirectoryModes : null);
     }
 
-    private async Task<bool> TreeMatchesAsync(string root, StockBaselineManifest manifest, CancellationToken ct)
+    private async Task<bool> TreeMatchesAsync(string root, StockBaselineManifest manifest, CancellationToken ct, bool externalStock = false)
     {
-        if (!TreeDirectoriesMatch(root, manifest, ct))
+        if (!TreeDirectoriesMatch(root, manifest, ct, externalStock))
             return false;
 
         using var files = new FileWorkProgress("Verifying local game files", manifest.Files.Count);
@@ -1105,7 +1105,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 if (Volatile.Read(ref mismatch) != 0)
                     return;
                 using var item = files.BeginFile();
-                if (!await MatchesAsync(At(root, file.Path), file, token, listings))
+                if (!await MatchesAsync(At(root, file.Path), file, token, listings, externalStock))
                     Volatile.Write(ref mismatch, 1);
                 item.Complete();
             });
@@ -1115,14 +1115,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         foreach (var file in manifest.Files)
         {
             using var item = files.BeginFile();
-            if (!await MatchesAsync(At(root, file.Path), file, ct))
+            if (!await MatchesAsync(At(root, file.Path), file, ct, externalStock: externalStock))
                 return false;
             item.Complete();
         }
         return true;
     }
 
-    private bool TreeDirectoriesMatch(string root, StockBaselineManifest manifest, CancellationToken ct)
+    private bool TreeDirectoriesMatch(string root, StockBaselineManifest manifest, CancellationToken ct, bool externalStock = false)
     {
         _paths.ValidateControlledPath(root);
         if (!_fs.Directory.Exists(root))
@@ -1134,14 +1134,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             _paths.ValidateControlledPath(path);
             if (!_fs.Directory.Exists(path))
                 return false;
-            if (manifest.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fs, path, manifest.UnixDirectoryModes[directory]))
+            if (manifest.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fs, path, manifest.UnixDirectoryModes[directory], externalStock))
                 return false;
         }
         return true;
     }
 
     private async Task<bool> MatchesAsync(string path, StockBaselineFile expected, CancellationToken ct,
-        InstallTransactionEngine.StablePathListings? listings = null)
+        InstallTransactionEngine.StablePathListings? listings = null, bool externalStock = false)
     {
         ct.ThrowIfCancellationRequested();
         if (listings is null)
@@ -1152,7 +1152,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             return false;
         await using var input = _fs.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, true);
         return Convert.ToHexString(await SHA256.HashDataAsync(input, ct)).Equals(expected.Sha256, StringComparison.OrdinalIgnoreCase) &&
-            (expected.UnixMode is null || StockArchive.UnixPermissionsMatch(_fs, path, expected.UnixMode.Value));
+            (expected.UnixMode is null || StockArchive.UnixPermissionsMatch(_fs, path, expected.UnixMode.Value, externalStock));
     }
 
     private async Task CopyFileAsync(string source, string destination, StockBaselineFile expected, CancellationToken ct)

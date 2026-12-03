@@ -39,6 +39,28 @@ public partial class FullSourceInstallationServiceTest
     }
 
     [Test]
+    public async Task MissingPinRepairCanRetryAfterArchivePublication()
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        fixture.Fs.File.Delete(fixture.Archive);
+        var missing = await Assert.ThrowsAsync<InvalidDataException>(() => Apply(fixture, initial: false, repair: true));
+        Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        var interrupted = fixture.Service((step, after) =>
+        {
+            if (step == "archive-create" && after)
+                throw new IOException("Stopped after publishing the replacement archive.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted, initial: false, repair: true));
+        Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)!.ArchiveFailure, Is.Null);
+        await Apply(fixture, initial: false, repair: true);
+        fixture.Fs.File.WriteAllText(fixture.Archive, "changed existing archive");
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, initial: false, repair: true));
+        Assert.That(fixture.Fs.File.ReadAllText(fixture.Archive), Is.EqualTo("changed existing archive"));
+    }
+
+    [Test]
     public async Task OptOutRetiresExistingArchiveOnlyAfterSuccessfulUpdate()
     {
         var fixture = Create();

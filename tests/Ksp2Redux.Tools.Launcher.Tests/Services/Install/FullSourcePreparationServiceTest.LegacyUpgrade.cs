@@ -23,7 +23,7 @@ public partial class FullSourcePreparationServiceTest
             .ThrowsAsync(new InvalidDataException("Publisher contract invalid."));
         using var services = (ServiceProvider)Services(fixture);
         var cache = Mock.Get(services.GetRequiredService<ICacheService>());
-        cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false)).Callback(() =>
+        cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false, true)).Callback(() =>
         {
             fixture.Fs.File.Delete(legacyFile);
             fixture.Fs.File.Delete(BackupPath(fixture));
@@ -50,7 +50,7 @@ public partial class FullSourcePreparationServiceTest
         using var services = (ServiceProvider)Services(fixture);
         var cache = Mock.Get(services.GetRequiredService<ICacheService>());
         bool uninstalled = false;
-        cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false)).Callback(() =>
+        cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false, true)).Callback(() =>
         {
             uninstalled = true;
             foreach (var file in fixture.Stock.Files)

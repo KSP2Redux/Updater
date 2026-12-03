@@ -1,6 +1,7 @@
 using System.IO.Abstractions;
 using System.Runtime.ExceptionServices;
 using Ksp2Redux.Tools.Common.Patching;
+using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
@@ -29,7 +30,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     IFullSourcePreparationService? preparation = null,
     ISaveBackupService? saveBackupService = null,
     IBootConfigSettingsService? bootConfig = null,
-    ILogService? diagnostics = null) : IInstallPlanService
+    ILogService? diagnostics = null, IOperatingSystemService? os = null) : IInstallPlanService
 {
     private const string EPIC_PREPATCH_NAME = "Ksp2Redux.Tools.Launcher.Prepatches.epic-prepatch.patch";
     private const string STEAM_PREPATCH_NAME = "Ksp2Redux.Tools.Launcher.Prepatches.steam-prepatch.patch";
@@ -142,7 +143,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     () =>
                     {
                         var uninstall = new InstallPlan();
-                        uninstall.Uninstall();
+                        uninstall.Uninstall(keepConfig: true);
                         return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
                     },
                     async () =>
@@ -207,7 +208,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     () =>
                     {
                         var uninstall = new InstallPlan();
-                        uninstall.Uninstall();
+                        uninstall.Uninstall(keepConfig: true);
                         return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
                     },
                     async () => (target, await preparation.FetchStockAsync(id, target, ct)), patchLog, ct, install);
@@ -242,7 +243,14 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             await Task.Run(() => installFileLockService.EnsureNoFilesInUse(install), ct);
         }
 
-        EnsureEnoughDiskSpace(installPlan, install, log);
+        (long SnapshotDelta, long InstallGrowth)? handoff = null;
+        Ksp2InstallEntry? managedEntry = null;
+        if (restoreStock)
+        {
+            managedEntry = launcherConfigService.Config.Ksp2Installs.Single(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install);
+            handoff = fullSource!.EstimateStockHandoff(managedEntry.Id, install, cacheService.IgnoredDirectories);
+        }
+        EnsureEnoughDiskSpace(installPlan, install, log, handoff: handoff);
         using var downloadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         var requestSteps = installPlan.Steps
@@ -278,12 +286,20 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             await EnsureNoFilesInUseAsync(install, log, ct);
         }
 
-        if (restoreStock)
+        if (managedEntry is not null)
         {
-            var entry = launcherConfigService.Config.Ksp2Installs.Single(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install);
-            await fullSource!.UninstallToStockAsync(entry.Id, patchLog, ct, install);
+            // Downloads may share the game volume. Check again while Omni is still intact.
+            EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true, handoff: handoff);
+            await fullSource!.UninstallToStockAsync(managedEntry.Id, patchLog, ct, install);
             installationStateService.EnsureLegacyMutationAllowed(install);
-            EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true);
+            try
+            {
+                EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true);
+            }
+            catch (InsufficientDiskSpaceException failure)
+            {
+                throw new IOException($"Stock has been restored. {failure.Message}", failure);
+            }
         }
 
         if (installPlan.Steps.Count > 0) BackUpSaves(install, log, ct);
@@ -298,14 +314,16 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             {
                 runStep: switch (step)
                 {
-                case UninstallStep:
+                case UninstallStep uninstall:
                     log(Loc.Message("Install.Uninstalling"));
+                    if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
+                        throw new CacheRestoreException(install, "uninstall.zip");
                     // The bundle folder is not in the snapshot, and the restore deletes the journal, so undo
                     // the bundle conversion first. A bundle it could not put back would stay converted for good
                     // once the journal is gone, so a failed revert stops here with the Redux install intact.
                     await RevertBundleConversion(install, log, ct);
                     mutationStarted = true;
-                    cacheService.RecursivelyRestoreCache(install);
+                    cacheService.RecursivelyRestoreCache(install, keepConfig: uninstall.KeepConfig);
                     restoredLegacySnapshot = true;
                     break;
                 case RevertToStockStep:
@@ -616,7 +634,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             .ToException(message => new InstallFailedException(message, original, rolledBack: false));
     }
 
-    private void EnsureEnoughDiskSpace(InstallPlan installPlan, string install, Action<LogMessage> log, bool downloadsComplete = false)
+    private void EnsureEnoughDiskSpace(InstallPlan installPlan, string install, Action<LogMessage> log, bool downloadsComplete = false,
+        (long SnapshotDelta, long InstallGrowth)? handoff = null)
     {
         var remotePatches = installPlan.DownloadRequests.ToList();
         if (!downloadsComplete && remotePatches.Count > 0)
@@ -638,16 +657,28 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         // The first prepatch on an install snapshots the whole directory into uninstall.zip alongside it,
         // so that needs to fit on the same drive too.
         bool needsCacheSnapshot = installPlan.Steps.Any(step => step is PrepatchStep) &&
-                                   !fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip"));
+                                   (handoff.HasValue || !fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")));
         if (needsCacheSnapshot)
         {
             long snapshotBytes = GetSnapshotSize(install, "", cacheService.IgnoredDirectories);
-            requiredBytes += snapshotBytes;
+            snapshotBytes = Math.Max(0, checked(snapshotBytes + (handoff?.SnapshotDelta ?? 0)));
+            requiredBytes = checked(requiredBytes + snapshotBytes);
             // The snapshot is built in the temp folder, usually on the system drive, before it moves beside the game.
-            EnsureVolumeSpace(fileSystem.Path.GetTempPath(), checked(snapshotBytes + DISK_SAFETY_BYTES), "Install.Disk.Temporary", log);
+            string temp = fileSystem.Path.GetTempPath();
+            long temporaryBytes = checked(snapshotBytes + DISK_SAFETY_BYTES);
+            if (handoff is { InstallGrowth: > 0 } estimate)
+            {
+                bool sameVolume = fileSystem is Testably.Abstractions.RealFileSystem && (os ?? new OperatingSystemService()).IsLinux()
+                    ? StockArchive.CanRenameOnLinux(fileSystem.Path.TrimEndingDirectorySeparator(temp), install)
+                    : string.Equals(fileSystem.Path.GetPathRoot(temp), fileSystem.Path.GetPathRoot(install), StringComparison.OrdinalIgnoreCase);
+                if (sameVolume)
+                    temporaryBytes = checked(temporaryBytes + estimate.InstallGrowth);
+            }
+            EnsureVolumeSpace(temp, temporaryBytes, "Install.Disk.Temporary", log);
         }
 
         requiredBytes = (long)(requiredBytes * RequiredSpaceSafetyMargin);
+        requiredBytes = checked(requiredBytes + (handoff?.InstallGrowth ?? 0));
         EnsureVolumeSpace(install, requiredBytes, "Install.Disk.Install", log);
     }
 

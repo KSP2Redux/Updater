@@ -295,7 +295,21 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         ct.ThrowIfCancellationRequested();
         string root = Root(entry);
         if (!preserveRedux)
-            RemoveLegacyConversionArtifact(root, "Redux");
+        {
+            string redux = At(root, "Redux");
+            string config = At(root, "Redux/Config");
+            if (_fs.Directory.Exists(config))
+            {
+                _engine.ValidateControlledPath(config);
+                foreach (string child in _fs.Directory.EnumerateFileSystemEntries(redux))
+                    if (!string.Equals(child, config, RootComparison))
+                        RemoveLegacyConversionArtifact(redux, _fs.Path.GetFileName(child));
+            }
+            else
+            {
+                RemoveLegacyConversionArtifact(root, "Redux");
+            }
+        }
         foreach (string relative in new[] { "pm_cache", "prepatched.nodelete", "pm_summary.log" })
             RemoveLegacyConversionArtifact(root, relative);
         FullSourcePreparedTarget target;
@@ -345,7 +359,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         using var timing = RecipePerformance.Measure("install-apply-total");
         EnsureMutationAllowed(entry);
         FullSourceInstallationStatus? reconciled = ReconcileLocked(entry);
-        if (reconciled?.ArchiveFailure is { } backupFailure && ReadCatalog(entry)?.Archive is not null)
+        bool repairMissingBackup = repair && reconciled?.ArchiveFailure is not null &&
+            ReadCatalog(entry)?.Archive is { } missing && !Exists(missing.Path);
+        if (!repairMissingBackup && reconciled?.ArchiveFailure is { } backupFailure && ReadCatalog(entry)?.Archive is not null)
             throw new IOException("The immutable original stock backup is unavailable or changed.", backupFailure);
         // Explicit repair preserves prior payloads instead of requiring the damaged generation to pass retirement.
         if (CanRetirePayloads && !repair)
@@ -447,6 +463,10 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             if (verifiedStage is null || !verifiedStage.ToJson().AsSpan().SequenceEqual(preparedLayout.ToJson()))
                 VerifyTree(target.SourceRoot, preparedLayout, ct, portableSource: portableLinuxRelease);
         }
+        Catalog previousCatalog = catalog;
+        // Only the durable pending repair clears the missing pin. Reconciliation can then adopt a newly verified ZIP.
+        if (repairMissingBackup)
+            catalog = catalog with { Archive = null, BackupOmitted = true, ExistingBackup = null, RecoverySources = null };
         bool omitBackup = !entry.KeepStockBackup;
         string? archiveSource = stock?.SourceRoot;
         if (!omitBackup && catalog.Archive is null && archiveSource is null && catalog.ExistingBackup is null)
@@ -471,7 +491,6 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         if (isInitialConversion)
             Write(HeadPath(entry), catalog, "catalog-initialize");
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-prepare");
-        Catalog previousCatalog = catalog;
         catalog = catalog with { Pending = operation.TransactionId };
         Write(HeadPath(entry), catalog, "catalog-pending", previousCatalog);
         try
@@ -958,7 +977,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             }
             else
             {
-                pin = await _archive.CreateWithPinAsync(source, path, expected, ct, log).ConfigureAwait(false);
+                pin = await _archive.CreateWithPinAsync(source, path, expected, ct, log,
+                    externalStock: !Overlaps(source, Root(entry)) && string.Equals(source, entry.StockSourceFolder, RootComparison)).ConfigureAwait(false);
             }
             _boundary?.Invoke("archive-create", true);
             log("The original stock recovery ZIP is verified and published.");
@@ -1069,7 +1089,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     internal static bool IsManagedFileMismatch(Exception failure) => failure.Data[MANAGED_FILE_MISMATCH] is true;
 
     private void VerifyTree(string root, StockBaselineManifest manifest, CancellationToken ct,
-        string phase = "Verifying files on disk", bool managedInstall = false, bool portableSource = false)
+        string phase = "Verifying files on disk", bool managedInstall = false, bool portableSource = false, bool externalStock = false)
     {
         if (_os.IsLinux() && !manifest.HasUnixMetadata && !portableSource)
             throw new InvalidDataException("Linux generation contracts require complete version-two Unix metadata.");
@@ -1081,7 +1101,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             _engine.ValidateControlledPath(path);
             if (!_fs.Directory.Exists(path))
                 throw Mismatch($"An expected generation directory is missing: '{directory}'.");
-            if (manifest.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fs, path, manifest.UnixDirectoryModes[directory]))
+            if (manifest.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fs, path, manifest.UnixDirectoryModes[directory], externalStock))
                 throw new InvalidDataException($"Generation directory permissions differ from their contract: '{directory}'.");
         }
         using var files = new FileWorkProgress(phase, manifest.Files.Count);
@@ -1117,6 +1137,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 cause.Data[MANAGED_FILE_MISMATCH] = true;
                 throw;
             }
+            if (externalStock)
+                actual = actual with { UnixMode = file.UnixMode };
             if (actual != file)
                 throw Mismatch($"Generation bytes differ from their independently expected contract: '{file.Path}'.");
             item.Complete();
