@@ -122,7 +122,12 @@ public partial class InstallTransactionEngine
     /// <exception cref="IOException">Thrown when locking, storage, native publication or journaling fails.</exception>
     /// <exception cref="OperationCanceledException">Thrown when cancellation is requested.</exception>
     public InstallTransactionResult Apply(InstallTransactionPlan plan, CancellationToken ct = default,
-        Action<string>? progress = null)
+        Action<string>? progress = null) => Apply(plan, ct, progress, null);
+
+    // Only a live Omni switch can supply the ownership manifest it hashed under its installation lease.
+    // Recovery and standalone transactions always verify their own starting bytes.
+    internal InstallTransactionResult Apply(InstallTransactionPlan plan, CancellationToken ct,
+        Action<string>? progress, StockBaselineManifest? verifiedCurrent)
     {
         ValidateRoots(plan, true);
         using FileSystemStream installationLock = AcquireLock(plan);
@@ -133,9 +138,9 @@ public partial class InstallTransactionEngine
         untrackedProgress?.Invoke("Checking zip integrity...");
         using FileSystemStream? archive = plan.HasArchive ? OpenVerifiedArchive(plan, ct) : null;
         using StockArchive.PinnedEntries? stockSource = plan.UsesStockArchiveSource ? OpenStockEntries(plan, archive!, ct) : null;
-        progress?.Invoke("Recovery ZIP verified. Checking current game files...");
+        progress?.Invoke("Checking the current installation before staging...");
         using (RecipePerformance.Measure("install-transaction-current-check"))
-            VerifyInitial(plan, ct);
+            VerifyInitial(plan, ct, verifiedCurrent);
         long required = EstimateRequiredSpace(plan);
         string storage = _fileSystem.Path.GetDirectoryName(plan.TransactionRoot)!;
         long? available = _availableSpace(storage);
@@ -501,10 +506,17 @@ public partial class InstallTransactionEngine
             RequireWindowsFileSecurity(destination, security);
     }
 
-    private void VerifyInitial(InstallTransactionPlan plan, CancellationToken ct)
+    private void VerifyInitial(InstallTransactionPlan plan, CancellationToken ct, StockBaselineManifest? verifiedCurrent = null)
     {
         var listings = IsNativeWindows || IsNativeLinux ? new StablePathListings() : null;
-        VerifyGeneration(plan, false, ct, listings);
+        if (verifiedCurrent is not null && verifiedCurrent.ToJson().AsSpan().SequenceEqual(plan.Current.ToJson()))
+        {
+            // Staging only reads the live tree. Recheck its paths now and hash it afresh before publication.
+            VerifyFiles(plan.InstallRoot, plan.Current.Files, ct, "Checking installed file paths and sizes", listings, metadataOnly: true);
+            VerifyGenerationLayout(plan, false, ct, listings);
+        }
+        else
+            VerifyGeneration(plan, false, ct, listings);
         foreach (string directory in NewDirectories(plan))
         {
             ct.ThrowIfCancellationRequested();
@@ -517,7 +529,14 @@ public partial class InstallTransactionEngine
         if (listings is null && (IsNativeWindows || IsNativeLinux))
             listings = new StablePathListings();
         StockBaselineManifest manifest = target ? plan.Target : plan.Current;
-        VerifyFiles(plan.InstallRoot, manifest.Files, ct, listings: listings);
+        VerifyFiles(plan.InstallRoot, manifest.Files, ct,
+            target ? "Verifying the installed release" : "Verifying the current installation", listings);
+        VerifyGenerationLayout(plan, target, ct, listings);
+    }
+
+    private void VerifyGenerationLayout(InstallTransactionPlan plan, bool target, CancellationToken ct, StablePathListings? listings)
+    {
+        StockBaselineManifest manifest = target ? plan.Target : plan.Current;
         foreach (string directory in manifest.Directories)
         {
             RequireDirectory(At(plan.InstallRoot, directory));
@@ -542,7 +561,7 @@ public partial class InstallTransactionEngine
     }
 
     private void VerifyFiles(string root, IReadOnlyList<StockBaselineFile> files, CancellationToken ct,
-        string phase = "Verifying game files", StablePathListings? listings = null)
+        string phase, StablePathListings? listings = null, bool metadataOnly = false)
     {
         using var verified = new FileWorkProgress(phase, files.Count);
         if ((IsNativeWindows || IsNativeLinux) && files.Count >= 64)
@@ -552,12 +571,7 @@ public partial class InstallTransactionEngine
             try
             {
                 Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
-                    file =>
-                    {
-                        using var item = verified.BeginFile();
-                        RequireMatch(At(root, file.Path), file, listings);
-                        item.Complete();
-                    });
+                    VerifyFile);
             }
             catch (AggregateException failure)
             {
@@ -568,8 +582,23 @@ public partial class InstallTransactionEngine
         foreach (StockBaselineFile file in files)
         {
             ct.ThrowIfCancellationRequested();
+            VerifyFile(file);
+        }
+
+        void VerifyFile(StockBaselineFile file)
+        {
             using var item = verified.BeginFile();
-            RequireMatch(At(root, file.Path), file, listings);
+            string path = At(root, file.Path);
+            if (metadataOnly)
+            {
+                Safe(path, listings);
+                var info = _fileSystem.FileInfo.New(path);
+                if (!info.Exists || info.Length != file.Length ||
+                    (IsNativeLinux && file.UnixMode is { } mode && !StockArchive.LinuxModeMatches(path, mode)))
+                    throw new InvalidDataException($"Expected file is absent or changed at '{path}'.");
+            }
+            else
+                RequireMatch(path, file, listings);
             item.Complete();
         }
     }

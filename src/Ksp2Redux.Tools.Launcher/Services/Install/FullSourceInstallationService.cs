@@ -413,8 +413,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
 
         StockBaselineManifest current = repair ? ObserveOwned(catalog, ct) : Manifest(catalog.Ownership);
+        StockBaselineManifest? verifiedCurrent = null;
         if (!isInitialConversion)
-            VerifyTree(Root(entry), current, ct, managedInstall: !repair);
+        {
+            VerifyTree(Root(entry), current, ct, "Checking the existing installation", managedInstall: !repair);
+            if (!repair && catalog.Release is not null)
+                verifiedCurrent = current;
+        }
         if (portableLinuxRelease)
         {
             var nativeManifest = WithLinuxInstallPermissions(target.Manifest, current);
@@ -507,7 +512,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 ApplySourcePermissions(operation.SourceRoot, SourceContract(catalog, operation), ct);
             log("Release files staged. Checking the files in transaction storage...");
             operation = operation with { Archive = archive };
-            return ApplyPrepared(entry, catalog, operation, log, ct);
+            return ApplyPrepared(entry, catalog, operation, log, ct, verifiedCurrent);
         }
         catch (OperationCanceledException failure)
         {
@@ -584,7 +589,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private FullSourceInstallationStatus ApplyPrepared(Ksp2InstallEntry entry, Catalog catalog, Operation operation,
-        Action<string> log, CancellationToken ct)
+        Action<string> log, CancellationToken ct, StockBaselineManifest? verifiedCurrent = null)
     {
         using (RecipePerformance.Measure("install-operation-source-verify"))
             VerifyTree(operation.SourceRoot, SourceContract(catalog, operation), ct, "Verifying the transaction source files",
@@ -599,7 +604,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         InstallTransactionResult result = default;
         DiskSpaceService.Check(_diskSpace, operation.WorkRoot, _engine.EstimateRequiredSpace(plan), "Install.Disk.Install");
         using (RecipePerformance.Measure("install-transaction-total"))
-            Boundary("engine-apply", () => result = _engine.Apply(plan, ct, log));
+            Boundary("engine-apply", () => result = _engine.Apply(plan, ct, log, verifiedCurrent));
         Operation ready = operation;
         operation = operation with { Phase = "terminal", Result = result };
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-result", ready);

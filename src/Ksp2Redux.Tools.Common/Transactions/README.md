@@ -108,6 +108,10 @@ into ownership merely because they happen to be under the installation root.
    `.redux-transaction.lock` in the installation. A nonempty lock file is a
    reserved-name conflict. The persistent active marker rejects stale work and
    conflicting work roots, including after a process dies and releases its lock.
+   During an Omni release switch the launcher has already hashed the current
+   ownership manifest under its installation lease. For that exact manifest the
+   engine checks paths, sizes and permissions before staging. It still hashes
+   the entire current generation in step 3 and the installed target in step 5.
 2. Create and flush the installation active marker before creating the absent
    transaction root. Flush canonical `plan.json` and the `preparing` journal
    record before staging. Target, undo,
