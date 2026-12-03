@@ -83,7 +83,7 @@ https://ksp2redux.org</value>
     <value>KSP2 Redux ウェブサイト</value>
   </data>
   <data name="Sidebar.Link.Discord.Tooltip" xml:space="preserve">
-    <value>KSP2 モッディング Discord</value>
+    <value>KSP2 MOD開発 Discord</value>
   </data>
   <data name="Sidebar.Link.Forums.Tooltip" xml:space="preserve">
     <value>KSPフォーラム</value>
@@ -182,7 +182,7 @@ https://ksp2redux.org</value>
     <value>ランチャーからこのプロファイルを削除します。ゲームファイルはそのまま残ります。</value>
   </data>
   <data name="Settings.Profile.OpenFolder" xml:space="preserve">
-    <value>フォルダーを開く</value>
+    <value>フォルダを開く</value>
   </data>
   <data name="Settings.Profile.OpenFolder.Tooltip" xml:space="preserve">
     <value>ファイルブラウザで、このインストール先のフォルダを開きます。</value>
@@ -269,19 +269,19 @@ https://ksp2redux.org</value>
     <value>自動</value>
   </data>
   <data name="Settings.OpenLogsFolder" xml:space="preserve">
-    <value>Logsフォルダーを開く</value>
+    <value>Logsフォルダを開く</value>
   </data>
   <data name="Settings.OpenGameDataFolder" xml:space="preserve">
-    <value>Game Dataフォルダーを開く</value>
+    <value>Game Dataフォルダを開く</value>
   </data>
   <data name="Settings.OpenGameDataFolder.Tooltip" xml:space="preserve">
-    <value>KSP2のセーブデータ、設定、およびPlayer.logが保存されているフォルダーを開きます。</value>
+    <value>KSP2のセーブデータ、設定、およびPlayer.logが保存されているフォルダを開きます。</value>
   </data>
   <data name="Settings.CopyDiagnosticInfo" xml:space="preserve">
     <value>アプリの診断情報をコピーする</value>
   </data>
   <data name="Settings.CopyDiagnosticInfo.Tooltip" xml:space="preserve">
-    <value>ランチャーのバージョン、システム情報、インストールログ、および最近のログをコピーします。バグレポートにそのまま貼り付け可能です。ユーザーフォルダーは「~」と表示されます。</value>
+    <value>ランチャーのバージョン、システム情報、インストールログ、および最近のログをコピーします。バグレポートにそのまま貼り付け可能です。ユーザーフォルダは「~」と表示されます。</value>
   </data>
   <data name="Settings.CopyDiagnosticInfo.Copied" xml:space="preserve">
     <value>クリップボードにコピーしました</value>
@@ -297,6 +297,12 @@ https://ksp2redux.org</value>
   </data>
   <data name="Settings.BackgroundMotion.Tooltip" xml:space="preserve">
     <value>マウスの動きに合わせて、背景写真をわずかに動かし、インターフェースに動きを加えます。この動きが気になったり、不快に感じられたりする場合は、チェックを外してください。</value>
+  </data>
+  <data name="Settings.TranslationUpdates" xml:space="preserve">
+    <value>翻訳の更新をダウンロード</value>
+  </data>
+  <data name="Settings.TranslationUpdates.Tooltip" xml:space="preserve">
+    <value>翻訳者が翻訳を完了させ次第、ランチャーの次のアップデートを待つことなく、新しく改善された翻訳をダウンロードできます。</value>
   </data>
   <data name="Settings.LauncherVersion" xml:space="preserve">
     <value>ランチャー v{0}</value>
@@ -398,7 +404,7 @@ https://ksp2redux.org</value>
     <value>ダウンロード速度を測定中...</value>
   </data>
   <data name="Steam.Download.MissingExe" xml:space="preserve">
-    <value>ダウンロードは完了しましたが、フォルダー中に {0} が含まれていません。</value>
+    <value>ダウンロードは完了しましたが、フォルダ中に {0} が含まれていません。</value>
   </data>
   <data name="Steam.Download.Stage.Checking" xml:space="preserve">
     <value>Steamライブラリを確認しています</value>
@@ -437,24 +443,24 @@ https://ksp2redux.org</value>
     <value>「{0}」を削除してもよろしいですか？名前、起動オプション、およびSteam設定が失われます。</value>
   </data>
   <data name="Settings.OpenInstallFolder.NotFound" xml:space="preserve">
-    <value>インストールフォルダーが見つかりませんでした。</value>
+    <value>インストールフォルダが見つかりませんでした。</value>
   </data>
   <data name="Settings.OpenInstallFolder.Failed" xml:space="preserve">
-    <value>インストールフォルダーを開けませんでした。
+    <value>インストールフォルダを開けませんでした。
 {0}</value>
   </data>
   <data name="Settings.GameData.Unknown" xml:space="preserve">
-    <value>このインストールのゲームデータフォルダーを特定できませんでした。</value>
+    <value>このインストールのゲームデータフォルダを特定できませんでした。</value>
   </data>
   <data name="Settings.GameData.NotYet.Title" xml:space="preserve">
     <value>まだ何もありません</value>
   </data>
   <data name="Settings.GameData.NotYet.Message" xml:space="preserve">
-    <value>KSP2はまだデータフォルダーを作成していません。ゲームを一度起動すると、データフォルダーがここに作成されます。
+    <value>KSP2はまだデータフォルダを作成していません。ゲームを一度起動すると、データフォルダがここに作成されます。
 {0}</value>
   </data>
   <data name="Settings.GameData.OpenFailed" xml:space="preserve">
-    <value>ゲームデータフォルダーを開けませんでした。
+    <value>ゲームデータフォルダを開けませんでした。
 {0}</value>
   </data>
   <data name="Settings.SaveBackups" xml:space="preserve">
@@ -470,7 +476,7 @@ https://ksp2redux.org</value>
     <value>復元する</value>
   </data>
   <data name="Settings.SaveBackups.OpenFolder" xml:space="preserve">
-    <value>バックアップフォルダーを開く</value>
+    <value>バックアップフォルダを開く</value>
   </data>
   <data name="Settings.SaveBackups.Confirm" xml:space="preserve">
     <value>現在のセーブデータやクラフトデータを、{0}のバックアップと置き換えますか？ 
@@ -489,10 +495,10 @@ https://ksp2redux.org</value>
 セーブデータの一部がすでに上書きされてしまった場合でも、以前のセーブデータは最新のバックアップに含まれています。</value>
   </data>
   <data name="Settings.SaveBackups.FolderFailed" xml:space="preserve">
-    <value>セーブバックアップフォルダーを開けませんでした: {0}</value>
+    <value>セーブバックアップフォルダを開けませんでした: {0}</value>
   </data>
   <data name="Settings.LogsFolder.Failed" xml:space="preserve">
-    <value>ログフォルダーを開けませんでした: {0}</value>
+    <value>ログフォルダを開けませんでした: {0}</value>
   </data>
   <data name="Settings.UninstallKsp2.NotAGameFolder.Title" xml:space="preserve">
     <value>KSP2をアンインストールできませんでした</value>
@@ -500,13 +506,13 @@ https://ksp2redux.org</value>
   <data name="Settings.UninstallKsp2.NotAGameFolder.Message" xml:space="preserve">
     <value>{0}
 
-このフォルダーにはKSP2以外のファイルも含まれている可能性があるため、削除は行われませんでした。削除を実行するとフォルダー全体が消去されてしまうため、このフォルダーにはKSP2_x64_Dataと {1}が含まれている必要があり、他のプログラムや無関係なファイルが混在してはいけません。問題がないことを確認した上で手動で削除するか、あるいはプロファイルが誤った場所を指している場合は、そのプロファイルを削除してください。</value>
+このフォルダにはKSP2以外のファイルも含まれている可能性があるため、削除は行われませんでした。削除を実行するとフォルダ全体が消去されてしまうため、このフォルダにはKSP2_x64_Dataと {1}が含まれている必要があり、他のプログラムや無関係なファイルが混在してはいけません。問題がないことを確認した上で手動で削除するか、あるいはプロファイルが誤った場所を指している場合は、そのプロファイルを削除してください。</value>
   </data>
   <data name="Settings.UninstallKsp2.Missing.Title" xml:space="preserve">
     <value>KSP2はすでに削除されています</value>
   </data>
   <data name="Settings.UninstallKsp2.Missing.Message" xml:space="preserve">
-    <value>「{0}」のゲームフォルダーは存在しません。ランチャーからこのプロファイルを削除しますか？</value>
+    <value>「{0}」のゲームフォルダは存在しません。ランチャーからこのプロファイルを削除しますか？</value>
   </data>
   <data name="Settings.UninstallKsp2.Confirm.Title" xml:space="preserve">
     <value>KSP2をアンインストール</value>
@@ -718,7 +724,7 @@ Steamアカウントを使用してダウンロードしますか？ 設定タ�
   <data name="Main.VersionDetection.Message" xml:space="preserve">
     <value>KSP2 Reduxが、インストールされているゲームのバージョンを特定できませんでした。これは、ゲームファイルが欠落している、破損している、あるいはサポート対象外のソースから入手された場合に発生することがあります。
 
-起動やインストールをすることは可能ですが、アップデートの確認が正しく機能しない可能性があります。問題の報告をご希望の場合は、ログファイルに詳細が記録されていますのでご確認ください（「設定」&gt;「ログフォルダーを開く」からアクセスできます）。</value>
+起動やインストールをすることは可能ですが、アップデートの確認が正しく機能しない可能性があります。問題の報告をご希望の場合は、ログファイルに詳細が記録されていますのでご確認ください（「設定」&gt;「ログフォルダを開く」からアクセスできます）。</value>
   </data>
   <data name="Mirror.Manifest.Title" xml:space="preserve">
     <value>{0} マニフェストの処理に失敗しました</value>
@@ -832,9 +838,9 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>ここにはインストールできません</value>
   </data>
   <data name="Home.CantInstallHere.Message" xml:space="preserve">
-    <value>ランチャーがKSP2のインストールフォルダー内で実行されているため、その状態でReduxのインストールやアップデートを行うと、実行中のランチャーが上書きされてしまい、処理が失敗します。
+    <value>ランチャーがKSP2のインストールフォルダ内で実行されているため、その状態でReduxのインストールやアップデートを行うと、実行中のランチャーが上書きされてしまい、処理が失敗します。
 
-ランチャーをゲームのインストールディレクトリー外のフォルダーに移してから、再度起動してやり直してください。</value>
+ランチャーをゲームのインストールディレクトリー外のフォルダに移してから、再度起動してやり直してください。</value>
   </data>
   <data name="Home.DiskSpace.Title" xml:space="preserve">
     <value>ディスクの空き容量が不足しています</value>
@@ -940,7 +946,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>{0} 個のゲームファイルを {1} が使用しています。</value>
   </data>
   <data name="Locks.Advice" xml:space="preserve">
-    <value>そのプログラムと、このKSP2フォルダーを使用しているUnityプロジェクトをすべて閉じてから、再度試してください。何も変更されてはいません。</value>
+    <value>そのプログラムと、このKSP2フォルダを使用しているUnityプロジェクトをすべて閉じてから、再度試してください。何も変更されてはいません。</value>
   </data>
   <data name="Locks.InUse" xml:space="preserve">
     <value>使用中: {0}</value>
@@ -1146,11 +1152,13 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Bundles.PutBack" xml:space="preserve">
     <value>Steam版の {0} 件のバニラゲームのバンドルを元に戻しています。</value>
   </data>
+  <data name="Sidebar.RepairButton" xml:space="preserve">
+    <value>選択したバージョンに修復</value>
+  </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
-    <value>Redux was uninstalled, but the game does not match the original stock files. Run Steam's Verify integrity of game files or Epic's Verify, then retry. No stock files were downloaded.</value>
+    <value>Reduxはアンインストールされましたが、ゲームファイルがオリジナルの正規ファイルと一致していません。Steamの「ゲームファイルの整合性を確認」機能、またはEpic Gamesの「確認」機能を使用して修復を行い、再度試してください。正規ファイルはダウンロードされていません。</value>
   </data>
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
-    <value>The installation changed before the legacy upgrade started. Refresh the release list and retry.</value>
-    <comment>Shown when another installation job created a full-source catalog before a queued legacy upgrade acquired its reservation.</comment>
+    <value>レガシーアップグレードの開始前に、インストール内容が変更されました。リリースリストを更新してから、再度試行してください。</value>
   </data>
 </root>
