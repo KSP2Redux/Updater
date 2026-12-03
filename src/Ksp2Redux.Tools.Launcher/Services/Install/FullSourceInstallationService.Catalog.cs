@@ -362,8 +362,8 @@ public partial class FullSourceInstallationService
         {
             throw new InvalidDataException("Stock restoration differs from the original contract.");
         }
-        if (operation.BackupOmitted && (operation.Archive is not null || operation.StockArchiveSource || operation.Release is null))
-            throw new InvalidDataException("An archive-free update requires a release directory source.");
+        if (operation.BackupOmitted && (operation.Archive is not null || operation.StockArchiveSource))
+            throw new InvalidDataException("An archive-free transaction requires a directory source.");
         if (operation.StockArchiveSource && (!CanRetirePayloads || operation.Release is not null || operation.IsRepair ||
             operation.SparseSourceStaging || !operation.ChangedFileStaging || operation.Archive is null))
             throw new InvalidDataException("Archive-backed staging requires an exact stock restoration.");

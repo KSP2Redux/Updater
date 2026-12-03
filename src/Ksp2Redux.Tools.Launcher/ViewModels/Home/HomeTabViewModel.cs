@@ -855,7 +855,7 @@ public partial class HomeTabViewModel : ViewModelBase
             while (true)
             {
                 var plan = repairPlan ?? _releasesFeedService.ReleasesFeed[selectedVersion!.Channel]
-                    .GetPatchListToVersion(ksp2.GameVersion!, selectedVersion.Version);
+                    .GetPatchListToVersion(ksp2.GameVersion!, selectedVersion.Version, ksp2.HasManagedCatalog);
                 if (plan.Steps.Count == 0 && !plan.IsFullSource)
                 {
                     LogError(_localization.Message("Home.Log.NoRoute", selectedVersion?.Version));
@@ -866,20 +866,6 @@ public partial class HomeTabViewModel : ViewModelBase
                 {
                     await RunPlanOnInstall(plan, ksp2);
                     break;
-                }
-                catch (InvalidDataException e) when (e.Data["MissingStockSource"] is Guid && _stockDialogs is not null)
-                {
-                    var id = (Guid)e.Data["MissingStockSource"]!;
-                    var profile = _ksp2InstallService.Entries.Single(entry => entry.Id == id);
-                    var choice = await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Install.StockSource.Title"],
-                        _localization["Install.StockSource.Choice"], ButtonEnum.YesNoCancel, Icon.Question,
-                        windowStartupLocation: WindowStartupLocation.CenterOwner);
-                    if (choice is not (ButtonResult.Yes or ButtonResult.No)) throw new OperationCanceledException();
-                    var folder = await _stockDialogs.PickStockSourceAsync(choice == ButtonResult.No);
-                    if (folder is null) throw new OperationCanceledException();
-                    profile.StockSourceFolder = folder;
-                    _launcherConfigService.Save();
-                    _cancelCurrentOperation!.Token.ThrowIfCancellationRequested();
                 }
                 catch (Exception e) when (CanOfferMirrorSwitch(e))
                 {
@@ -1156,12 +1142,33 @@ public partial class HomeTabViewModel : ViewModelBase
 
         var operation = _cancelCurrentOperation!;
         bool finished = false;
-        if (plan.IsFullSource)
+        if (plan.IsFullSource || plan.RestoreManagedStock)
             InstallPhase = new("");
         try
         {
-            await Task.Run(() => _installPlanService.ApplyToFolder(plan, ksp2.InstallDir, Log,
-                UpdateDownloadProgress, UpdateStepsProgress, operation.Token, Report), operation.Token);
+            while (true)
+            {
+                try
+                {
+                    await Task.Run(() => _installPlanService.ApplyToFolder(plan, ksp2.InstallDir, Log,
+                        UpdateDownloadProgress, UpdateStepsProgress, operation.Token, Report), operation.Token);
+                    break;
+                }
+                catch (InvalidDataException e) when (e.Data["MissingStockSource"] is Guid && _stockDialogs is not null)
+                {
+                    var id = (Guid)e.Data["MissingStockSource"]!;
+                    var profile = _ksp2InstallService.Entries.Single(entry => entry.Id == id);
+                    var choice = await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Install.StockSource.Title"],
+                        _localization["Install.StockSource.Choice"], ButtonEnum.YesNoCancel, Icon.Question,
+                        windowStartupLocation: WindowStartupLocation.CenterOwner);
+                    if (choice is not (ButtonResult.Yes or ButtonResult.No)) throw new OperationCanceledException();
+                    var folder = await _stockDialogs.PickStockSourceAsync(choice == ButtonResult.No);
+                    if (folder is null) throw new OperationCanceledException();
+                    profile.StockSourceFolder = folder;
+                    _launcherConfigService.Save();
+                    operation.Token.ThrowIfCancellationRequested();
+                }
+            }
         }
         finally
         {

@@ -70,18 +70,22 @@ public partial class FullSourcePreparationServiceTest
     public async Task RepairPromptsForStockAndRetriesSameInstall()
     {
         foreach (var choice in new[] { ButtonResult.Yes, ButtonResult.No, ButtonResult.Cancel })
-            await CheckStockPromptAsync(choice);
+            foreach (bool legacyTarget in new[] { false, true })
+                await CheckStockPromptAsync(choice, legacyTarget);
     }
 
-    private static async Task CheckStockPromptAsync(ButtonResult choice)
+    private static async Task CheckStockPromptAsync(ButtonResult choice, bool legacyTarget)
     {
         var folders = new Mock<ISteamDialogService>();
         bool download = choice == ButtonResult.No;
         folders.Setup(dialog => dialog.PickStockSourceAsync(download)).ReturnsAsync("chosen-stock");
-        var (fixture, home, _, _, messages, plans, _) = await RepairControlsAsync(true, folders.Object);
+        var (fixture, home, _, _, messages, plans, _) = await RepairControlsAsync(true, folders.Object, legacyTarget);
         messages.Setup(service => service.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
             ButtonEnum.YesNoCancel, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>())).ReturnsAsync(choice);
-        await home.RepairReduxCommand.ExecuteAsync(null);
+        if (legacyTarget)
+            await home.UpdateRedux();
+        else
+            await home.RepairReduxCommand.ExecuteAsync(null);
         if (choice == ButtonResult.Cancel)
         {
             folders.VerifyNoOtherCalls();
@@ -92,12 +96,14 @@ public partial class FullSourcePreparationServiceTest
         folders.Verify(dialog => dialog.PickStockSourceAsync(download), Times.Once);
         Assert.That(fixture.Entry.StockSourceFolder, Is.EqualTo("chosen-stock"));
         Assert.That(plans.Count, Is.EqualTo(2));
-        Assert.That(plans.All(plan => plan.IsFullSourceRepair), Is.True);
+        Assert.That(plans[0], Is.SameAs(plans[1]));
+        Assert.That(plans[0].RestoreManagedStock, Is.EqualTo(legacyTarget));
+        Assert.That(plans[0].IsFullSourceRepair, Is.EqualTo(!legacyTarget));
     }
 
     private static async Task<(Fixture Fixture, HomeTabViewModel Home, SettingsTabViewModel Settings,
         Mock<ITabNavigatorService> Navigator, Mock<IMessageBoxService> Messages, List<InstallPlan> Plans,
-        Mock<IGameProcessService> Processes)> RepairControlsAsync(bool installedAvailable, ISteamDialogService? stockDialog = null)
+        Mock<IGameProcessService> Processes)> RepairControlsAsync(bool installedAvailable, ISteamDialogService? stockDialog = null, bool legacyTarget = false)
     {
         Fixture fixture = Create();
         fixture.Entry.KeepStockBackup = stockDialog is null;
@@ -109,7 +115,7 @@ public partial class FullSourcePreparationServiceTest
         var alternate = fixture.Patch with
         {
             Version = REPAIR_ALTERNATE_VERSION,
-            FullSource = fixture.Patch.FullSource! with { Version = REPAIR_ALTERNATE_VERSION, ReleaseId = "repair-alternate" }
+            FullSource = legacyTarget ? null : fixture.Patch.FullSource! with { Version = REPAIR_ALTERNATE_VERSION, ReleaseId = "repair-alternate" }
         };
         fixture.SuppliedFeed = fixture.Feed() with
         {

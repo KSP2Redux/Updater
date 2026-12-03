@@ -20,8 +20,10 @@ public partial class FullSourceInstallationServiceTest
     /// The real native Linux coordinator publishes, changes channel, repairs and restores its complete fixture stock.
     /// </summary>
     /// <returns>The native fixture task.</returns>
-    [Test, Platform("Linux")]
-    public async Task NativeLinux_CoordinatorInstallChannelRepairUninstallAsync()
+    [TestCase(false)]
+    [TestCase(true)]
+    [Platform("Linux")]
+    public async Task NativeLinux_CoordinatorInstallChannelRepairUninstallAsync(bool missingArchive)
     {
         using var fixture = new NativeLinuxFixture("-coordinator");
         string root = fixture.Root;
@@ -49,6 +51,7 @@ public partial class FullSourceInstallationServiceTest
         var config = new LauncherConfig { Ksp2Installs = [entry], ActiveKsp2InstallId = entry.Id, Feeds = [] };
         var configuration = new Mock<ILauncherConfigService>();
         configuration.SetupGet(service => service.Config).Returns(config);
+        configuration.Setup(service => service.TrySave()).Returns(true);
         string storage = fs.Path.Combine(root, "launcher");
         fs.Directory.CreateDirectory(storage);
         configuration.Setup(service => service.GetLocalStorageDirectory()).Returns(storage);
@@ -101,19 +104,35 @@ public partial class FullSourceInstallationServiceTest
         fs.File.WriteAllText(fs.Path.Combine(game, "KSP2_x64_Data/StreamingAssets/content.bin"), "observed fixture damage");
         await Coordinator().ApplyAsync(entry.Id, stable, null, true, _ => { }, CancellationToken.None);
         Assert.That(fs.File.ReadAllText(fs.Path.Combine(game, "KSP2_x64_Data/StreamingAssets/content.bin")), Is.EqualTo(targetFiles["KSP2_x64_Data/StreamingAssets/content.bin"]));
-        await Coordinator().UninstallAsync(entry.Id, _ => { }, CancellationToken.None);
+        if (missingArchive)
+        {
+            fs.File.Delete(archive);
+            var missing = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                Coordinator().UninstallToStockAsync(entry.Id, _ => { }, CancellationToken.None, game));
+            Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(entry.Id));
+            entry.StockSourceFolder = original;
+            await Coordinator().UninstallToStockAsync(entry.Id, _ => { }, CancellationToken.None, game);
+            Assert.That(Coordinator().HasCatalog(game), Is.False);
+        }
+        else
+        {
+            await Coordinator().UninstallAsync(entry.Id, _ => { }, CancellationToken.None);
+        }
         AssertPayloadsRetired();
         foreach (var file in oldFiles)
         {
             Assert.That(fs.File.ReadAllText(fs.Path.Combine(game, file.Key)), Is.EqualTo(file.Value));
         }
         Assert.That(fs.File.Exists(fs.Path.Combine(game, "Redux", "new.bin")), Is.False);
-        Assert.That(fs.File.ReadAllBytes(archive), Is.EqualTo(originalArchive));
+        if (missingArchive)
+            Assert.That(fs.File.Exists(archive), Is.False);
+        else
+            Assert.That(fs.File.ReadAllBytes(archive), Is.EqualTo(originalArchive));
         Assert.That(fs.File.ReadAllText(user), Is.EqualTo("unknown user bytes"));
         fs.File.WriteAllText(fs.Path.Combine(root, "result.json"), JsonSerializer.Serialize(new
         {
             Success = true, NativeLinux = true, ProductionCoordinatorSource = true,
-            InstallChannelRepairOfflineUninstall = true, CompleteFixtureArchiveIncludesStreamingAssets = true,
+            InstallChannelRepairOfflineUninstall = !missingArchive, ExternalStockHandoff = missingArchive, CompleteFixtureArchiveIncludesStreamingAssets = true,
             ArchiveSha256 = Convert.ToHexString(SHA256.HashData(originalArchive)), UnknownUserBytesPreserved = true,
             FullGame = false, RealPublisherAuthentication = false, GameProcessCallsAreDoubles = true,
             Framework = RuntimeInformation.FrameworkDescription

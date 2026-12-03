@@ -47,19 +47,19 @@ public partial class FullSourceInstallationService
     private FullSourceInstallationStatus FinishStockHandoffLocked(Ksp2InstallEntry entry, Catalog catalog,
         Action<string> log, CancellationToken ct)
     {
-        StockBaselineFile archive = RequireCompletedStockRestoration(entry, catalog);
+        StockBaselineFile? archive = RequireCompletedStockRestoration(entry, catalog);
         string root = Root(entry);
         if (Exists(At(root, StockBaselineManifest.MANIFEST_PATH)))
             throw new InvalidDataException("The game folder contains unexpected full-source backup metadata. All files were preserved.");
         VerifyTree(root, Manifest(catalog.Stock), ct);
 
         string retainedArchive = ReleasedStockArchivePath(entry, catalog.Stock);
-        string retiredHead = ReleasedStockHeadPath(entry, catalog.Stock);
+        string retiredHead = ReleasedStockHeadPath(entry, catalog.Stock, catalog.BackupOmitted);
         _engine.ValidateControlledPath(retainedArchive);
         _engine.ValidateControlledPath(retiredHead);
-        Catalog? previousRelease = ReadReleasedStockHead(entry, catalog.Stock);
-        bool archiveInGame = Exists(archive.Path);
-        if (archiveInGame == Exists(retainedArchive))
+        Catalog? previousRelease = ReadReleasedStockHead(entry, catalog.Stock, catalog.BackupOmitted);
+        bool archiveInGame = archive is not null && Exists(archive.Path);
+        if (archive is not null && archiveInGame == Exists(retainedArchive))
             throw new IOException("Stock handoff found missing or conflicting backup evidence. All files were preserved.");
 
         var configured = _configuration.Config.Ksp2Installs.Single(candidate => candidate.Id == entry.Id);
@@ -80,7 +80,7 @@ public partial class FullSourceInstallationService
         EnsureMutationAllowed(entry);
         ct.ThrowIfCancellationRequested();
         string head = HeadPath(entry);
-        if (archiveInGame)
+        if (archive is not null && archiveInGame)
         {
             StockArchive.CreateDirectory(_fs, StorageRoot(entry));
             Boundary("release-stock-backup", () =>
@@ -95,11 +95,12 @@ public partial class FullSourceInstallationService
         // A retry finds the moved archive at the path for this exact stock contract.
         Boundary("release-stock-catalog", () =>
         {
-            RequireBackupPin(archive with { Path = retainedArchive }, ct);
+            if (archive is not null)
+                RequireBackupPin(archive with { Path = retainedArchive }, ct);
             _engine.ValidateControlledPath(head);
             RequirePublishedBytes(head, catalog);
             ct.ThrowIfCancellationRequested();
-            if (Exists(archive.Path))
+            if (Exists(_fs.Path.Combine(root, "uninstall.zip")))
                 throw new IOException("The live backup path was recreated during stock handoff. All files were preserved.");
             if (previousRelease is not null)
                 RequirePublishedBytes(retiredHead, previousRelease);
@@ -109,20 +110,20 @@ public partial class FullSourceInstallationService
         return Status(catalog, null);
     }
 
-    private StockBaselineFile RequireCompletedStockRestoration(Ksp2InstallEntry entry, Catalog catalog)
+    private StockBaselineFile? RequireCompletedStockRestoration(Ksp2InstallEntry entry, Catalog catalog)
     {
         if (catalog.Pending is not null || catalog.Release is not null || catalog.LastResult != InstallTransactionResult.Committed ||
-            catalog.LastTransaction is not { } id || id == Guid.Empty || catalog.Archive is not { } archive)
+            catalog.LastTransaction is not { } id || id == Guid.Empty || (catalog.Archive is null) != catalog.BackupOmitted)
             throw new InvalidDataException("The stock restoration did not finish. Recovery evidence was preserved.");
 
         Operation restoration = Read<Operation>(OperationPath(entry, id));
         if (restoration.FormatVersion != FORMAT_VERSION || restoration.TransactionId != id ||
             restoration.InstallationId != entry.Id || restoration.InstallRoot != catalog.InstallRoot ||
             restoration.Phase != "terminal" || restoration.Result != InstallTransactionResult.Committed ||
-            restoration.Release is not null || restoration.Archive != archive || restoration.Target is null ||
+            restoration.Release is not null || restoration.Archive != catalog.Archive || restoration.BackupOmitted != catalog.BackupOmitted || restoration.Target is null ||
             !NormalizeContract(restoration.Target).SequenceEqual(catalog.Stock))
             throw new InvalidDataException("The published stock generation does not match its completed restoration.");
-        return archive;
+        return catalog.Archive;
     }
 
     private string ReleasedStockArchivePath(Ksp2InstallEntry entry, byte[] stock) =>
@@ -131,8 +132,8 @@ public partial class FullSourceInstallationService
     internal static string ReleasedStockArchiveName(string root, byte[] stock, bool windows) =>
         $"{ReleasedStockKey(root, stock, windows)}-released-stock.zip";
 
-    private string ReleasedStockHeadPath(Ksp2InstallEntry entry, byte[] stock) =>
-        _fs.Path.Combine(CatalogRoot(entry), $"{ReleasedStockKey(entry, stock)}{RELEASED_STOCK_HEAD_SUFFIX}");
+    private string ReleasedStockHeadPath(Ksp2InstallEntry entry, byte[] stock, bool backupOmitted = false) =>
+        _fs.Path.Combine(CatalogRoot(entry), $"{ReleasedStockKey(entry, stock)}{(backupOmitted ? "-external" : "")}{RELEASED_STOCK_HEAD_SUFFIX}");
 
     private string ReleasedStockKey(Ksp2InstallEntry entry, byte[] stock) =>
         ReleasedStockKey(Root(entry), stock, _os.IsWindows());
@@ -143,13 +144,15 @@ public partial class FullSourceInstallationService
         return Digest(Encoding.UTF8.GetBytes($"{keyRoot}\0{Digest(stock)}"));
     }
 
-    private Catalog? ReadReleasedStockHead(Ksp2InstallEntry entry, byte[] stock)
+    private Catalog? ReadReleasedStockHead(Ksp2InstallEntry entry, byte[] stock, bool backupOmitted = false)
     {
-        string path = ReleasedStockHeadPath(entry, stock);
+        string path = ReleasedStockHeadPath(entry, stock, backupOmitted);
         if (!Exists(path))
             return null;
 
         Catalog previous = Read<Catalog>(path);
+        if (previous.BackupOmitted != backupOmitted)
+            throw new InvalidDataException("Released stock metadata conflicts with its archive record.");
         ValidateReleasedStockHead(entry, stock, previous);
         return previous;
     }
@@ -165,7 +168,9 @@ public partial class FullSourceInstallationService
             previous.UnownedDirectories is null || previous.StockBootConfigRestore is { Count: > 0 })
             throw new InvalidDataException("Released stock metadata does not match this installation. Evidence retained.");
         ValidatePaths(previous.UnownedDirectories, true);
-        StockBaselineFile archive = RequireCompletedStockRestoration(entry, previous);
+        StockBaselineFile? archive = RequireCompletedStockRestoration(entry, previous);
+        if (archive is null)
+            return;
         // Check the historical pin against its recorded root without opening a stale spelling.
         if (archive.Path != _fs.Path.Combine(previous.InstallRoot, "uninstall.zip"))
             throw new InvalidDataException("Released stock archive reference does not match its recorded root. Evidence retained.");
@@ -190,7 +195,7 @@ public partial class FullSourceInstallationService
             Catalog previous = Read<Catalog>(path);
             if (!string.Equals(previous.InstallRoot, root, pathComparison))
                 continue;
-            if (previous.Stock is not { } stock || !string.Equals(path, ReleasedStockHeadPath(entry, stock), pathComparison))
+            if (previous.Stock is not { } stock || !string.Equals(path, ReleasedStockHeadPath(entry, stock, previous.BackupOmitted), pathComparison))
                 throw new InvalidDataException("Released stock metadata conflicts with its recorded path. Evidence retained.");
             ValidateReleasedStockHead(entry, stock, previous);
             if (previous.UnownedDirectories.Any(IsReduxDirectory))
@@ -202,12 +207,11 @@ public partial class FullSourceInstallationService
     private string[] GetReleasedStockUnownedDirectories(Ksp2InstallEntry entry, FullSourceStockPreparation stock)
     {
         string[] configured = stock.UnownedDirectories.ToArray();
-        Catalog? previous = ReadReleasedStockHead(entry, stock.Stock.ToJson());
-        if (previous is null)
-            return configured;
-
+        byte[] contract = stock.Stock.ToJson();
+        var previousDirectories = (ReadReleasedStockHead(entry, contract)?.UnownedDirectories ?? [])
+            .Concat(ReadReleasedStockHead(entry, contract, backupOmitted: true)?.UnownedDirectories ?? []);
         string root = Root(entry);
-        string[] directories = previous.UnownedDirectories.Where(path => _fs.Directory.Exists(At(root, path)))
+        string[] directories = previousDirectories.Where(path => _fs.Directory.Exists(At(root, path)))
             .Concat(configured).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
         ValidatePaths(directories, true);
         return directories;

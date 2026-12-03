@@ -25,8 +25,11 @@ public class Ksp2Install
     public GameVersion? GameVersion { get; private set; }
 
     /// <summary>
-    /// Gets the reconciled full-source generation identity, or null for stock and legacy installations.
+    /// The folder is managed even when an interrupted uninstall has already restored stock.
     /// </summary>
+    public bool HasManagedCatalog { get; }
+
+    /// <summary>Gets the published Omni release, or null for stock and legacy installations.</summary>
     public FullSourceReleaseIdentity? ManagedRelease { get; }
 
     /// <summary>
@@ -38,7 +41,7 @@ public class Ksp2Install
     public bool IsInstalledVersion(GameVersion version, InstallPlan? plan = null) =>
         plan?.IsFullSource == true
             ? plan.MatchesInstalledRelease(ManagedRelease)
-            : version.Equals(GameVersion);
+            : ManagedRelease is null && version.Equals(GameVersion);
 
     public Exception? VersionDetectionException { get; private set; }
 
@@ -77,13 +80,15 @@ public class Ksp2Install
     /// <param name="moduleDefinitionService">The legacy assembly metadata reader.</param>
     /// <param name="exePath">The configured game executable.</param>
     /// <param name="managedRelease">The reconciled catalog release identity, or null for legacy and stock installs.</param>
+    /// <param name="hasManagedCatalog">Whether this folder still requires a managed stock handoff.</param>
     public Ksp2Install(IFileSystem fileSystem, IModuleDefinitionService moduleDefinitionService, string exePath,
-        FullSourceReleaseIdentity? managedRelease = null)
+        FullSourceReleaseIdentity? managedRelease = null, bool hasManagedCatalog = false)
     {
         _fileSystem = fileSystem;
         _moduleDefinitionService = moduleDefinitionService;
         ExePath = exePath;
         ManagedRelease = managedRelease;
+        HasManagedCatalog = hasManagedCatalog || managedRelease is not null;
 
         IsValid = _fileSystem.File.Exists(exePath) && _fileSystem.Path.GetFileName(exePath) == KSP2_EXE_NAME;
         if (IsValid || managedRelease is not null)

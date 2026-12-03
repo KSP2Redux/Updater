@@ -125,6 +125,36 @@ public partial class FullSourceInstallationServiceTest
     }
 
     [Test]
+    public async Task OmittedBackup_RejectsWrongStockAndRetriesInterruptedHandoff()
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        string stock = fixture.Stock.SourceRoot;
+        fixture.Entry.StockSourceFolder = fixture.Target3.SourceRoot;
+        var interrupted = fixture.Service((operation, after) =>
+        {
+            if (operation == "release-stock-catalog" && !after)
+                throw new IOException("Stopped just before stock handoff.");
+        });
+        Task UninstallAsync(FullSourceInstallationService service) =>
+            service.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+
+        var missing = await Assert.ThrowsAsync<InvalidDataException>(() => UninstallAsync(interrupted));
+        Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        Assert.That(interrupted.GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target2.Identity));
+        fixture.Entry.StockSourceFolder = stock;
+        await Assert.ThrowsAsync<IOException>(() => UninstallAsync(interrupted));
+        Assert.That(fixture.Fs.File.Exists(fixture.Head), Is.True);
+        fixture.Entry.StockSourceFolder = null;
+        await UninstallAsync(fixture.Service());
+        Assert.That(fixture.Fs.File.Exists(fixture.Head), Is.False);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Assert.That(fixture.Fs.File.ReadAllText(fixture.Entry.ExePath), Is.EqualTo("original stock executable"));
+        Preserved(fixture);
+    }
+
+    [Test]
     public async Task Recover_InterruptedAfterMovingBackup_BlocksLegacyAndResumesFromVerifiedStock()
     {
         Fixture fixture = Create();

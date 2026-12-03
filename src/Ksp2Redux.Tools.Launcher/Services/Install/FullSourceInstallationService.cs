@@ -533,21 +533,24 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         EnsureMutationAllowed(entry);
         FullSourceInstallationStatus status = ReconcileLocked(entry)
             ?? throw new InvalidDataException("The installation has no full-source catalog.");
-        if (status.ArchiveFailure is { } archiveFailure)
-            throw new IOException("Original stock restoration requires a healthy verified backup.", archiveFailure);
-        if (CanRetirePayloads)
-            RetireCompletedPayloadsLocked(entry, ct);
         Catalog catalog = ReadCatalog(entry)!;
+        bool hasBackup = Exists(_fs.Path.Combine(Root(entry), "uninstall.zip"));
+        if (hasBackup && status.ArchiveFailure is { } archiveFailure)
+            throw new IOException("Original stock restoration requires a healthy verified backup.", archiveFailure);
+        string? externalStock = hasBackup ? null : RequireStockFolder(entry, catalog, ct);
+        if (CanRetirePayloads && status.ArchiveFailure is null)
+            RetireCompletedPayloadsLocked(entry, ct);
+        catalog = ReadCatalog(entry)!;
         StockBaselineManifest current = Manifest(catalog.Ownership);
         VerifyTree(Root(entry), current, ct);
         StockBaselineManifest stock = Manifest(catalog.Stock);
         VerifyCollisions(catalog, current, stock, ct);
         EnsureMutationAllowed(entry);
-        if (catalog.Archive is null)
-            throw new InvalidOperationException("This installation has no offline stock backup. To restore through the launcher, turn on Keep a stock backup and run Repair to rebuild it from a matching original installation.");
-        var stockSettings = ReadStockBootConfig(catalog.Archive, stock, log, ct);
-        Operation operation = Begin(entry, catalog, current, stock, null, log, stockArchiveSource: CanRetirePayloads,
-            bootConfigSettings: stockSettings);
+        if (hasBackup && catalog.Archive is null)
+            throw new InvalidDataException("The live backup has no matching stock archive record.");
+        var stockSettings = hasBackup ? ReadStockBootConfig(catalog.Archive!, stock, log, ct) : [];
+        Operation operation = Begin(entry, catalog, current, stock, null, log, stockArchiveSource: hasBackup && CanRetirePayloads,
+            bootConfigSettings: stockSettings) with { Archive = hasBackup ? catalog.Archive : null, BackupOmitted = !hasBackup };
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-prepare");
         Catalog previousCatalog = catalog;
         catalog = catalog with { Pending = operation.TransactionId };
@@ -555,7 +558,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         try
         {
             StockArchive.CreateDirectory(_fs, StorageRoot(entry));
-            if (operation.StockArchiveSource)
+            if (externalStock is not null)
+            {
+                log("Staging verified files from the original KSP2 installation...");
+                StockArchive.CreateDirectory(_fs, operation.SourceRoot);
+                CopyTree(externalStock, operation.SourceRoot, stock, ct);
+            }
+            else if (operation.StockArchiveSource)
             {
                 log("Staging original game files directly from the verified stock backup...");
                 StockArchive.CreateDirectory(_fs, operation.SourceRoot);
@@ -565,7 +574,6 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 log("Restoring the original game into a separate verified stage...");
                 await _archive.RestoreToNewDirectoryAsync(catalog.Archive!.Path, stock, operation.SourceRoot, ct).ConfigureAwait(false);
             }
-            operation = operation with { Archive = catalog.Archive };
             return ApplyPrepared(entry, catalog, operation, log, ct);
         }
         catch (OperationCanceledException failure)

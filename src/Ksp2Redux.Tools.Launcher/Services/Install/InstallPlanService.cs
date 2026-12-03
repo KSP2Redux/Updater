@@ -113,7 +113,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         using var scope = clock?.Enter();
         if (clock is not null)
             log = message => clock.Milestone(message.Localized, () => sink(message));
-        Action<string> patchLog = installPlan.IsFullSource
+        Action<string> patchLog = installPlan.IsFullSource || installPlan.RestoreManagedStock
             ? text => log(LogMessage.Literal(text))
             : text => sink(LogMessage.Literal(text));
         if (installPlan.FullSourceReleaseId is not null)
@@ -229,7 +229,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             stepsProgress(1, 1);
             return;
         }
-        installationStateService.EnsureLegacyMutationAllowed(install);
+        bool restoreStock = installPlan.RestoreManagedStock && installPlan.Steps is [RevertToStockStep, PrepatchStep, ApplyPatchStep, ..] &&
+            fullSource?.HasCatalog(install) == true;
+        if (!restoreStock)
+            installationStateService.EnsureLegacyMutationAllowed(install);
         // Patching, rollback and bundle conversion rewrite files in place. A file another program holds open (a
         // running KSP2, or a Unity editor that loaded the game's bundles) fails partway through and leaves old and
         // new files mixed, so nothing starts while any is held.
@@ -273,6 +276,14 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         if (downloadTasks.Count > 0)
         {
             await EnsureNoFilesInUseAsync(install, log, ct);
+        }
+
+        if (restoreStock)
+        {
+            var entry = launcherConfigService.Config.Ksp2Installs.Single(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install);
+            await fullSource!.UninstallToStockAsync(entry.Id, patchLog, ct, install);
+            installationStateService.EnsureLegacyMutationAllowed(install);
+            EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true);
         }
 
         if (installPlan.Steps.Count > 0) BackUpSaves(install, log, ct);
@@ -605,10 +616,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             .ToException(message => new InstallFailedException(message, original, rolledBack: false));
     }
 
-    private void EnsureEnoughDiskSpace(InstallPlan installPlan, string install, Action<LogMessage> log)
+    private void EnsureEnoughDiskSpace(InstallPlan installPlan, string install, Action<LogMessage> log, bool downloadsComplete = false)
     {
         var remotePatches = installPlan.DownloadRequests.ToList();
-        if (remotePatches.Count > 0)
+        if (!downloadsComplete && remotePatches.Count > 0)
         {
             // Every patch is downloaded before the first step and kept until its own, and the patch being rebuilt
             // from its parts needs room for the parts and the whole at once.

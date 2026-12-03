@@ -97,16 +97,18 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         if (!string.IsNullOrWhiteSpace(path))
         {
             FullSourceReleaseIdentity? release = null;
+            bool hasCatalog = false;
             try
             {
-                if (TargetEntry is { } entry && fullSource?.HasCatalog(fileSystem.Path.GetDirectoryName(path)!) == true)
-                    release = fullSource.GetPublishedIdentity(entry.Id);
+                hasCatalog = fullSource?.HasCatalog(fileSystem.Path.GetDirectoryName(path)!) == true;
+                if (TargetEntry is { } entry && hasCatalog)
+                    release = fullSource!.GetPublishedIdentity(entry.Id);
             }
             catch (Exception failure) when (failure is IOException or InvalidDataException or NotSupportedException)
             {
                 logService.Warn($"Installation identity needs recovery: {failure.Message}");
             }
-            Ksp2 = new(fileSystem, moduleDefinitionService, path, release);
+            Ksp2 = new(fileSystem, moduleDefinitionService, path, release, hasCatalog);
         }
         else
         {
