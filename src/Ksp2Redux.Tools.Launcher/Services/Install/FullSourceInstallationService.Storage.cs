@@ -2,6 +2,7 @@ using System.IO.Abstractions;
 using System.Text.Json;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Testably.Abstractions;
 
@@ -87,7 +88,7 @@ public partial class FullSourceInstallationService
     }
 
     private bool RetireCompletedPayloadsLocked(Ksp2InstallEntry entry, CancellationToken ct, bool generationJustVerified = false,
-        Action<string>? progress = null)
+        Action<LogMessage>? progress = null)
     {
         Catalog? catalog = ReadCatalog(entry);
         PendingPayloadRetirement? pending = PreparePayloadRetirementLocked(entry, catalog, ct, generationJustVerified);
@@ -139,7 +140,7 @@ public partial class FullSourceInstallationService
         foreach (Ksp2InstallEntry other in _configuration.Config.Ksp2Installs.Where(other => other.Id != entry.Id))
         {
             if (OverlapsProfile(operation.SourceRoot, other) || OverlapsProfile(operation.WorkRoot, other))
-                throw new InvalidDataException("A configured installation now overlaps disposable storage. Payloads retained.");
+                throw Loc.Message("Install.Cleanup.OverlapsInstallation").ToException(message => new InvalidDataException(message));
         }
         StockBaselineManifest target = Manifest(operation.Target);
         StockBaselineManifest release = Manifest(operation.ReleaseManifest);
@@ -305,7 +306,7 @@ public partial class FullSourceInstallationService
         _log.Info($"Retired an unused preparation source for transaction {id:N}.");
     }
 
-    private void CompletePayloadRetirement(PendingPayloadRetirement pending, CancellationToken ct, Action<string>? progress = null)
+    private void CompletePayloadRetirement(PendingPayloadRetirement pending, CancellationToken ct, Action<LogMessage>? progress = null)
     {
         if (_cleanup is not null)
         {
@@ -313,13 +314,14 @@ public partial class FullSourceInstallationService
             foreach (Ksp2InstallEntry profile in _configuration.Config.Ksp2Installs.ToArray())
             {
                 if (OverlapsProfile(pending.Plan.SourceRoot, profile) || OverlapsProfile(pending.Plan.TransactionRoot, profile))
-                    throw new InvalidDataException("A configured installation overlaps disposable storage. Payloads retained.");
+                    throw Loc.Message("Install.Cleanup.OverlapsInstallation").ToException(message => new InvalidDataException(message));
             }
         }
         // The published archive was verified against stock. The engine holds those exact bytes during deletion.
         _engine.RetireTerminalPayloads(pending.Plan, pending.Result, pending.Source,
-            pending.AuthorityDigest, ct, pending.EngineStorageWasAbsent, progress);
-        progress?.Invoke("Install cleanup complete.");
+            pending.AuthorityDigest, ct, pending.EngineStorageWasAbsent,
+            progress is null ? null : text => progress(InstallProgressLocalization.KnownMessage(text)));
+        progress?.Invoke(Loc.Message("Install.Cleanup.Complete"));
         _log.Info($"Verified terminal payload retirement for transaction {pending.Plan.TransactionId}.");
     }
 

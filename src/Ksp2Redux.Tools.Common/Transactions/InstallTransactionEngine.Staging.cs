@@ -22,7 +22,8 @@ public partial class InstallTransactionEngine
         // This stage only loses files as they move into work slots. Every source name is used once.
         var sourceListings = (IsNativeWindows || IsNativeLinux) && plan.UsesOwnedSourceStaging && targets.Length >= 64
             ? new StablePathListings() : null;
-        using var files = new FileWorkProgress("Preparing the new installation and rollback files", targets.Length + undo.Length);
+        using var files = new FileWorkProgress(InstallProgressMessages.PreparingInstallationAndRollbackFiles,
+            targets.Length + undo.Length);
 
         void StageTarget(int index)
         {

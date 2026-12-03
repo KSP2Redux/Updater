@@ -270,7 +270,7 @@ public partial class FullSourcePreparationService
         CreateDirectory(staging);
         try
         {
-            reportPreparation?.Invoke(LogMessage.Literal($"Preparing {inputs.Length:N0} base game files for Redux..."));
+            reportPreparation?.Invoke(Loc.Message("Install.Preparation.PreparingPrepatchInputs", inputs.Length));
             foreach (var file in inputs)
             {
                 string output = At(staging, file.Path);
@@ -280,7 +280,8 @@ public partial class FullSourcePreparationService
             await ApplyVerifiedPrepatchAsync(descriptor, distribution, staging, reportPreparation);
             if (!await TreeMatchesAsync(staging, patched, ct))
                 throw new InvalidDataException("The patched files differ from the pinned common baseline.");
-            reportPreparation?.Invoke(LogMessage.Literal($"Checked {patched.Files.Count:N0} prepared file{(patched.Files.Count == 1 ? "" : "s")}. The remaining files can be used directly."));
+            reportPreparation?.Invoke(Loc.Message(patched.Files.Count == 1
+                ? "Install.Preparation.CheckedOnePrepatchFile" : "Install.Preparation.CheckedPrepatchFiles", patched.Files.Count));
             return new RecipeSource(prepatch, original.Root, Projected: true)
             {
                 Overlay = new ReleaseRecipeSourceOverlay(staging, patched.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal))
@@ -409,7 +410,9 @@ public partial class FullSourcePreparationService
         {
             CreateBaselineDirectories(staging, original.Contract);
             reportPreparation?.Invoke(Loc.Message("Install.Preparation.CopyingPrepatchStock", original.Contract.Files.Count));
-            using var files = new FileWorkProgress("Copying and verifying stock files for prepatch", original.Contract.Files.Count);
+            using var files = new FileWorkProgress(
+                new InstallProgressMessage("Copying and verifying stock files for prepatch", "Install.Progress.CopyingPrepatchStock"),
+                original.Contract.Files.Count);
             foreach (var file in original.Contract.Files)
             {
                 using var item = files.BeginFile();

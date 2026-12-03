@@ -130,12 +130,16 @@ public class BundleConversionService(
     // The conversion lines reach the install log from static and instance members alike, so they read the shared service.
     private static ILocalizationService Loc => LocalizationService.Default;
 
-    // The converter reports plain text, which is never translated.
+    // Per-bundle diagnostics stay literal. The clock translates the shared phase captions.
     private static BundleConversionOptions ConverterOptions(Action<LogMessage> log)
     {
         if (InstallProgressClock.Current is not { } clock)
             return new() { Progress = new Progress<string>(text => log(LogMessage.Literal(text))) };
-        return new() { TrackBundles = (phase, total, completed) => clock.TrackCount(phase, total, "bundles", completed) };
+        return new()
+        {
+            TrackBundles = (phase, total, completed) => clock.TrackCount(
+                InstallProgressMessages.FromEnglish(phase), total, InstallProgressMessages.Bundles, completed)
+        };
     }
 
     // Returns the bundles holding converted shaders the journal does not record.

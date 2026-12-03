@@ -182,7 +182,7 @@ public partial class StockArchive
                     output.Flush(true);
                 }
             }
-            progress?.Invoke("Backup created. Checking its contents...");
+            progress?.Invoke(InstallProgressMessages.BackupCreated.English);
             StockBaselineFile? pin = null;
             if (capturePin)
                 pin = await VerifyAndPinAsync(staging, expected, ct, progress);
@@ -247,9 +247,9 @@ public partial class StockArchive
         await using FileSystemStream input = OpenVerificationInput(path, expected, bufferBytes, out var handle);
         EnsureSafePath(path, false);
         await VerifyFileAsync(input, handle, expected, ct).ConfigureAwait(false);
-        progress?.Invoke("Backup contents verified. Checking zip integrity...");
+        progress?.Invoke(InstallProgressMessages.BackupContentsVerified.English);
         byte[] hash;
-        using (InstallProgressClock.TrackActivity("Checking zip integrity"))
+        using (InstallProgressClock.TrackActivity(InstallProgressMessages.CheckingZipIntegrity))
         using (RecipePerformance.Measure("install-archive-pin-hash"))
             hash = await SHA256.HashDataAsync(input, ct).ConfigureAwait(false);
         return new StockBaselineFile(path, input.Length, Convert.ToHexString(hash));
@@ -533,7 +533,7 @@ public partial class StockArchive
     {
         var entries = InspectCanonicalEntries(archive, expected, manifestBytes, ct, out _);
         var buffer = new byte[_limits.BufferBytes];
-        using var files = new FileWorkProgress("Verifying stock ZIP entries", expected.Files.Count);
+        using var files = new FileWorkProgress(InstallProgressMessages.VerifyingStockZipEntries, expected.Files.Count);
         foreach (StockBaselineFile file in expected.Files)
         {
             using var item = files.BeginFile();

@@ -2,6 +2,7 @@ using System.IO.Abstractions;
 using System.Text;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -30,7 +31,11 @@ public partial class FullSourceInstallationService
     }
 
     /// <inheritdoc />
-    public async Task<FullSourceInstallationStatus> UninstallToStockAsync(Guid installationId, Action<string> log,
+    public Task<FullSourceInstallationStatus> UninstallToStockAsync(Guid installationId, Action<string> log,
+        CancellationToken ct, string expectedInstallRoot) =>
+        UninstallToStockWithMessagesAsync(installationId, message => log(message.English), ct, expectedInstallRoot);
+
+    internal async Task<FullSourceInstallationStatus> UninstallToStockWithMessagesAsync(Guid installationId, Action<LogMessage> log,
         CancellationToken ct, string expectedInstallRoot)
     {
         EnsureSupported();
@@ -60,11 +65,11 @@ public partial class FullSourceInstallationService
             throw new IOException("An active transaction prevents stock handoff recovery. Evidence retained.");
 
         EnsureMutationAllowed(entry);
-        return FinishStockHandoffLocked(entry, catalog, message => _log.Info(message), CancellationToken.None);
+        return FinishStockHandoffLocked(entry, catalog, message => _log.Info(message.English), CancellationToken.None);
     }
 
     private FullSourceInstallationStatus FinishStockHandoffLocked(Ksp2InstallEntry entry, Catalog catalog,
-        Action<string> log, CancellationToken ct)
+        Action<LogMessage> log, CancellationToken ct)
     {
         StockBaselineFile? archive = RequireCompletedStockRestoration(entry, catalog);
         string root = Root(entry);
@@ -87,11 +92,11 @@ public partial class FullSourceInstallationService
             configured.BootConfigOriginals.Count != 0 || configured.BootConfigReleaseSettings is not null)
         {
             if (!TryRestoreStockBootConfigLocked(entry, catalog, settings ?? new Dictionary<string, string>()))
-                throw new IOException("Stock boot settings could not be restored. Retry Uninstall Redux to finish.");
+                throw Loc.Message("Install.Restore.BootSettingsFailed").ToException(message => new IOException(message));
             catalog = catalog with { StockBootConfigRestore = null };
         }
         if (!_configuration.TrySave())
-            throw new IOException("Stock installation settings could not be saved. Retry Uninstall Redux to finish.");
+            throw Loc.Message("Install.Restore.SaveStockSettingsFailed").ToException(message => new IOException(message));
 
         if (archiveInGame && CanRetirePayloads && RetireCompletedPayloadsLocked(entry, ct))
             catalog = catalog with { RetentionPolicy = RETENTION };
@@ -125,7 +130,7 @@ public partial class FullSourceInstallationService
                 RequirePublishedBytes(retiredHead, previousRelease);
             StockArchive.PublishFile(_fs, head, retiredHead, overwrite: previousRelease is not null);
         });
-        log("Stock KSP2 is ready. An older Redux build can now be installed normally.");
+        log(Loc.Message("Install.Restore.ReadyForLegacy"));
         return Status(catalog, null);
     }
 

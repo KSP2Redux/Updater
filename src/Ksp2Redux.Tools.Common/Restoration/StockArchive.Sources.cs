@@ -432,7 +432,8 @@ public partial class StockArchive
                 entry.ExternalAttributes = ((0x4000 | expected.UnixDirectoryModes[directory]) << 16) | 0x10;
         }
         var buffer = new byte[_limits.BufferBytes];
-        using var fileProgress = new FileWorkProgress("Writing the stock recovery ZIP", expected.Files.Count, totalBytes: expected.TotalBytes);
+        using var fileProgress = new FileWorkProgress(InstallProgressMessages.WritingStockRecoveryZip, expected.Files.Count,
+            totalBytes: expected.TotalBytes);
         foreach (StockBaselineFile file in expected.Files)
         {
             ct.ThrowIfCancellationRequested();

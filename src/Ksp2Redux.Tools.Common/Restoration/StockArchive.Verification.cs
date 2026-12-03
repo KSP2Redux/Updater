@@ -80,7 +80,7 @@ public partial class StockArchive
             int end = 0;
             long assignedBytes = 0;
             var workers = new List<Task>(ARCHIVE_READERS);
-            using var entries = new FileWorkProgress("Verifying stock ZIP entries", expected.Files.Count);
+            using var entries = new FileWorkProgress(InstallProgressMessages.VerifyingStockZipEntries, expected.Files.Count);
             for (int index = 0; index < ARCHIVE_READERS && end < expected.Files.Count; index++)
             {
                 int first = end;

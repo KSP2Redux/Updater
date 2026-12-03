@@ -7,8 +7,8 @@ public sealed class FileWorkProgress : IDisposable
     private readonly IDisposable? _activity;
     private readonly object _gate = new();
     private readonly HashSet<long> _active = new();
-    private readonly string _phase;
-    private readonly string _unit;
+    private readonly InstallProgressMessage _phase;
+    private readonly InstallProgressMessage _unit;
     private readonly int _total;
     private readonly long _totalBytes;
     private readonly long _started;
@@ -24,12 +24,22 @@ public sealed class FileWorkProgress : IDisposable
 
     /// <summary>Register a counted phase with a known byte total for estimating its remaining time.</summary>
     public FileWorkProgress(string phase, int total, long totalBytes, string unit = "files")
+        : this(InstallProgressMessages.FromEnglish(phase), total, totalBytes, InstallProgressMessages.FromEnglish(unit))
+    {
+    }
+
+    internal FileWorkProgress(InstallProgressMessage phase, int total, InstallProgressMessage? unit = null)
+        : this(phase, total, 0, unit)
+    {
+    }
+
+    internal FileWorkProgress(InstallProgressMessage phase, int total, long totalBytes, InstallProgressMessage? unit = null)
     {
         _phase = phase;
         _total = total;
         _totalBytes = totalBytes;
         _started = _clock?.Timestamp ?? 0;
-        _unit = unit;
+        _unit = unit ?? InstallProgressMessages.Files;
         _activity = _clock?.Track(phase, Snapshot, () => Volatile.Read(ref _completed) == _total);
         if (total == 0)
             _activity?.Dispose();
@@ -68,10 +78,8 @@ public sealed class FileWorkProgress : IDisposable
     {
         lock (_gate)
         {
-            string count = $"{_completed:N0}/{_total:N0}";
-            if (_unit.Length != 0)
-                count += " " + _unit;
-            long elapsed = _clock!.Seconds(_started, now);
+            var clock = _clock!;
+            long elapsed = clock.Seconds(_started, now);
             TimeSpan? remaining = null;
             if (_completed < _total && _completedBytes > 0 && _completedBytes < _totalBytes &&
                 elapsed >= 30 && _completedBytes >= _totalBytes * 0.05)
@@ -79,7 +87,7 @@ public sealed class FileWorkProgress : IDisposable
                 double seconds = (double)(_totalBytes - _completedBytes) / _completedBytes * elapsed;
                 remaining = TimeSpan.FromSeconds(seconds);
             }
-            return new($"{_phase} ({count})", _completed, _total, remaining);
+            return new(clock.FormatCaption(_phase, _completed, _total, _unit), _completed, _total, remaining);
         }
     }
 

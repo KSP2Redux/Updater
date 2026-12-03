@@ -1,6 +1,7 @@
 using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -9,7 +10,8 @@ public partial class FullSourcePreparationService
 {
     private async Task<(StockBaselineManifest Target, PreparedStockArchive? Archive)> ReconstructWithBackupAsync(
         string stage, long stageBytes, string recipeSource, bool hasPrepatchOverlay, FullSourceStockPreparation? stock,
-        Func<CancellationToken, StockBaselineManifest> reconstruct, Action<bool> reportStart, Action<string>? progress, CancellationToken ct)
+        Func<CancellationToken, StockBaselineManifest> reconstruct, Action<bool> reportStart, Action<LogMessage>? progress,
+        CancellationToken ct)
     {
         bool overlap = CanBuildBackupAlongsideTarget(stage, stageBytes, recipeSource, hasPrepatchOverlay, stock);
         reportStart(overlap);
@@ -29,7 +31,8 @@ public partial class FullSourcePreparationService
         var archiveTask = Task.Run(async () =>
         {
             using var background = InstallProgressClock.EnterBackground();
-            StockBaselineFile pin = await archive.CreateWithPinAsync(stock.SourceRoot, archivePath, archiveContract, token, progress);
+            StockBaselineFile pin = await archive.CreateWithPinAsync(stock.SourceRoot, archivePath, archiveContract, token,
+                progress is null ? null : text => progress(InstallProgressLocalization.KnownMessage(text)));
             return new PreparedStockArchive(pin, Digest(archiveContract.ToJson()));
         }, token);
 
@@ -39,7 +42,7 @@ public partial class FullSourcePreparationService
             if (!first.IsCompletedSuccessfully)
                 await stop.CancelAsync();
             if (first == archiveTask && archiveTask.IsCompletedSuccessfully && !targetTask.IsCompleted)
-                progress?.Invoke("Backup verified. Continuing to build the new game files...");
+                progress?.Invoke(Loc.Message("Install.Preparation.BackupVerifiedBuildingFiles"));
             await Task.WhenAll(targetTask, archiveTask);
             ct.ThrowIfCancellationRequested();
             return (targetTask.Result, archiveTask.Result);

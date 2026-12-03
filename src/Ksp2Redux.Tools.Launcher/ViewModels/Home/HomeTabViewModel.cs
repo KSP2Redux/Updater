@@ -1158,9 +1158,7 @@ public partial class HomeTabViewModel : ViewModelBase
                 {
                     var id = (Guid)e.Data["MissingStockSource"]!;
                     var profile = _ksp2InstallService.Entries.Single(entry => entry.Id == id);
-                    var choice = await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Install.StockSource.Title"],
-                        _localization["Install.StockSource.Choice"], ButtonEnum.YesNoCancel, Icon.Question,
-                        windowStartupLocation: WindowStartupLocation.CenterOwner);
+                    var choice = await _messageBoxService.ShowStockSourceChoiceAsOwnedAsync();
                     if (choice is not (ButtonResult.Yes or ButtonResult.No)) throw new OperationCanceledException();
                     var folder = await _stockDialogs.PickStockSourceAsync(choice == ButtonResult.No);
                     if (folder is null) throw new OperationCanceledException();

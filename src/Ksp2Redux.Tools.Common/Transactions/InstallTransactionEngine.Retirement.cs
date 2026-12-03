@@ -89,7 +89,7 @@ public partial class InstallTransactionEngine
         else
         {
             using var intentTiming = RecipePerformance.Measure("install-retirement-inventory");
-            progress?.Invoke("Preparing the cleanup inventory...");
+            progress?.Invoke(InstallProgressMessages.PreparingCleanupInventory.English);
             RequireAbsent(Work(plan, RETIREMENT_COMPLETE));
             if (!engineStorageWasAbsent)
             {
@@ -117,7 +117,7 @@ public partial class InstallTransactionEngine
         ValidateRetirementWorkContract(plan, result, retainedWork, engineStorageWasAbsent);
         using (RecipePerformance.Measure("install-retirement-preflight"))
         {
-            progress?.Invoke("Checking the temporary files and rollback data before cleanup...");
+            progress?.Invoke(InstallProgressMessages.CheckingCleanupFiles.English);
             VerifyRetirementTree(plan.SourceRoot, source, true, ct);
             VerifyRetirementWork(plan, retainedWork, ct);
         }
@@ -128,7 +128,7 @@ public partial class InstallTransactionEngine
         // Every path that can still delete payloads below holds the exact archive read-only.
         bool completionExists = Exists(completePath);
         if (!completionExists && plan.HasArchive)
-            progress?.Invoke("Cleanup files checked. Rechecking the recovery ZIP before removal...");
+            progress?.Invoke(InstallProgressMessages.CleanupFilesChecked.English);
         using FileSystemStream? archive = completionExists || !plan.HasArchive ? null : OpenVerifiedArchive(plan, ct);
         if (completionExists)
         {
@@ -146,9 +146,9 @@ public partial class InstallTransactionEngine
         else
         {
             using var deleteTiming = RecipePerformance.Measure("install-retirement-verify-delete");
-            progress?.Invoke("Removing temporary files used during installation...");
+            progress?.Invoke(InstallProgressMessages.RemovingTemporaryFiles.English);
             DeleteRetirementTree(plan.SourceRoot, source, ct);
-            using var files = new FileWorkProgress("Removing rollback data",
+            using var files = new FileWorkProgress(InstallProgressMessages.RemovingRollbackData,
                 retainedWork.Files.Count(file => PAYLOAD_DIRECTORIES.Contains(file.Path.Split('/')[0], StringComparer.Ordinal)));
             foreach (string directory in PAYLOAD_DIRECTORIES)
             {
@@ -385,7 +385,7 @@ public partial class InstallTransactionEngine
             if (missing is not null)
                 throw new InvalidDataException($"Expected disposable-stage entry is missing at '{missing}'.");
         }
-        VerifyFiles(root, observed, ct, "Verifying temporary files for cleanup");
+        VerifyFiles(root, observed, ct, InstallProgressMessages.VerifyingTemporaryFilesForCleanup);
     }
 
     private void PublishRetirementIntent(InstallTransactionPlan plan, byte[] bytes)
@@ -405,7 +405,7 @@ public partial class InstallTransactionEngine
 
     private void DeleteRetirementTree(string root, StockBaselineManifest manifest, CancellationToken ct, Action? beforeRemovingRoot = null)
     {
-        using var files = new FileWorkProgress("Removing temporary source files", manifest.Files.Count);
+        using var files = new FileWorkProgress(InstallProgressMessages.RemovingTemporarySourceFiles, manifest.Files.Count);
         foreach (StockBaselineFile file in manifest.Files)
         {
             using var item = files.BeginFile();

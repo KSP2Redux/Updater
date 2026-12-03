@@ -126,7 +126,8 @@ public partial class FullSourcePreparationService
         candidates.RemoveAll(candidate => candidate.Directories.Count != directories.Count);
         if (files.Count == 0 || candidates.Count == 0)
             return null;
-        using var progress = new FileWorkProgress("Checking old prepared release files", files.Count);
+        using var progress = new FileWorkProgress(
+            new InstallProgressMessage("Checking old prepared release files", "Install.Progress.CheckingOldReleaseFiles"), files.Count);
         foreach (var (relative, path) in files)
         {
             ct.ThrowIfCancellationRequested();

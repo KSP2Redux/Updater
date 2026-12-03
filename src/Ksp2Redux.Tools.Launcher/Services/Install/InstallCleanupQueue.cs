@@ -1,3 +1,4 @@
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -55,7 +56,8 @@ public sealed class InstallCleanupQueue(ILogService log)
         {
             // A profile change can claim a directory that a committed job has inventoried for deletion.
             if (!_tail.IsCompleted)
-                throw new IOException("The launcher is cleaning up a finished install. Try changing the profile after cleanup finishes.");
+                throw LocalizationService.Default.Message("Install.Cleanup.ProfileBusy")
+                    .ToException(message => new IOException(message));
             change();
         }
     }

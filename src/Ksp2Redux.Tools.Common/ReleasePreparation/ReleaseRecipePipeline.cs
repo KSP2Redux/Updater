@@ -564,7 +564,7 @@ public partial class ReleaseRecipePipeline
         }
         string GetPackPath(int index) => packFiles is null ? PackPath(artifactRoot!, index) :
             packFiles[index] ?? throw new InvalidDataException("Required release pack was not downloaded.");
-        using var checkingInputs = InstallProgressClock.TrackActivity("Checking release packs and recipe inputs");
+        using var checkingInputs = InstallProgressClock.TrackActivity(InstallProgressMessages.CheckingReleasePacksAndRecipeInputs);
         var matchingPaths = matchingSources.Keys.Select(index => selected.Sources[index].Path).ToHashSet(StringComparer.Ordinal);
         var sourceListings = new InstallTransactionEngine.StablePathListings();
         var otherPaths = sourceContract.Files.Where(file => !matchingPaths.Contains(file.Path))
@@ -618,8 +618,9 @@ public partial class ReleaseRecipePipeline
             }
             using var packReader = new PackReader(this, manifest, GetPackPath);
             checkingInputs?.Dispose();
-            progress?.Invoke("Source files verified. Building game files...");
-            using (var reconstruction = new FileWorkProgress("Building game files", staged.Files.Count, totalBytes: staged.TotalBytes, unit: ""))
+            progress?.Invoke(InstallProgressMessages.SourceFilesVerified.English);
+            using (var reconstruction = new FileWorkProgress(InstallProgressMessages.BuildingGameFiles, staged.Files.Count,
+                totalBytes: staged.TotalBytes, unit: new InstallProgressMessage("")))
             using (RecipePerformance.Measure("install-recipe-write-target"))
             {
                 var outputListings = _fileSystem is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
@@ -649,8 +650,8 @@ public partial class ReleaseRecipePipeline
                     item.Complete(expected.Length);
                 }
             }
-            progress?.Invoke("Reconstruction complete. Rechecking recipe sources...");
-            using var sourcesProgress = new FileWorkProgress("Rechecking recipe sources", sources.Count);
+            progress?.Invoke(InstallProgressMessages.ReconstructionComplete.English);
+            using var sourcesProgress = new FileWorkProgress(InstallProgressMessages.RecheckingRecipeSources, sources.Count);
             // Recheck the native sources read during reconstruction, including ones reopened by the pool.
             for (int index = 0; index < sources.Count; index++)
             {
@@ -661,15 +662,15 @@ public partial class ReleaseRecipePipeline
                 item.Complete();
             }
             sourcesProgress.Dispose();
-            progress?.Invoke("New game files built. Checking them before installation...");
+            progress?.Invoke(InstallProgressMessages.NewGameFilesBuilt.English);
             using (RecipePerformance.Measure("final-stage-verification"))
                 ValidateTree(stageRoot, staged, ct, pathListings: new InstallTransactionEngine.StablePathListings(),
-                    progressPhase: "Verifying the staged game files");
+                    progressPhase: InstallProgressMessages.VerifyingStagedGameFiles);
             ct.ThrowIfCancellationRequested();
             // These files are still private. Flush the complete tree before a transaction can move any of them.
             using (RecipePerformance.Measure("install-recipe-flush-stage"))
                 StockArchive.FlushPreparedLinuxTree(_fileSystem, stageRoot);
-            progress?.Invoke("The staged game files are verified.");
+            progress?.Invoke(InstallProgressMessages.StagedGameFilesVerified.English);
             return target;
         }
         catch (Exception error)
@@ -857,7 +858,7 @@ public partial class ReleaseRecipePipeline
 
     private void ValidateTree(string root, StockBaselineManifest contract, CancellationToken ct,
         IReadOnlySet<string>? hashPaths = null, InstallTransactionEngine.StablePathListings? pathListings = null,
-        string? progressPhase = null, ReleaseRecipeSourceOverlay? sourceOverlay = null)
+        InstallProgressMessage? progressPhase = null, ReleaseRecipeSourceOverlay? sourceOverlay = null)
     {
         new StockArchiveLimits().Validate(contract);
         _pathValidator.ValidateControlledPath(Root(root));
@@ -872,7 +873,7 @@ public partial class ReleaseRecipePipeline
             if (contract.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fileSystem, path, contract.UnixDirectoryModes[directory]))
                 throw new InvalidDataException("Release tree directory permissions differ from its contract.");
         }
-        using var files = progressPhase is null ? null : new FileWorkProgress(progressPhase, contract.Files.Count);
+        using var files = progressPhase is { } phase ? new FileWorkProgress(phase, contract.Files.Count) : null;
         if (progressPhase is not null && _fileSystem is RealFileSystem && contract.Files.Count >= 64)
         {
             try

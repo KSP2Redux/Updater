@@ -203,7 +203,8 @@ public partial class InstallTransactionEngine
             return;
         _ = HasWindowsPublicationAuthority(plan, allowPartial);
         int[] indices = WindowsPublicationIndices(plan).ToArray();
-        using (var paths = new FileWorkProgress("Checking publication candidates", indices.Length, "paths"))
+        using (var paths = new FileWorkProgress(InstallProgressMessages.CheckingPublicationCandidates,
+            indices.Length, InstallProgressMessages.Paths))
         {
             foreach (int index in indices)
             {
@@ -222,7 +223,8 @@ public partial class InstallTransactionEngine
             return;
         _ = HasWindowsSiblingAuthority(plan, true);
         int[] indices = WindowsSecurityIndices(plan).ToArray();
-        using var paths = new FileWorkProgress("Checking rollback candidates", indices.Length, "paths");
+        using var paths = new FileWorkProgress(InstallProgressMessages.CheckingRollbackCandidates,
+            indices.Length, InstallProgressMessages.Paths);
         foreach (int index in indices)
         {
             using var item = paths.BeginFile();

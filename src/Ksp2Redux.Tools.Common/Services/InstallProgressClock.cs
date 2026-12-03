@@ -12,12 +12,13 @@ public sealed class InstallProgressClock : IDisposable
     private static readonly TimeSpan STALL_INTERVAL = TimeSpan.FromMilliseconds(990);
     private static readonly AsyncLocal<bool> Background = new();
     private readonly TimeProvider _time;
-    private readonly Action<string> _writeEvent;
+    private readonly Action<InstallProgressMessage, bool, string> _writeEvent;
+    private readonly Func<InstallProgressMessage, int?, int?, InstallProgressMessage?, string>? _formatCaption;
     private readonly Action<InstallPhaseProgress>? _progress;
     private readonly ITimer? _timer;
     private readonly object _gate = new();
     private readonly List<(Func<long, InstallPhaseProgress> Sample, bool Background)> _activities = new();
-    private string _phase = "Preparing the install";
+    private string _phase;
     private Func<long, InstallPhaseProgress>? _lastActivity;
     private int _lastCount;
     private long _lastChange;
@@ -27,9 +28,19 @@ public sealed class InstallProgressClock : IDisposable
 
     /// <summary>Record task events and sample the foreground bar when a display is attached.</summary>
     public InstallProgressClock(Action<string> writeEvent, Action<InstallPhaseProgress>? progress = null, TimeProvider? time = null)
+        : this((_, _, english) => writeEvent(english), progress, null, time)
+    {
+    }
+
+    internal InstallProgressClock(Action<InstallProgressMessage, bool, string> writeEvent,
+        Action<InstallPhaseProgress>? progress,
+        Func<InstallProgressMessage, int?, int?, InstallProgressMessage?, string>? formatCaption,
+        TimeProvider? time = null)
     {
         _writeEvent = writeEvent;
         _progress = progress;
+        _formatCaption = formatCaption;
+        _phase = FormatCaption(InstallProgressMessages.PreparingInstall);
         _time = time ?? TimeProvider.System;
         if (progress is not null)
             _timer = _time.CreateTimer(_ => Pulse(), null, REPORT_INTERVAL, REPORT_INTERVAL);
@@ -79,12 +90,15 @@ public sealed class InstallProgressClock : IDisposable
     /// <summary>Describe a long operation that has no useful count, such as a single archive checksum.</summary>
     /// <param name="description">The operation name.</param>
     /// <returns>A scope removing the activity.</returns>
-    public static IDisposable? TrackActivity(string description)
+    public static IDisposable? TrackActivity(string description) =>
+        TrackActivity(InstallProgressMessages.FromEnglish(description));
+
+    internal static IDisposable? TrackActivity(InstallProgressMessage description)
     {
         var clock = Current;
         if (clock is null)
             return null;
-        var progress = new InstallPhaseProgress(description);
+        var progress = new InstallPhaseProgress(clock.FormatCaption(description));
         return clock.Track(description, _ => progress);
     }
 
@@ -101,17 +115,30 @@ public sealed class InstallProgressClock : IDisposable
     internal long Seconds(long start, long end) => (long)_time.GetElapsedTime(start, end).TotalSeconds;
 
     /// <summary>Sample an existing worker counter without adding callbacks for each item.</summary>
-    public IDisposable TrackCount(string phase, int total, string unit, Func<int> completed)
+    public IDisposable TrackCount(string phase, int total, string unit, Func<int> completed) =>
+        TrackCount(InstallProgressMessages.FromEnglish(phase), total, InstallProgressMessages.FromEnglish(unit), completed);
+
+    internal IDisposable TrackCount(InstallProgressMessage phase, int total, InstallProgressMessage unit, Func<int> completed)
     {
         return Track(phase, _ =>
         {
             int count = completed();
-            string text = $"{phase} ({count:N0}/{total:N0} {unit})";
-            return new InstallPhaseProgress(text, count, total);
+            return new InstallPhaseProgress(FormatCaption(phase, count, total, unit), count, total);
         }, () => completed() == total);
     }
 
-    internal IDisposable Track(string phase, Func<long, InstallPhaseProgress> snapshot, Func<bool>? reportOnEnd = null)
+    internal string FormatCaption(InstallProgressMessage phase, int? completed = null, int? total = null,
+        InstallProgressMessage? unit = null)
+    {
+        if (_formatCaption is not null)
+            return _formatCaption(phase, completed, total, unit);
+        if (completed is null || total is null)
+            return phase.English;
+        string suffix = unit is { English.Length: > 0 } ? " " + unit.Value.English : "";
+        return $"{phase.English} ({completed:N0}/{total:N0}{suffix})";
+    }
+
+    internal IDisposable Track(InstallProgressMessage phase, Func<long, InstallPhaseProgress> snapshot, Func<bool>? reportOnEnd = null)
     {
         var activity = (snapshot, Background.Value);
         lock (_gate)
@@ -119,7 +146,7 @@ public sealed class InstallProgressClock : IDisposable
             _activities.Add(activity);
             if (_owners != 0)
             {
-                _writeEvent(phase + "...");
+                _writeEvent(phase, false, phase.English + "...");
                 ReportProgress();
             }
         }
@@ -130,7 +157,10 @@ public sealed class InstallProgressClock : IDisposable
                 if (_owners != 0 && reportOnEnd?.Invoke() == true)
                 {
                     ReportProgress();
-                    _writeEvent(phase.Length == 0 ? "Task complete." : $"Finished {char.ToLowerInvariant(phase[0])}{phase[1..]}.");
+                    string english = phase.English.Length == 0
+                        ? "Task complete."
+                        : $"Finished {char.ToLowerInvariant(phase.English[0])}{phase.English[1..]}.";
+                    _writeEvent(phase, true, english);
                 }
                 _activities.Remove(activity);
                 if (_owners != 0 && _activities.Count != 0)

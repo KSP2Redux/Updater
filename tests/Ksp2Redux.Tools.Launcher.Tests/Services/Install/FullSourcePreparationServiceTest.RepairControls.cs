@@ -80,8 +80,7 @@ public partial class FullSourcePreparationServiceTest
         bool download = choice == ButtonResult.No;
         folders.Setup(dialog => dialog.PickStockSourceAsync(download)).ReturnsAsync("chosen-stock");
         var (fixture, home, _, _, messages, plans, _) = await RepairControlsAsync(true, folders.Object, legacyTarget);
-        messages.Setup(service => service.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
-            ButtonEnum.YesNoCancel, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>())).ReturnsAsync(choice);
+        messages.Setup(service => service.ShowStockSourceChoiceAsOwnedAsync()).ReturnsAsync(choice);
         if (legacyTarget)
             await home.UpdateRedux();
         else

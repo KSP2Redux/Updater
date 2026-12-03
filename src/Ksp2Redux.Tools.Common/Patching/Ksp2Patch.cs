@@ -305,8 +305,8 @@ public class Ksp2Patch : IDisposable
                 .Select(name => (Name: name, Entry: _archive.GetEntry(name)))
                 .Where(item => item.Entry is not null)
                 .ToArray();
-            using (var extraction = new FileWorkProgress("Extracting patch entries", entries.Length,
-                InstallProgressClock.Current is null ? 0 : entries.Sum(item => item.Entry!.Length), "entries"))
+            using (var extraction = new FileWorkProgress(InstallProgressMessages.ExtractingPatchEntries, entries.Length,
+                InstallProgressClock.Current is null ? 0 : entries.Sum(item => item.Entry!.Length), InstallProgressMessages.Entries))
             {
                 foreach (var (name, entry) in entries)
                 {
@@ -323,7 +323,8 @@ public class Ksp2Patch : IDisposable
             using var semaphore = new SemaphoreSlim(maxConcurrency);
             var tasks = new List<Task>();
 
-            using var applying = new FileWorkProgress("Applying patches", operations.Length, "");
+            using var applying = new FileWorkProgress(InstallProgressMessages.ApplyingPatches, operations.Length,
+                new InstallProgressMessage(""));
             foreach (PatchOperation operation in operations)
             {
                 await semaphore.WaitAsync();

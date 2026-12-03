@@ -381,7 +381,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             reportPreparation?.Invoke(Loc.Message("Install.Preparation.ReleasePacks"));
         string?[] downloadedPacks;
         string?[]? bootEvidencePacks = null;
-        using (var packs = new FileWorkProgress("Preparing release packs", packCount, "packs"))
+        using (var packs = new FileWorkProgress(
+                   new InstallProgressMessage("Preparing release packs", "Install.Progress.PreparingReleasePacks"),
+                   packCount, InstallProgressMessages.Packs))
         {
             downloadedPacks = await DownloadPacksAsync(release, artifact, requiredPacks, markerBytes, totalBytes, downloadProgress, packs, ct);
             if (bootPacks is not null)
@@ -399,7 +401,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             EnsureSpace(stages, staged.TotalBytes);
         string stage = At(stages, Guid.NewGuid().ToString("N"));
 
-        Action<string>? detail = reportPreparation is null ? null : text => reportPreparation(LogMessage.Literal(text));
+        Action<string>? detail = reportPreparation is null
+            ? null : text => reportPreparation(InstallProgressLocalization.KnownMessage(text));
         StockBaselineManifest Reconstruct(CancellationToken token)
         {
             if (installed is not null || projected)
@@ -423,7 +426,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 overlap => reportPreparation?.Invoke(packCount != 0
                     ? Loc.Message(overlap ? "Install.Preparation.PacksReadyWithBackup" : "Install.Preparation.PacksReady", packCount)
                     : Loc.Message(overlap ? "Install.Preparation.ReconstructingWithBackup" : "Install.Preparation.Reconstructing")),
-                detail, ct);
+                reportPreparation, ct);
         }
         catch
         {
@@ -791,7 +794,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         AuthorityRelease[] matches = releases.Where(release => release.Descriptor.ReleaseId == releaseId &&
             release.Descriptor.Channel == channel).ToArray();
         if (matches.Length == 0)
-            throw new InvalidDataException($"Release {releaseId} ({ReleaseChannels.DisplayName(channel)}) is unavailable.");
+            throw Loc.Message("Install.Release.Unavailable", releaseId, ReleaseChannels.DisplayName(channel))
+                .ToException(message => new InvalidDataException(message));
         if (matches.Length != 1)
             throw new InvalidDataException("The requested release and channel do not identify one fresh configured-authority entry.");
         return matches[0] with
@@ -930,7 +934,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             CreateBaselineDirectories(root, inputs);
             if (filesToCopy.Count != 0)
                 reportPreparation?.Invoke(Loc.Message("Install.Preparation.PopulatingStockCache", filesToCopy.Count));
-            using var cacheProgress = new FileWorkProgress("Preparing the stock cache", filesToCopy.Count);
+            using var cacheProgress = new FileWorkProgress(
+                new InstallProgressMessage("Preparing the stock cache", "Install.Progress.PreparingStockCache"), filesToCopy.Count);
             foreach (var file in filesToCopy)
             {
                 using var item = cacheProgress.BeginFile();
@@ -1022,7 +1027,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     internal static InvalidDataException MissingStockSource(Guid id)
     {
-        var error = new InvalidDataException("A matching stock KSP2 folder is required. Choose a stock installation or download it from Steam.");
+        var error = Loc.Message("Install.StockSource.Required").ToException(message => new InvalidDataException(message));
         error.Data["MissingStockSource"] = id;
         return error;
     }
@@ -1124,7 +1129,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         if (!TreeDirectoriesMatch(root, manifest, ct, externalStock))
             return false;
 
-        using var files = new FileWorkProgress("Verifying local game files", manifest.Files.Count);
+        using var files = new FileWorkProgress(
+            new InstallProgressMessage("Verifying local game files", "Install.Progress.VerifyingLocalGameFiles"), manifest.Files.Count);
         if (_fs is RealFileSystem && manifest.Files.Count >= 64)
         {
             int mismatch = 0;

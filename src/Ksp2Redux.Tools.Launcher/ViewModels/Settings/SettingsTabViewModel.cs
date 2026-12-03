@@ -672,7 +672,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Error.Title"], ex.Message,
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Error.Title"], ex.UserMessage(),
                 windowStartupLocation: WindowStartupLocation.CenterOwner);
         }
     }

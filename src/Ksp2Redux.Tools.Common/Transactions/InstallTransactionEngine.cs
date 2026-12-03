@@ -136,10 +136,10 @@ public partial class InstallTransactionEngine
         // Tracked phases report their own start through the install clock.
         var untrackedProgress = InstallProgressClock.Current is null ? progress : null;
         if (plan.HasArchive)
-            untrackedProgress?.Invoke("Checking zip integrity...");
+            untrackedProgress?.Invoke(InstallProgressMessages.CheckingZipIntegrityEvent.English);
         using FileSystemStream? archive = plan.HasArchive ? OpenVerifiedArchive(plan, ct) : null;
         using StockArchive.PinnedEntries? stockSource = plan.UsesStockArchiveSource ? OpenStockEntries(plan, archive!, ct) : null;
-        progress?.Invoke("Checking the current installation before staging...");
+        progress?.Invoke(InstallProgressMessages.CheckingInstallationBeforeStaging.English);
         using (RecipePerformance.Measure("install-transaction-current-check"))
             VerifyInitial(plan, ct, verifiedCurrent);
         long required = EstimateRequiredSpace(plan);
@@ -162,22 +162,22 @@ public partial class InstallTransactionEngine
             {
                 Mutate($"create-{directory}", () => CreateDirectory(Work(plan, directory)));
             }
-            untrackedProgress?.Invoke("Preparing the new installation and rollback files...");
+            untrackedProgress?.Invoke(InstallProgressMessages.PreparingInstallationAndRollbackFilesEvent.English);
             PrepareFileSlots(plan, stockSource, ct);
-            progress?.Invoke("Transaction staging complete. Rechecking the current game files...");
+            progress?.Invoke(InstallProgressMessages.TransactionStagingComplete.English);
             using (RecipePerformance.Measure("install-transaction-current-check"))
                 VerifyInitial(plan, ct);
             AppendState(plan, "prepared");
             ct.ThrowIfCancellationRequested();
             AppendState(plan, "mutating");
-            untrackedProgress?.Invoke("Writing game files...");
+            untrackedProgress?.Invoke(InstallProgressMessages.WritingGameFilesEvent.English);
             using (RecipePerformance.Measure("install-transaction-publish"))
             {
                 CreateTargetDirectories(plan, ct);
                 ApplyFiles(plan, ct);
                 RemoveOldEmptyDirectories(plan);
             }
-            progress?.Invoke("Checking the installed game files...");
+            progress?.Invoke(InstallProgressMessages.CheckingInstalledGameFiles.English);
             using (RecipePerformance.Measure("install-transaction-target-check"))
             {
                 VerifyGeneration(plan, true, ct);
@@ -433,7 +433,7 @@ public partial class InstallTransactionEngine
             plan.Current.Files.Count(file => plan.TargetFile(file.Path) is null) +
             plan.Target.Files.Count(file => !plan.RetainedUnownedFiles.Contains(file.Path) &&
                 plan.CurrentFile(file.Path) != file);
-        using var publication = new FileWorkProgress("Writing game files", filesToPublish);
+        using var publication = new FileWorkProgress(InstallProgressMessages.WritingGameFiles, filesToPublish);
         Dictionary<string, int>? windowsUndoIndices = IsNativeWindows
             ? plan.Current.Files.Select((file, index) => (file.Path, Index: index))
                 .ToDictionary(file => file.Path, file => file.Index, StringComparer.Ordinal)
@@ -513,7 +513,8 @@ public partial class InstallTransactionEngine
         if (verifiedCurrent is not null && verifiedCurrent.ToJson().AsSpan().SequenceEqual(plan.Current.ToJson()))
         {
             // Staging only reads the live tree. Recheck its paths now and hash it afresh before publication.
-            VerifyFiles(plan.InstallRoot, plan.Current.Files, ct, "Checking installed file paths and sizes", listings, metadataOnly: true);
+            VerifyFiles(plan.InstallRoot, plan.Current.Files, ct, InstallProgressMessages.CheckingInstalledFilePathsAndSizes,
+                listings, metadataOnly: true);
             VerifyGenerationLayout(plan, false, ct, listings);
         }
         else
@@ -531,7 +532,8 @@ public partial class InstallTransactionEngine
             listings = new StablePathListings();
         StockBaselineManifest manifest = target ? plan.Target : plan.Current;
         VerifyFiles(plan.InstallRoot, manifest.Files, ct,
-            target ? "Verifying the installed release" : "Verifying the current installation", listings);
+            target ? InstallProgressMessages.VerifyingInstalledRelease : InstallProgressMessages.VerifyingCurrentInstallation,
+            listings);
         VerifyGenerationLayout(plan, target, ct, listings);
     }
 
@@ -562,7 +564,7 @@ public partial class InstallTransactionEngine
     }
 
     private void VerifyFiles(string root, IReadOnlyList<StockBaselineFile> files, CancellationToken ct,
-        string phase, StablePathListings? listings = null, bool metadataOnly = false)
+        InstallProgressMessage phase, StablePathListings? listings = null, bool metadataOnly = false)
     {
         using var verified = new FileWorkProgress(phase, files.Count);
         if ((IsNativeWindows || IsNativeLinux) && files.Count >= 64)
@@ -795,7 +797,7 @@ public partial class InstallTransactionEngine
         FileSystemStream stream = _fileSystem.FileStream.New(plan.Archive.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
-            using (InstallProgressClock.TrackActivity("Checking zip integrity"))
+            using (InstallProgressClock.TrackActivity(InstallProgressMessages.CheckingZipIntegrity))
             using (RecipePerformance.Measure("install-open-archive-hash"))
                 VerifyStream(stream, null, plan.Archive, ct);
             return stream;

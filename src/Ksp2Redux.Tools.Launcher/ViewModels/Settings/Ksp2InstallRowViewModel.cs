@@ -93,7 +93,7 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
         {
             if (ExePath != _entry.ExePath)
                 ExePath = _entry.ExePath;
-            ExePathError = ex.Message;
+            ExePathError = ex.UserMessage();
         }
     }
     partial void OnReleaseChannelChanged(string value)
