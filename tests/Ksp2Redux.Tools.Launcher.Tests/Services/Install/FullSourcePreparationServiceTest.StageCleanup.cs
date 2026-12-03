@@ -91,7 +91,7 @@ public partial class FullSourcePreparationServiceTest
     }
 
     [Test]
-    public async Task WindowsCleanup_PreservesAnUnmarkedStageWithExactReleaseBytes()
+    public async Task WindowsCleanup_PreservesAFreshUnmarkedStageWithExactReleaseBytes()
     {
         Fixture fixture = Create();
         fixture.Entry.KeepStockBackup = false;
@@ -118,7 +118,7 @@ public partial class FullSourcePreparationServiceTest
         fixture.Entry.KeepStockBackup = false;
         var (target, _) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
             fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
-        using var stageLease = target.WindowsStageLease;
+        using var stageLease = target.StageLease;
         Assert.That(stageLease, Is.Not.Null);
         string stages = fixture.Fs.Path.GetDirectoryName(target.SourceRoot)!;
         string receipt = fixture.Fs.Directory.EnumerateFiles(stages).Single();
@@ -152,7 +152,7 @@ public partial class FullSourcePreparationServiceTest
         fixture.Entry.KeepStockBackup = false;
         var (target, _) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
             fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
-        target.WindowsStageLease!.Dispose();
+        target.StageLease!.Dispose();
         string stages = fixture.Fs.Path.GetDirectoryName(target.SourceRoot)!;
         string receipt = fixture.Fs.Directory.EnumerateFiles(stages).Single();
         byte[] written = WriteStageReceipt(fixture, receipt, Encoding.UTF8.GetBytes(malformedReceipt));
@@ -174,7 +174,7 @@ public partial class FullSourcePreparationServiceTest
         fixture.Entry.KeepStockBackup = false;
         var (target, _) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
             fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
-        target.WindowsStageLease!.Dispose();
+        target.StageLease!.Dispose();
         string stages = fixture.Fs.Path.GetDirectoryName(target.SourceRoot)!;
         string receipt = fixture.Fs.Directory.EnumerateFiles(stages).Single();
         WriteStageReceipt(fixture, receipt, fixture.Target.ToJson(), fixture.Stock.ToJson());

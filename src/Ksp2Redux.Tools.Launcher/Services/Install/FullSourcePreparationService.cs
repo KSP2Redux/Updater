@@ -44,6 +44,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     private record AuthorityRelease(FeedInfo Feed, ReleasePatch Patch, string Authority)
     {
         internal FullSourceReleaseDescriptor Descriptor => Patch.FullSource!;
+        internal IReadOnlyList<byte[]> TrustedStageManifests { get; init; } = [];
     }
 
     private record RecipeArtifact(string Url, string Marker, string Sha256, string PackPrefix, ReleaseRecipeManifest Manifest);
@@ -205,6 +206,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         Action<LogMessage>? reportPreparation = null, bool prepareBackup = false,
         Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool ownStage = false)
     {
+        await SweepLegacyStagesBeforeStockAsync(release, ct);
         reportPreparation?.Invoke(Loc.Message("Install.Preparation.CheckingStock"));
         FullSourceStockPreparation stock;
         using (RecipePerformance.Measure("install-stock-admission"))
@@ -223,7 +225,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         await _gate.WaitAsync(ct);
         try
         {
-            using FileSystemStream lease = _os.IsWindows() ? await Task.Run(Lease, ct) : Lease();
+            using FileSystemStream lease = await Task.Run(() => Lease(stockPreparation is null ? release : null, ct), ct);
             FullSourceReleaseDescriptor descriptor = release.Descriptor;
             var update = descriptor.UpdateArtifacts?.FirstOrDefault(candidate =>
                 installedRelease?.MatchesManifestDigest(candidate.SourceDigest) == true);
@@ -408,8 +410,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail);
         }
         FullSourceStockPreparation? backupStock = prepareBackup && buildRecovery ? recoveryStock : null;
-        FileSystemStream? stageLease = ownStage && _os.IsWindows()
-            ? OpenWindowsStageLease(stage, staged, backupStock?.Stock)
+        FileSystemStream? stageLease = ownStage && CanRetirePreparationStages
+            ? OpenStageLease(stage, staged, _os.IsWindows() ? backupStock?.Stock : null)
             : null;
         StockBaselineManifest target;
         PreparedStockArchive? preparedArchive;
@@ -428,7 +430,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             if (stageLease is not null)
             {
                 stageLease.Dispose();
-                await Task.Run(() => TryRetireWindowsStage(stage));
+                await Task.Run(() => TryRetireTrackedStage(stage));
             }
             throw;
         }
@@ -444,7 +446,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             InstalledBaseline = installed, TargetRetention = retention,
             BootConfigSettings = bootSettings?.ToFrozenDictionary(StringComparer.Ordinal),
-            HistoricalBootConfig = bootBytes, PreparedArchive = preparedArchive, WindowsStageLease = stageLease
+            HistoricalBootConfig = bootBytes, PreparedArchive = preparedArchive, StageLease = stageLease
         };
     }
 
@@ -662,7 +664,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         await _gate.WaitAsync(ct);
         try
         {
-            using FileSystemStream lease = _os.IsWindows() ? await Task.Run(Lease, ct) : Lease();
+            using FileSystemStream lease = await Task.Run(Lease, ct);
             var prepared = await SelectBaselineAsync([selected], ct, installationId: installationId);
             return new FullSourceStockPreparation(prepared.Contract, prepared.Root, Ownership(prepared.Contract, entry),
                 entry.FullSourceRetainedUnownedFiles.ToArray(), entry.FullSourceUnownedDirectories.ToArray(), entry.Id,
@@ -792,7 +794,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             throw new InvalidDataException($"Release {releaseId} ({ReleaseChannels.DisplayName(channel)}) is unavailable.");
         if (matches.Length != 1)
             throw new InvalidDataException("The requested release and channel do not identify one fresh configured-authority entry.");
-        return matches[0];
+        return matches[0] with
+        {
+            TrustedStageManifests = releases.Select(release => release.Descriptor.TargetManifest).ToArray()
+        };
     }
 
     private async Task<List<AuthorityRelease>> ReleasesAsync(CancellationToken ct)
@@ -1276,7 +1281,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         return root;
     }
 
-    private FileSystemStream Lease()
+    private bool CanRetirePreparationStages => _os.IsWindows() || _os.IsLinux();
+
+    private FileSystemStream Lease() => Lease(null, CancellationToken.None);
+
+    private FileSystemStream Lease(AuthorityRelease? release, CancellationToken ct)
     {
         string root = CacheRoot();
         CreateDirectory(root);
@@ -1287,8 +1296,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             // Under the lease, so no other preparation is using what an earlier run left in the trash folder.
             SweepTrash();
-            if (_os.IsWindows())
-                SweepWindowsStages(root);
+            if (CanRetirePreparationStages)
+            {
+                SweepTrackedStages(root, ct);
+                if (release is not null)
+                    SweepLegacyStages(root, release.TrustedStageManifests, ct);
+            }
             return lease;
         }
         catch

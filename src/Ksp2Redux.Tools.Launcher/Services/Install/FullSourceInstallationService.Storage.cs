@@ -35,9 +35,9 @@ public partial class FullSourceInstallationService
     {
         // Startup reads the installation identity under the same coordinator lock.
         await startup;
-        if (_os.IsWindows() && _preparation is FullSourcePreparationService owner)
+        if (_preparation is FullSourcePreparationService owner)
         {
-            try { await owner.SweepAbandonedWindowsStagesAsync().ConfigureAwait(false); }
+            try { await owner.SweepAbandonedStagesAsync().ConfigureAwait(false); }
             catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 _log.Warn($"Preparation cache cleanup will be retried. {failure.Message}");

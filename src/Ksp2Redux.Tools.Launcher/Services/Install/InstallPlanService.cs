@@ -533,7 +533,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         }
         finally
         {
-            try { await owner.ReleaseWindowsStageAsync(target); }
+            try { await owner.ReleaseStageAsync(target); }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
             {
                 log($"Prepared release cleanup will be retried. {error.Message}");

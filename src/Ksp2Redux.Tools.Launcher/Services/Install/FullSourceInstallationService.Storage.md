@@ -12,6 +12,24 @@ moves new file blobs into place and keeps removed originals by rename for rollba
 Stock restoration stages changed files directly from the verified recovery archive.
 The operation retains the complete current, target and release contracts throughout.
 
+## Preparation cache
+
+Ordinary Windows and Linux installs hold a stage receipt open until apply ends. On
+the next preparation backed by a fresh authenticated feed, the launcher also checks
+older stages that have no receipt. The root and each descendant must be at least
+12 hours old by last write time. An authenticated target must match the directory
+layout and every present file, including sparse stages. A locked or unfamiliar
+stage stays at its original path. A verified stage is moved under a receipt before
+deletion so interrupted cleanup can resume. A recovery ZIP has independent authority
+and remains outside this migration.
+
+The age, manifest, and receipt rules are shared. Windows uses exclusive file opens
+and checks the atomic move. Linux also checks advisory locks and mount identity.
+The macOS adapter must provide equivalent controlled-path, lock, and same-volume
+rename checks before enabling this cache cleanup with the Omni pipeline.
+
+## Transaction storage
+
 Retirement runs after successful ownership publication, after pending recovery has
 published a healthy terminal outcome, and before the next ordinary apply/uninstall. Healthy
 read-only inspection and launch readiness do not initiate retirement. The public

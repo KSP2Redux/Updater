@@ -66,7 +66,7 @@ public record FullSourcePreparedTarget(FullSourceReleaseIdentity Identity, Stock
 
     internal PreparedStockArchive? PreparedArchive { get; init; }
 
-    internal FileSystemStream? WindowsStageLease { get; init; }
+    internal FileSystemStream? StageLease { get; init; }
 }
 
 // A private ZIP produced by the same preparation call as the target stage.

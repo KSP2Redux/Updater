@@ -9,17 +9,17 @@ public partial class FullSourcePreparationService
     private const string STAGE_RECEIPT_SUFFIX = ".stage-v1";
     private const int STAGE_RECEIPT_MAX_BYTES = 48 * 1024 * 1024;
     private static readonly StockArchiveLimits StageReceiptLimits = new();
-    private sealed record WindowsStageReceipt(byte[] Stage, byte[]? Stock);
+    private sealed record StageReceipt(byte[] Stage, byte[]? Stock);
 
     // Keep the verified layout outside the movable tree and hold it open through apply.
-    private FileSystemStream OpenWindowsStageLease(string stage, StockBaselineManifest manifest, StockBaselineManifest? stock)
+    private FileSystemStream OpenStageLease(string stage, StockBaselineManifest manifest, StockBaselineManifest? stock)
     {
         RequireCacheChild(stage, "stages");
         if (_fs.File.Exists(stage) || _fs.Directory.Exists(stage))
             throw new InvalidDataException("The new prepared stage already exists. Evidence retained.");
         string receipt = stage + STAGE_RECEIPT_SUFFIX;
         _paths.ValidateControlledPath(receipt);
-        byte[] contract = JsonSerializer.SerializeToUtf8Bytes(new WindowsStageReceipt(
+        byte[] contract = JsonSerializer.SerializeToUtf8Bytes(new StageReceipt(
             manifest.ToJson(StageReceiptLimits.MaxManifestBytes), stock?.ToJson(StageReceiptLimits.MaxManifestBytes)));
         FileSystemStream lease = _fs.FileStream.New(receipt, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
@@ -35,17 +35,17 @@ public partial class FullSourcePreparationService
         }
     }
 
-    internal async Task ReleaseWindowsStageAsync(FullSourcePreparedTarget target)
+    internal async Task ReleaseStageAsync(FullSourcePreparedTarget target)
     {
-        if (target.WindowsStageLease is null)
+        if (target.StageLease is null)
             return;
-        target.WindowsStageLease.Dispose();
-        await SweepAbandonedWindowsStagesAsync();
+        target.StageLease.Dispose();
+        await SweepAbandonedStagesAsync();
     }
 
-    internal async Task SweepAbandonedWindowsStagesAsync()
+    internal async Task SweepAbandonedStagesAsync()
     {
-        if (!_os.IsWindows() || !_fs.Directory.Exists(At(CacheRoot(), "stages")))
+        if (!CanRetirePreparationStages || !_fs.Directory.Exists(At(CacheRoot(), "stages")))
             return;
         await _gate.WaitAsync().ConfigureAwait(false);
         try
@@ -58,7 +58,7 @@ public partial class FullSourcePreparationService
         }
     }
 
-    private void SweepWindowsStages(string cache)
+    private void SweepTrackedStages(string cache, CancellationToken ct)
     {
         string stages = At(cache, "stages");
         try
@@ -68,12 +68,13 @@ public partial class FullSourcePreparationService
                 return;
             foreach (string receipt in _fs.Directory.EnumerateFiles(stages, "*" + STAGE_RECEIPT_SUFFIX))
             {
+                ct.ThrowIfCancellationRequested();
                 string name = _fs.Path.GetFileName(receipt);
                 if (!name.EndsWith(STAGE_RECEIPT_SUFFIX, StringComparison.Ordinal))
                     continue;
                 string id = name[..^STAGE_RECEIPT_SUFFIX.Length];
                 if (Guid.TryParseExact(id, "N", out Guid parsed) && id == parsed.ToString("N") && parsed != Guid.Empty)
-                    TryRetireWindowsStage(At(stages, id));
+                    TryRetireTrackedStage(At(stages, id), ct);
             }
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
@@ -82,7 +83,7 @@ public partial class FullSourcePreparationService
         }
     }
 
-    private void TryRetireWindowsStage(string stage)
+    private void TryRetireTrackedStage(string stage, CancellationToken ct = default)
     {
         try
         {
@@ -95,13 +96,15 @@ public partial class FullSourcePreparationService
                     return;
                 byte[] bytes = new byte[authority.Length];
                 authority.ReadExactly(bytes);
-                WindowsStageReceipt? recorded = JsonSerializer.Deserialize<WindowsStageReceipt>(bytes);
+                StageReceipt? recorded = JsonSerializer.Deserialize<StageReceipt>(bytes);
                 if (recorded?.Stage is null || !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(recorded)))
                     return;
-                StockBaselineManifest manifest = ReadWindowsStageContract(recorded.Stage);
-                _paths.DiscardVerifiedSourceTree(stage, manifest, CancellationToken.None);
+                if (recorded.Stock is not null && !_os.IsWindows())
+                    return;
+                StockBaselineManifest manifest = ReadStageContract(recorded.Stage);
+                _paths.DiscardVerifiedSourceTree(stage, manifest, ct);
                 if (recorded.Stock is { } stockBytes)
-                    RetireWindowsStageArchive(stage + ".zip", ReadWindowsStageContract(stockBytes));
+                    RetireWindowsStageArchive(stage + ".zip", ReadStageContract(stockBytes));
             }
             _paths.ValidateControlledPath(receipt);
             _fs.File.Delete(receipt);
@@ -112,7 +115,7 @@ public partial class FullSourcePreparationService
         }
     }
 
-    private static StockBaselineManifest ReadWindowsStageContract(byte[] bytes)
+    private static StockBaselineManifest ReadStageContract(byte[] bytes)
     {
         StockBaselineManifest manifest;
         try
