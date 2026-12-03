@@ -10,6 +10,7 @@ using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Game;
@@ -86,7 +87,8 @@ public partial class FullSourcePreparationServiceTest
             StockBaselineManifest target, string artifact, ReleaseRecipePublication publication,
             Func<ILauncherConfigService, IManifestReleasesFeedProviderService>? providerFactory = null,
             FullPlayerProbeBinding? fullPlayer = null, bool initializeStock = true,
-            ReleaseManifest? suppliedFeed = null, ReleasePatch? suppliedPatch = null, bool seedUserFile = true)
+            ReleaseManifest? suppliedFeed = null, ReleasePatch? suppliedPatch = null, bool seedUserFile = true,
+            string? storage = null)
         {
             if (fullPlayer is not null && suppliedFeed is not null)
                 throw new ArgumentException("Select diagnostic binding or supplied production publisher metadata.");
@@ -98,7 +100,7 @@ public partial class FullSourcePreparationServiceTest
             FullPlayer = fullPlayer;
             StockRoot = stockRoot;
             Install = At(fs, root, "game");
-            Storage = At(fs, root, "launcher");
+            Storage = storage ?? At(fs, root, "launcher");
             fs.Directory.CreateDirectory(Storage);
             if (initializeStock)
                 CopyTree(fs, stockRoot, Install, stock);
@@ -193,10 +195,9 @@ public partial class FullSourcePreparationServiceTest
         fixture.Steam.VerifyNoOtherCalls();
     }
 
-    private static Fixture Create()
+    private static Fixture Create(IFileSystem? fileSystem = null, string root = @"C:\preparation-fixture", string? storage = null)
     {
-        var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
-        const string root = @"C:\preparation-fixture";
+        IFileSystem fs = fileSystem ?? new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         string stockRoot = At(fs, root, "frozen-stock");
         string targetRoot = At(fs, root, "frozen-target");
         var stockFiles = new Dictionary<string, byte[]>
@@ -213,11 +214,11 @@ public partial class FullSourcePreparationServiceTest
         StockBaselineManifest stock = PutManifest(fs, stockRoot, "fixture-original-storefront", stockFiles);
         StockBaselineManifest target = PutManifest(fs, targetRoot, RELEASE_ID, targetFiles);
         string artifact = At(fs, root, "artifact");
-        var pipeline = new ReleaseRecipePipeline(fs, _ => { });
+        var pipeline = new ReleaseRecipePipeline(fs, fs is MockFileSystem ? _ => { } : null);
         ReleaseRecipePublication publication = pipeline.Publish(targetRoot, target,
             [new ReleaseRecipeSourceTree(stockRoot, stock, stock.Files.Select(file =>
                 new ReleaseRecipeSource(file.Path, BundleRecipeSourceKind.RawFile)).ToArray())], artifact);
-        return new Fixture(fs, root, stockRoot, stock, target, artifact, publication);
+        return new Fixture(fs, root, stockRoot, stock, target, artifact, publication, storage: storage);
     }
 
     private static StockBaselineManifest PutManifest(IFileSystem fs, string root, string identity, Dictionary<string, byte[]> files)
@@ -729,7 +730,29 @@ public partial class FullSourcePreparationServiceTest
         var plan = await SelectedPlan(fixture, repair: scenario == "repair");
         var progress = new List<(long Bytes, long Total)>();
         bool changedDuringDownload = false;
+        string[]? preparedFiles = null;
+        StockBaselineManifest? preparedLayout = null;
         long updateMarkerBytes = fixture.Fs.FileInfo.New(At(fixture.Fs, updateArtifactRoot, "release.json")).Length;
+        void ObservePreparedStage(LogMessage message)
+        {
+            if (message.English != "Verifying and applying the prepared release...")
+                return;
+            string stage = fixture.Fs.Directory.EnumerateDirectories(stages).Single(path => !beforeStages.Contains(path));
+            string Relative(string path) => fixture.Fs.Path.GetRelativePath(stage, path).Replace('\\', '/');
+            preparedFiles = fixture.Fs.Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories)
+                .Select(Relative).ToArray();
+            var stagedFiles = preparedFiles.ToHashSet(StringComparer.Ordinal);
+            preparedLayout = new StockBaselineManifest(target.BaselineIdentity, target.Provenance,
+                target.Files.Where(file => stagedFiles.Contains(file.Path)),
+                fixture.Fs.Directory.EnumerateDirectories(stage, "*", SearchOption.AllDirectories).Select(Relative));
+            AssertTree(fixture.Fs, stage, preparedLayout);
+        }
+        string CopyPreparedStage()
+        {
+            string stage = At(fixture.Fs, stages, Guid.NewGuid().ToString("N"));
+            CopyTree(fixture.Fs, updateRoot, stage, preparedLayout!);
+            return stage;
+        }
         void RecordProgress(long bytes, long total)
         {
             progress.Add((bytes, total));
@@ -757,17 +780,18 @@ public partial class FullSourcePreparationServiceTest
         if (scenario == "drift-during-download")
         {
             var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
-                await service.ApplyToFolder(plan, fixture.Install, _ => { }, RecordProgress, (_, _) => { }, CancellationToken.None));
+                await service.ApplyToFolder(plan, fixture.Install, ObservePreparedStage, RecordProgress, (_, _) => { }, CancellationToken.None));
             Assert.That(failure!.Message, Does.Contain("Generation bytes differ"));
             Assert.That(changedDuringDownload, Is.True);
-            string rejectedStage = fixture.Fs.Directory.EnumerateDirectories(stages).Single(path => !beforeStages.Contains(path));
-            Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, rejectedStage, "Redux/delta.txt")), Is.True);
+            Assert.That(preparedFiles, Does.Contain("Redux/delta.txt"));
+            Assert.That(fixture.Fs.Directory.EnumerateFileSystemEntries(stages), Is.EquivalentTo(beforeStages));
             Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "Redux/delta.txt")), Is.False);
             Assert.That(Digest(fixture.Fs.File.ReadAllBytes(backupPath)), Is.EqualTo(backupHash));
             return;
         }
-        await service.ApplyToFolder(plan, fixture.Install, _ => { }, RecordProgress, (_, _) => { }, CancellationToken.None);
+        await service.ApplyToFolder(plan, fixture.Install, ObservePreparedStage, RecordProgress, (_, _) => { }, CancellationToken.None);
         AssertTree(fixture.Fs, fixture.Install, target);
+        Assert.That(fixture.Fs.Directory.EnumerateFileSystemEntries(stages), Is.EquivalentTo(beforeStages));
 
         bool usesInstalledSource = scenario is "update" or "legacy";
         int[] expectedPacks = usesInstalledSource ? updatePacks : stockPacks;
@@ -792,14 +816,12 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(progress.Select(report => report.Bytes), Is.Ordered);
         Assert.That(progress.All(report => report.Bytes <= report.Total), Is.True);
         Assert.That(progress.Last(), Is.EqualTo((expectedBytes, expectedBytes)));
-        string stage = fixture.Fs.Directory.EnumerateDirectories(stages).Single(path => !beforeStages.Contains(path));
         if (usesInstalledSource)
         {
-            Assert.That(fixture.Fs.Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories),
-                Is.EqualTo(new[] { At(fixture.Fs, stage, "Redux/delta.txt") }));
+            Assert.That(preparedFiles, Is.EqualTo(new[] { "Redux/delta.txt" }));
             var coordinator = fixture.Coordinator();
             var published = coordinator.GetPublishedIdentity(fixture.Entry.Id)!;
-            var stale = new FullSourcePreparedTarget(published, target, stage, fixture.Config.Feeds[0].SnapshotAuthority())
+            var stale = new FullSourcePreparedTarget(published, target, CopyPreparedStage(), fixture.Config.Feeds[0].SnapshotAuthority())
             {
                 InstalledBaseline = new FullSourceInstalledBaseline(fixture.Entry.Id, prior)
                 {
@@ -812,16 +834,14 @@ public partial class FullSourcePreparationServiceTest
         }
         else if (scenario == "repair")
         {
-            Assert.That(fixture.Fs.Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories), Is.EquivalentTo(
-                new[] { At(fixture.Fs, stage, BUNDLE), At(fixture.Fs, stage, "Redux/delta.txt") }));
+            Assert.That(preparedFiles, Is.EquivalentTo(new[] { BUNDLE, "Redux/delta.txt" }));
         }
         else if (scenario == "unsupported" || missingJournal)
         {
-            Assert.That(fixture.Fs.Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories),
-                Is.EqualTo(new[] { At(fixture.Fs, stage, "Redux/delta.txt") }));
+            Assert.That(preparedFiles, Is.EqualTo(new[] { "Redux/delta.txt" }));
             var coordinator = fixture.Coordinator();
             var published = coordinator.GetPublishedIdentity(fixture.Entry.Id)!;
-            var stale = new FullSourcePreparedTarget(published, target, stage, fixture.Config.Feeds[0].SnapshotAuthority())
+            var stale = new FullSourcePreparedTarget(published, target, CopyPreparedStage(), fixture.Config.Feeds[0].SnapshotAuthority())
             {
                 TargetRetention = new FullSourceTargetRetention(fixture.Entry.Id,
                     fixture.Target.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal), Digest(fixture.Target.ToJson())),
@@ -832,7 +852,7 @@ public partial class FullSourcePreparationServiceTest
         }
         else
         {
-            AssertTree(fixture.Fs, stage, target);
+            Assert.That(preparedFiles, Is.EquivalentTo(target.Files.Select(file => file.Path)));
         }
         Assert.That(Digest(fixture.Fs.File.ReadAllBytes(backupPath)), Is.EqualTo(backupHash));
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "mods/user.txt")),

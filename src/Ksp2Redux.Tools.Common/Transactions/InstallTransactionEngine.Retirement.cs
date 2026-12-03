@@ -316,6 +316,26 @@ public partial class InstallTransactionEngine
         }
     }
 
+    /// <summary>Discard a disposable source tree that the caller has independently identified and locked.</summary>
+    /// <param name="root">The controlled source root.</param>
+    /// <param name="manifest">The authenticated file and directory contract.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <param name="allowMissing">True when a failed copy or earlier cleanup may have left entries absent.</param>
+    /// <param name="beforeRemovingRoot">The optional completion action after the verified root becomes empty.</param>
+    internal void DiscardVerifiedSourceTree(string root, StockBaselineManifest manifest, CancellationToken ct,
+        bool allowMissing = true, Action? beforeRemovingRoot = null)
+    {
+        if (allowMissing && !Exists(root))
+        {
+            Safe(root);
+            return;
+        }
+        // The caller's durable contract is also the retry inventory. A failed copy or removal can leave
+        // expected names absent, but each remaining entry must still match the complete contract.
+        VerifyRetirementTree(root, manifest, allowMissing, ct);
+        DeleteRetirementTree(root, manifest, ct, beforeRemovingRoot);
+    }
+
     private void VerifyRetirementTree(string root, StockBaselineManifest manifest, bool allowMissing,
         CancellationToken ct, HashSet<string>? ignoredRootFiles = null, Func<StockBaselineFile, bool>? mayBeMissing = null)
     {
@@ -383,7 +403,7 @@ public partial class InstallTransactionEngine
         });
     }
 
-    private void DeleteRetirementTree(string root, StockBaselineManifest manifest, CancellationToken ct)
+    private void DeleteRetirementTree(string root, StockBaselineManifest manifest, CancellationToken ct, Action? beforeRemovingRoot = null)
     {
         using var files = new FileWorkProgress("Removing temporary source files", manifest.Files.Count);
         foreach (StockBaselineFile file in manifest.Files)
@@ -395,6 +415,13 @@ public partial class InstallTransactionEngine
         foreach (string directory in manifest.Directories.OrderByDescending(Depth))
         {
             DeleteRetirementDirectory(At(root, directory), ct);
+        }
+        if (beforeRemovingRoot is not null)
+        {
+            RequireDirectory(root);
+            if (_fileSystem.Directory.EnumerateFileSystemEntries(root).Any())
+                throw new InvalidDataException("The preparation source root is not empty. Evidence retained.");
+            beforeRemovingRoot();
         }
         DeleteRetirementDirectory(root, ct);
     }

@@ -1,3 +1,4 @@
+using System.IO.Abstractions;
 using System.Text.Json.Serialization;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
@@ -64,6 +65,8 @@ public record FullSourcePreparedTarget(FullSourceReleaseIdentity Identity, Stock
     internal bool MayConsumeSource { get; init; }
 
     internal PreparedStockArchive? PreparedArchive { get; init; }
+
+    internal FileSystemStream? WindowsStageLease { get; init; }
 }
 
 // A private ZIP produced by the same preparation call as the target stage.
@@ -300,15 +303,15 @@ public record FullSourceInstallationStatus(Guid InstallationId, StockBaselineMan
 public interface IFullSourceInstallationService
 {
     /// <summary>
-    /// Retire disposable payloads of the last published Windows transaction under exclusive coordination.
+    /// Retire verified disposable transaction payloads under exclusive coordination.
     /// </summary>
     /// <remarks>
-    /// Pending, ambiguous and preparation-only operations are retained. The complete original archive,
-    /// operation contracts, exact plan, journals and retirement receipts remain available.
+    /// Pending and ambiguous payloads are retained. On Windows, an authenticated source whose preparation
+    /// ended before engine execution can also be retired. The original stock archive and operation records remain available.
     /// </remarks>
     /// <param name="installationId">The configured installation identity.</param>
     /// <param name="ct">The cancellation token.</param>
-    /// <returns>True if a terminal payload retirement is verified complete, false if no eligible transaction exists.</returns>
+    /// <returns>True if a terminal payload retirement is verified complete, false if no eligible terminal transaction exists.</returns>
     Task<bool> RetireCompletedPayloadsAsync(Guid installationId, CancellationToken ct) =>
         throw new NotSupportedException("Terminal payload retirement is not available from this coordinator.");
 

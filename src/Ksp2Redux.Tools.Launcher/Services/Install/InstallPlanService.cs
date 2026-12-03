@@ -137,36 +137,50 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 throw new InvalidDataException("Repair requires the exact installed release.");
             if (!hasCatalog && IsLegacyBackup(install))
             {
-                if (preparation is FullSourcePreparationService selected)
+                var selected = preparation as FullSourcePreparationService;
+                if (selected is not null)
                     await selected.VerifySelectedPlanAsync(installPlan, ct);
-                await fullSource.UpgradeLegacyAsync(entry.Id,
-                    () =>
-                    {
-                        var uninstall = new InstallPlan();
-                        uninstall.Uninstall(keepConfig: true);
-                        return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
-                    },
-                    async () =>
-                    {
-                        try
+                FullSourcePreparedTarget? legacyStage = null;
+                try
+                {
+                    await fullSource.UpgradeLegacyAsync(entry.Id,
+                        () =>
                         {
-                            var result = await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log);
-                            installPlan.RequireFullSourceMatch(result.Target.Identity);
-                            return (result.Target with { MayConsumeSource = true }, result.Stock);
-                        }
-                        catch (InvalidDataException failure) when (failure.Data.Contains("FullSourceStockMismatch"))
+                            var uninstall = new InstallPlan();
+                            uninstall.Uninstall(keepConfig: true);
+                            return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
+                        },
+                        async () =>
                         {
-                            throw new InvalidDataException(Loc["Install.LegacyStockVerificationFailed"], failure);
-                        }
-                    }, patchLog, ct, install);
+                            try
+                            {
+                                var (preparedTarget, original) = selected is not null
+                                    ? await selected.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log)
+                                    : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log);
+                                legacyStage = preparedTarget;
+                                installPlan.RequireFullSourceMatch(preparedTarget.Identity);
+                                return (preparedTarget with { MayConsumeSource = true }, original);
+                            }
+                            catch (InvalidDataException failure) when (failure.Data.Contains("FullSourceStockMismatch"))
+                            {
+                                throw new InvalidDataException(Loc["Install.LegacyStockVerificationFailed"], failure);
+                            }
+                        }, patchLog, ct, install);
+                }
+                finally
+                {
+                    if (legacyStage is not null && selected is not null)
+                        await ReleasePreparedTargetAsync(selected, legacyStage, patchLog);
+                }
                 ApplyPublishedBootConfig(entry.Id, install, patchLog);
                 stepsProgress(1, 1);
                 return;
             }
-            var (prepared, stock) = !hasCatalog && preparation is FullSourcePreparationService production &&
-                                    fullSource is FullSourceInstallationService coordinator
-                ? await production.FetchSelectedPlanWithBackupAsync(installPlan, entry.Id, ct, downloadProgress, log,
-                    (original, target) => coordinator.PreflightInitialInstall(entry.Id, install, original, target, ct))
+            Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = !hasCatalog && fullSource is FullSourceInstallationService coordinator
+                ? (original, target) => coordinator.PreflightInitialInstall(entry.Id, install, original, target, ct)
+                : null;
+            var (prepared, stock) = preparation is FullSourcePreparationService production
+                ? await production.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log, preflight)
                 : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log);
             try
             {
@@ -179,14 +193,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             }
             finally
             {
-                if (prepared.PreparedArchive is { } backup && preparation is FullSourcePreparationService owner)
-                {
-                    try { await owner.DiscardPreparedArchiveAsync(prepared.SourceRoot, backup); }
-                    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
-                    {
-                        patchLog($"The unpublished recovery ZIP was retained. {error.Message}");
-                    }
-                }
+                if (preparation is FullSourcePreparationService owner)
+                    await ReleasePreparedTargetAsync(owner, prepared, patchLog);
             }
             ApplyPublishedBootConfig(entry.Id, install, patchLog);
             stepsProgress(1, 1);
@@ -507,6 +515,28 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             else
             {
                 bootConfig?.Revert(legacyEntry);
+            }
+        }
+    }
+
+    private static async Task ReleasePreparedTargetAsync(FullSourcePreparationService owner, FullSourcePreparedTarget target,
+        Action<string> log)
+    {
+        try
+        {
+            if (target.PreparedArchive is { } backup)
+                await owner.DiscardPreparedArchiveAsync(target.SourceRoot, backup);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            log($"The unpublished recovery ZIP was retained. {error.Message}");
+        }
+        finally
+        {
+            try { await owner.ReleaseWindowsStageAsync(target); }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                log($"Prepared release cleanup will be retried. {error.Message}");
             }
         }
     }

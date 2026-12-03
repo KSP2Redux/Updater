@@ -159,6 +159,13 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null) =>
         FetchSelectedPlanCoreAsync(plan, installationId, false, null, ct, downloadProgress, reportPreparation, true, preflight);
 
+    internal Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchOwnedSelectedPlanAsync(
+        InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
+        CancellationToken ct, Action<long, long> downloadProgress, Action<LogMessage> reportPreparation,
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null) =>
+        FetchSelectedPlanCoreAsync(plan, installationId, hasCatalog, installedRelease, ct, downloadProgress,
+            reportPreparation, preflight is not null, preflight, ownStage: true);
+
     internal async Task VerifySelectedPlanAsync(InstallPlan plan, CancellationToken ct)
     {
         var release = await ResolveSelectedPlanAsync(plan, ct);
@@ -173,14 +180,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanCoreAsync(
         InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
         CancellationToken ct, Action<long, long>? downloadProgress, Action<LogMessage>? reportPreparation, bool prepareBackup,
-        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null)
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool ownStage = false)
     {
         AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
         if (!hasCatalog)
-            return await PrepareInitialInstallAsync(release, installationId, ct, downloadProgress, reportPreparation, prepareBackup, preflight);
+            return await PrepareInitialInstallAsync(release, installationId, ct, downloadProgress, reportPreparation, prepareBackup, preflight, ownStage);
         if (plan.IsFullSourceRepair)
-            return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, repair: true, reportPreparation: reportPreparation), null);
-        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, installedRelease, reportPreparation: reportPreparation), null);
+            return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, repair: true, reportPreparation: reportPreparation, ownStage: ownStage), null);
+        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, installedRelease, reportPreparation: reportPreparation, ownStage: ownStage), null);
     }
 
     private async Task<AuthorityRelease> ResolveSelectedPlanAsync(InstallPlan plan, CancellationToken ct)
@@ -196,25 +203,27 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation Stock)> PrepareInitialInstallAsync(
         AuthorityRelease release, Guid installationId, CancellationToken ct, Action<long, long>? downloadProgress,
         Action<LogMessage>? reportPreparation = null, bool prepareBackup = false,
-        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null)
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool ownStage = false)
     {
         reportPreparation?.Invoke(Loc.Message("Install.Preparation.CheckingStock"));
         FullSourceStockPreparation stock;
         using (RecipePerformance.Measure("install-stock-admission"))
             stock = await PrepareStockAsync(installationId, [release], ct);
         preflight?.Invoke(stock, StockBaselineManifest.FromJson(release.Descriptor.TargetManifest));
-        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, stockPreparation: stock, reportPreparation: reportPreparation, prepareBackup: prepareBackup), stock);
+        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, stockPreparation: stock,
+            reportPreparation: reportPreparation, prepareBackup: prepareBackup, ownStage: ownStage), stock);
     }
 
     private async Task<FullSourcePreparedTarget> PrepareTargetAsync(AuthorityRelease release, CancellationToken ct,
         Action<long, long>? downloadProgress,
         Guid? installationId = null, FullSourceReleaseIdentity? installedRelease = null, bool repair = false,
-        FullSourceStockPreparation? stockPreparation = null, Action<LogMessage>? reportPreparation = null, bool prepareBackup = false)
+        FullSourceStockPreparation? stockPreparation = null, Action<LogMessage>? reportPreparation = null, bool prepareBackup = false,
+        bool ownStage = false)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            using FileSystemStream lease = Lease();
+            using FileSystemStream lease = _os.IsWindows() ? await Task.Run(Lease, ct) : Lease();
             FullSourceReleaseDescriptor descriptor = release.Descriptor;
             var update = descriptor.UpdateArtifacts?.FirstOrDefault(candidate =>
                 installedRelease?.MatchesManifestDigest(candidate.SourceDigest) == true);
@@ -228,7 +237,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 var installed = ReleaseRecipePipeline.GetSourceContract(artifact.Manifest, update.SourceDigest);
                 if (await VerifyInstalledRecipeSourceAsync(id, installed, installedRelease, update.SourceDigest, ct) is { } installedSource)
                     return await PrepareArtifactAsync(release, artifact, installedSource, markerBytes, downloadProgress, ct,
-                        installationId, reportPreparation: reportPreparation);
+                        installationId, reportPreparation: reportPreparation, ownStage: ownStage);
             }
 
             var stock = await InspectArtifactAsync(release, ArtifactUrl(descriptor.R2ArtifactUrl, descriptor.GitHubArtifactUrl),
@@ -241,7 +250,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 var contract = ReleaseRecipePipeline.GetSourceContract(stock.Manifest, sourceDigest);
                 if (await VerifyInstalledRecipeSourceAsync(inlineId, contract, installedRelease, sourceDigest, ct) is { } installedSource)
                     return await PrepareArtifactAsync(release, stock, installedSource, markerBytes, downloadProgress, ct,
-                        installationId, reportPreparation: reportPreparation);
+                        installationId, reportPreparation: reportPreparation, ownStage: ownStage);
             }
 
             reportPreparation?.Invoke(Loc.Message("Install.Preparation.PreparingStock"));
@@ -265,7 +274,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             try
             {
                 return await PrepareArtifactAsync(release, stock, source, markerBytes, downloadProgress, ct,
-                    installationId, retention, reportPreparation, stockPreparation, prepareBackup);
+                    installationId, retention, reportPreparation, stockPreparation, prepareBackup, ownStage);
             }
             finally
             {
@@ -296,7 +305,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     private async Task<FullSourcePreparedTarget> PrepareArtifactAsync(AuthorityRelease release, RecipeArtifact artifact,
         RecipeSource selection, long markerBytes, Action<long, long>? downloadProgress,
         CancellationToken ct, Guid? installationId, FullSourceTargetRetention? retention = null,
-        Action<LogMessage>? reportPreparation = null, FullSourceStockPreparation? recoveryStock = null, bool prepareBackup = false)
+        Action<LogMessage>? reportPreparation = null, FullSourceStockPreparation? recoveryStock = null, bool prepareBackup = false,
+        bool ownStage = false)
     {
         FullSourceReleaseDescriptor descriptor = release.Descriptor;
         var (contract, source, installedId, projected) = selection;
@@ -397,13 +407,31 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             return _pipeline.PrepareDownloaded(artifact.Marker, artifact.Sha256,
                 descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail);
         }
-        var (target, preparedArchive) = await ReconstructWithBackupAsync(
-            stage, staged.TotalBytes, source, selection.Overlay is not null,
-            prepareBackup && buildRecovery ? recoveryStock : null, Reconstruct,
-            overlap => reportPreparation?.Invoke(packCount != 0
-                ? Loc.Message(overlap ? "Install.Preparation.PacksReadyWithBackup" : "Install.Preparation.PacksReady", packCount)
-                : Loc.Message(overlap ? "Install.Preparation.ReconstructingWithBackup" : "Install.Preparation.Reconstructing")),
-            detail, ct);
+        FullSourceStockPreparation? backupStock = prepareBackup && buildRecovery ? recoveryStock : null;
+        FileSystemStream? stageLease = ownStage && _os.IsWindows()
+            ? OpenWindowsStageLease(stage, staged, backupStock?.Stock)
+            : null;
+        StockBaselineManifest target;
+        PreparedStockArchive? preparedArchive;
+        try
+        {
+            (target, preparedArchive) = await ReconstructWithBackupAsync(
+                stage, staged.TotalBytes, source, selection.Overlay is not null,
+                backupStock, Reconstruct,
+                overlap => reportPreparation?.Invoke(packCount != 0
+                    ? Loc.Message(overlap ? "Install.Preparation.PacksReadyWithBackup" : "Install.Preparation.PacksReady", packCount)
+                    : Loc.Message(overlap ? "Install.Preparation.ReconstructingWithBackup" : "Install.Preparation.Reconstructing")),
+                detail, ct);
+        }
+        catch
+        {
+            if (stageLease is not null)
+            {
+                stageLease.Dispose();
+                await Task.Run(() => TryRetireWindowsStage(stage));
+            }
+            throw;
+        }
         if (_os.IsLinux())
         {
             if (ReleaseManifestValidator.GetPrepatchBaseline(descriptor) is { } prepatch && source == BaselineRoot(prepatch))
@@ -416,7 +444,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             InstalledBaseline = installed, TargetRetention = retention,
             BootConfigSettings = bootSettings?.ToFrozenDictionary(StringComparer.Ordinal),
-            HistoricalBootConfig = bootBytes, PreparedArchive = preparedArchive
+            HistoricalBootConfig = bootBytes, PreparedArchive = preparedArchive, WindowsStageLease = stageLease
         };
     }
 
@@ -634,7 +662,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         await _gate.WaitAsync(ct);
         try
         {
-            using FileSystemStream lease = Lease();
+            using FileSystemStream lease = _os.IsWindows() ? await Task.Run(Lease, ct) : Lease();
             var prepared = await SelectBaselineAsync([selected], ct, installationId: installationId);
             return new FullSourceStockPreparation(prepared.Contract, prepared.Root, Ownership(prepared.Contract, entry),
                 entry.FullSourceRetainedUnownedFiles.ToArray(), entry.FullSourceUnownedDirectories.ToArray(), entry.Id,
@@ -1255,9 +1283,19 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         string path = At(root, ".preparation.lock");
         _paths.ValidateControlledPath(path);
         FileSystemStream lease = _fs.FileStream.New(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        // Under the lease, so no other preparation is using what an earlier run left in the trash folder.
-        SweepTrash();
-        return lease;
+        try
+        {
+            // Under the lease, so no other preparation is using what an earlier run left in the trash folder.
+            SweepTrash();
+            if (_os.IsWindows())
+                SweepWindowsStages(root);
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
     }
 
     private void RequireCacheChild(string path, string folder)

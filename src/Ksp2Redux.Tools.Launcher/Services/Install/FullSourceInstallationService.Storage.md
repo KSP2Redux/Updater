@@ -75,12 +75,15 @@ retired payload. If terminal rollback has no engine storage, independent coordin
 authority witnesses that absence before the engine creates retirement metadata. The
 original pinned plan is retained without inventing an engine journal.
 
-Only the transaction actually bound by the current head can newly acquire retirement
-authority. Older unbound histories, preparation-only partial stages and unexplained
-payloads remain for explicit review. They are not guessed to be disposable. Future
-ordinary apply/uninstall operations finish eligible preceding retirement before
-replacing that head. Explicit repair preserves the preceding history as described
-above. Historical
+Only the transaction bound by the current head can newly acquire terminal retirement
+authority. On Windows, cleanup also checks preparation-only sources, including sources
+from earlier attempts. The source must have a matching release operation and contract,
+and the catalog must have no pending operation, active engine marker or work directory
+for the candidate. Each remaining entry must match the source contract. A separate
+receipt closes this authority before the empty source directory is removed. Unexplained
+payloads remain for review. Future ordinary apply/uninstall operations finish eligible
+preceding terminal retirement before replacing that head. Explicit repair preserves the
+preceding terminal history as described above. Historical
 metadata no longer consumes a protected-root slot for every sibling: new source/work
 roots are absent canonical GUID siblings, whose physical disjointness is checked by
 the existing native validator. Other configured installations and catalog storage

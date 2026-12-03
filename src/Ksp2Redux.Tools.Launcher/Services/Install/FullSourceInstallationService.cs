@@ -1321,18 +1321,37 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             _engine.ValidateControlledPath(source);
             _engine.ValidateControlledPath(target);
             using FileSystemStream input = _fs.FileStream.New(source, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using FileSystemStream output = _fs.FileStream.New(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            var buffer = new byte[1024 * 1024];
-            int count;
-            while ((count = input.Read(buffer)) != 0)
+            bool created = false;
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                output.Write(buffer, 0, count);
+                using FileSystemStream output = _fs.FileStream.New(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                created = true;
+                var buffer = new byte[1024 * 1024];
+                int count;
+                while ((count = input.Read(buffer)) != 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    output.Write(buffer, 0, count);
+                }
+                output.Flush(true);
+                if (file.UnixMode is not null)
+                    StockArchive.ApplyUnixPermissions(_fs, target, file.UnixMode.Value);
+                StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(target)!);
             }
-            output.Flush(true);
-            if (file.UnixMode is not null)
-                StockArchive.ApplyUnixPermissions(_fs, target, file.UnixMode.Value);
-            StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(target)!);
+            catch (Exception failure) when (created && _os.IsWindows() &&
+                failure is IOException or UnauthorizedAccessException or OperationCanceledException)
+            {
+                try
+                {
+                    _engine.ValidateControlledPath(target);
+                    _fs.File.Delete(target);
+                }
+                catch (Exception cleanupFailure) when (cleanupFailure is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    failure.Data["PartialSourceCleanupFailure"] = cleanupFailure;
+                }
+                throw;
+            }
         }
         VerifyTree(destination, manifest, ct);
     }
