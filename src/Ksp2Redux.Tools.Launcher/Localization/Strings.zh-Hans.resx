@@ -101,7 +101,7 @@ https://ksp2redux.org</value>
     <value>COMING SOON</value>
   </data>
   <data name="Mods.Roadmap" xml:space="preserve">
-    <value>模组支持已在路线图中:3
+    <value>模组支持已在路线图中 :3
 在此之前，可在最新资讯中查看即将推出的内容。</value>
   </data>
   <data name="Mods.ReadNews" xml:space="preserve">
@@ -298,6 +298,12 @@ https://ksp2redux.org</value>
   </data>
   <data name="Settings.BackgroundMotion.Tooltip" xml:space="preserve">
     <value>鼠标移动时，背景会轻微偏移，且界面带有动画效果。如果该动态效果会分散注意力或引起不适，请关闭此项。</value>
+  </data>
+  <data name="Settings.TranslationUpdates" xml:space="preserve">
+    <value>下载翻译更新</value>
+  </data>
+  <data name="Settings.TranslationUpdates.Tooltip" xml:space="preserve">
+    <value>在译者完成新译本和改进后立即获取，无需等待下一次启动器更新。</value>
   </data>
   <data name="Settings.LauncherVersion" xml:space="preserve">
     <value>启动器 v{0}</value>
@@ -1208,10 +1214,9 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>已放回{0}个原版资产包的Steam副本。</value>
   </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
-    <value>Redux was uninstalled, but the game does not match the original stock files. Run Steam's Verify integrity of game files or Epic's Verify, then retry. No stock files were downloaded.</value>
+    <value>Redux已卸载，但游戏文件与原版文件不一致。请运行Steam的“验证游戏文件的完整性”或Epic的“验证”，然后重试。未下载任何原版文件。</value>
   </data>
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
-    <value>The installation changed before the legacy upgrade started. Refresh the release list and retry.</value>
-    <comment>Shown when another installation job created a full-source catalog before a queued legacy upgrade acquired its reservation.</comment>
+    <value>在旧版升级开始之前，安装内容发生了变化。请刷新发布列表，然后重试。</value>
   </data>
 </root>
