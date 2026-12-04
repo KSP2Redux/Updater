@@ -11,6 +11,35 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    [Test]
+    public async Task LegacyUpgrade_RejectsInvalidReleaseBeforeRemovingInstalledBuild()
+    {
+        Fixture fixture = Create();
+        PutLegacyBackup(fixture);
+        string legacyFile = At(fixture.Fs, fixture.Install, "Redux/legacy.bin");
+        Put(fixture.Fs, fixture.Install, "Redux/legacy.bin", "legacy addition"u8.ToArray());
+        byte[] originalBackup = fixture.Fs.File.ReadAllBytes(BackupPath(fixture));
+        fixture.Transport.Setup(t => t.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidDataException("Publisher contract invalid."));
+        using var services = (ServiceProvider)Services(fixture);
+        var cache = Mock.Get(services.GetRequiredService<ICacheService>());
+        cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false, true)).Callback(() =>
+        {
+            fixture.Fs.File.Delete(legacyFile);
+            fixture.Fs.File.Delete(BackupPath(fixture));
+        });
+        var plan = new InstallPlan { FullSourceReleaseId = RELEASE_ID, FullSourceChannel = CHANNEL, FullSourceVersion = VERSION };
+        var service = services.GetRequiredService<IInstallPlanService>();
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            service.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+
+        Assert.That(failure!.Message, Is.EqualTo("Publisher contract invalid."));
+        Assert.That(fixture.Fs.File.ReadAllText(legacyFile), Is.EqualTo("legacy addition"));
+        Assert.That(fixture.Fs.File.ReadAllBytes(BackupPath(fixture)), Is.EqualTo(originalBackup));
+        Assert.That(fixture.Requests, Is.Empty);
+    }
+
     [TestCase(false, false, false), TestCase(true, false, false), TestCase(false, true, false), TestCase(true, true, false), TestCase(false, false, true)]
     public async Task LegacyUpgrade_SelectedPlanUninstallsBeforeStockVerification(bool damageStock, bool viaCli, bool badAuthority)
     {
@@ -21,7 +50,7 @@ public partial class FullSourcePreparationServiceTest
         using var services = (ServiceProvider)Services(fixture);
         var cache = Mock.Get(services.GetRequiredService<ICacheService>());
         bool uninstalled = false;
-        cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false)).Callback(() =>
+        cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false, true)).Callback(() =>
         {
             uninstalled = true;
             foreach (var file in fixture.Stock.Files)

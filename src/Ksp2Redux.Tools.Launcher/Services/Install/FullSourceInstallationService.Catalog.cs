@@ -30,7 +30,9 @@ public partial class FullSourceInstallationService
         // The boot.config settings of the committed release. Null for catalogs written before they were recorded.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? ReleaseBootConfig = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ReleaseIdentityMigrationPending = false,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? StockBootConfigRestore = null)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? StockBootConfigRestore = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool BackupOmitted = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StockBaselineFile? BackupToRemove = null)
     {
         // The catalog exactly as an earlier build stored it, while an operation of that build is still pending.
         // Only its pending operation and publication compare against these bytes. It is never persisted.
@@ -52,7 +54,8 @@ public partial class FullSourceInstallationService
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool MovedFileUndo = false,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OwnedSourceStaging = false,
         // The release settings for a Redux target, or the original settings to restore for a stock target.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? BootConfigSettings = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? BootConfigSettings = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool BackupOmitted = false);
 
     private record Envelope(int FormatVersion, string Sha256, byte[] Payload);
 
@@ -65,7 +68,9 @@ public partial class FullSourceInstallationService
         var entry = new Ksp2InstallEntry
         {
             Id = id,
-            ExePath = matches[0].ExePath
+            ExePath = matches[0].ExePath,
+            KeepStockBackup = matches[0].KeepStockBackup,
+            StockSourceFolder = matches[0].StockSourceFolder
         };
         string root = Root(entry);
         ValidateExpectedRoot(root, expectedInstallRoot);
@@ -173,6 +178,14 @@ public partial class FullSourceInstallationService
             if (catalog.Release is not null)
                 throw new InvalidDataException("A Redux generation cannot have a stock boot configuration restore.");
             ValidateBootConfigSettings(stockSettings);
+        }
+        if (catalog.BackupOmitted && catalog.Archive is not null)
+            throw new InvalidDataException("The catalog contains conflicting stock backup policies.");
+        if (catalog.BackupToRemove is { } retired)
+        {
+            ValidateArchiveReference(entry, retired);
+            if (!catalog.BackupOmitted || catalog.Archive is not null || catalog.Pending is not null)
+                throw new InvalidDataException("Invalid stock backup retirement state.");
         }
         if (catalog.Archive is { } archive)
             ValidateArchiveReference(entry, archive);
@@ -349,13 +362,15 @@ public partial class FullSourceInstallationService
         {
             throw new InvalidDataException("Stock restoration differs from the original contract.");
         }
-        if (operation.StockArchiveSource && (!_os.IsWindows() || operation.Release is not null || operation.IsRepair ||
+        if (operation.BackupOmitted && (operation.Archive is not null || operation.StockArchiveSource))
+            throw new InvalidDataException("An archive-free transaction requires a directory source.");
+        if (operation.StockArchiveSource && (!CanRetirePayloads || operation.Release is not null || operation.IsRepair ||
             operation.SparseSourceStaging || !operation.ChangedFileStaging || operation.Archive is null))
-            throw new InvalidDataException("Archive-backed staging requires an exact Windows stock restoration.");
-        if (operation.MovedFileUndo && (!_os.IsWindows() || !operation.ChangedFileStaging))
-            throw new InvalidDataException("Moved-file undo requires Windows changed-file staging.");
+            throw new InvalidDataException("Archive-backed staging requires an exact stock restoration.");
+        if (operation.MovedFileUndo && (!CanRetirePayloads || !operation.ChangedFileStaging))
+            throw new InvalidDataException("Moved-file undo requires changed-file staging on a verified host.");
         if (operation.OwnedSourceStaging && (!operation.MovedFileUndo || operation.StockArchiveSource || operation.Release is null))
-            throw new InvalidDataException("Owned source staging requires a Windows release directory source.");
+            throw new InvalidDataException("Owned source staging requires a release directory source.");
         if (operation.Archive is { } archive)
         {
             ValidateArchiveReference(entry, archive);
@@ -435,11 +450,11 @@ public partial class FullSourceInstallationService
         var directories = current.Directories.Concat(target.Directories).ToHashSet(StringComparer.Ordinal);
         return new InstallTransactionPlan(operation.TransactionId, Root(entry), SourceRoot(entry, operation.TransactionId),
             WorkRoot(entry, operation.TransactionId), current, target, Manifest(catalog.Stock),
-            operation.Archive ?? throw new InvalidDataException("The operation has no verified stock archive reference."),
+            operation.Archive,
             catalog.RetainedFiles.Where(targetFiles.Contains),
             catalog.UnownedDirectories.Where(directories.Contains),
             operation.ProtectedRoots, operation.ChangedFileStaging, operation.StockArchiveSource, operation.MovedFileUndo,
-            operation.OwnedSourceStaging);
+            operation.OwnedSourceStaging, operation.BackupOmitted);
     }
 
     private T Read<T>(string path)

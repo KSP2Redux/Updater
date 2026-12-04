@@ -1,6 +1,8 @@
+using System.IO.Abstractions;
 using System.Text.Json.Serialization;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -17,14 +19,18 @@ public record FullSourceReleaseIdentity(string ReleaseId, string Channel, string
     string ManifestSha256, string Authentication)
 {
     /// <summary>
-    /// Gets the digest advertised by an older publisher when it differs from the normalized digest.
+    /// Gets the publisher's digest when it differs from the installed contract's digest.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PublishedManifestSha256 { get; init; }
 
-    internal bool MatchesManifestDigest(string digest) =>
-        ManifestSha256.Equals(digest, StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(PublishedManifestSha256, digest, StringComparison.OrdinalIgnoreCase);
+    internal bool MatchesRelease(string? releaseId, string? channel, string? version, string? manifest, string? publishedManifest) =>
+        ReleaseId == releaseId && Channel == channel && Version == version &&
+        (MatchesManifestDigest(manifest) || MatchesManifestDigest(publishedManifest));
+
+    internal bool MatchesManifestDigest(string? digest) => digest is not null &&
+        (ManifestSha256.Equals(digest, StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(PublishedManifestSha256, digest, StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>
@@ -57,7 +63,14 @@ public record FullSourcePreparedTarget(FullSourceReleaseIdentity Identity, Stock
 
     // The ordinary feed-selected installer owns this prepared stage for a single apply.
     internal bool MayConsumeSource { get; init; }
+
+    internal PreparedStockArchive? PreparedArchive { get; init; }
+
+    internal FileSystemStream? StageLease { get; init; }
 }
+
+// A private ZIP produced by the same preparation call as the target stage.
+internal sealed record PreparedStockArchive(StockBaselineFile Pin, string StockManifestSha256);
 
 /// <summary>
 /// The configured installation and complete prior release contract bound to a changed-file stage.
@@ -109,7 +122,7 @@ public record FullSourceStockPreparation(StockBaselineManifest Stock, string Sou
 public interface IFullSourcePreparationService
 {
     /// <summary>Authenticate a release selector without preparing installation bytes.</summary>
-    Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct);
+    Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct, bool repair = false);
 
     /// <summary>
     /// Prepare original storefront input and independently established initial ownership for a configured identity.
@@ -210,10 +223,11 @@ public interface IFullSourcePreparationService
     /// <param name="installedRelease">The published generation available for update reuse, if any.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <param name="downloadProgress">Bytes received or reused and the planned byte total.</param>
+    /// <param name="reportPreparation">Optional status messages for preparation and release packs.</param>
     /// <returns>The prepared target and any required original stock preparation.</returns>
     async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanAsync(
         InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
-        CancellationToken ct, Action<long, long>? downloadProgress = null)
+        CancellationToken ct, Action<long, long>? downloadProgress = null, Action<LogMessage>? reportPreparation = null)
     {
         string releaseId = plan.FullSourceReleaseId ?? throw new InvalidDataException("The plan has no release selector.");
         string channel = plan.FullSourceChannel ?? throw new InvalidDataException("The plan has no release channel.");
@@ -251,7 +265,7 @@ public interface IFullSourcePreparationService
 public class UnavailableFullSourcePreparationService : IFullSourcePreparationService
 {
     /// <inheritdoc />
-    public Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct) =>
+    public Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct, bool repair = false) =>
         throw new NotSupportedException("Authenticated full-source release fetching is not configured.");
 
     /// <inheritdoc />
@@ -289,15 +303,15 @@ public record FullSourceInstallationStatus(Guid InstallationId, StockBaselineMan
 public interface IFullSourceInstallationService
 {
     /// <summary>
-    /// Retire disposable payloads of the last published Windows transaction under exclusive coordination.
+    /// Retire verified disposable transaction payloads under exclusive coordination.
     /// </summary>
     /// <remarks>
-    /// Pending, ambiguous and preparation-only operations are retained. The complete original archive,
-    /// operation contracts, exact plan, journals and retirement receipts remain available.
+    /// Pending and ambiguous payloads are retained. On Windows, an authenticated source whose preparation
+    /// ended before engine execution can also be retired. The original stock archive and operation records remain available.
     /// </remarks>
     /// <param name="installationId">The configured installation identity.</param>
     /// <param name="ct">The cancellation token.</param>
-    /// <returns>True if a terminal payload retirement is verified complete, false if no eligible transaction exists.</returns>
+    /// <returns>True if a terminal payload retirement is verified complete, false if no eligible terminal transaction exists.</returns>
     Task<bool> RetireCompletedPayloadsAsync(Guid installationId, CancellationToken ct) =>
         throw new NotSupportedException("Terminal payload retirement is not available from this coordinator.");
 
@@ -317,6 +331,10 @@ public interface IFullSourceInstallationService
     /// <param name="installationId">The configured installation identity.</param>
     /// <returns>The authenticated full-source release identity, or null before publication or after stock restoration.</returns>
     FullSourceReleaseIdentity? GetPublishedIdentity(Guid installationId);
+
+    /// <summary>Get the net changes in snapshot input bytes and live installation size when returning to stock.</summary>
+    (long SnapshotDelta, long InstallGrowth) EstimateStockHandoff(Guid installationId, string root, IReadOnlyList<string> ignoredDirectories);
+
 
     /// <summary>
     /// Read the boot.config settings of the committed release, which are published with its generation.

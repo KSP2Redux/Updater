@@ -41,6 +41,7 @@ public class UpdateService : IUpdateService
     private IMessageBoxService _messageBoxService;
     private ILogService _log;
     private readonly IInstallationStateService _installationStateService;
+    private readonly InstallCleanupQueue? _cleanup;
 
     private static bool _isSingleFile;
     private bool _checkInProgress;
@@ -84,9 +85,10 @@ public class UpdateService : IUpdateService
     // The message builder is static and public, so this reads the shared service.
     private static ILocalizationService Loc => LocalizationService.Default;
 
-    public UpdateService(ILauncherConfigService launcherConfigService, IFileSystem fileSystem, IEnvironmentProvider environmentProvider, IAssemblyService assemblyService, IMessageBoxService messageBoxService, ILogService log, IInstallationStateService installationStateService)
+    public UpdateService(ILauncherConfigService launcherConfigService, IFileSystem fileSystem, IEnvironmentProvider environmentProvider, IAssemblyService assemblyService, IMessageBoxService messageBoxService, ILogService log, IInstallationStateService installationStateService, InstallCleanupQueue? cleanup = null)
     {
         _installationStateService = installationStateService;
+        _cleanup = cleanup;
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue(
             new ProductHeaderValue("Ksp2Redux.Tools.Launcher", assemblyService.GetName().Version?.ToString() ?? "0.0.0")));
@@ -320,6 +322,8 @@ public class UpdateService : IUpdateService
                     }
                 }
 
+                if (_cleanup is not null)
+                    await _cleanup.DrainAsync();
                 if (!CanReplaceLauncher())
                     return true;
 

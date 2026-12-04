@@ -1,15 +1,34 @@
-# Windows terminal storage lifecycle
+# Terminal storage lifecycle
 
 This extends the existing coordinator and transaction engine. It does not scan or
 clean arbitrary retained conversion folders. No original installation, preparation
 baseline, authoring source or complete `uninstall.zip` is a deletion target.
 
-New Windows source stages copy only changed owned target files. Complete
-current/target/release contracts remain in the
-operation. The engine already consumes these sparse inputs through version-two
-changed-file staging. Input preparation stages have no immutable ownership-transfer
-lease, so the coordinator does not borrow or hardlink their mutable files. Their
-separate preparation cache remains outside this retirement API.
+Windows and Linux source stages can copy only changed owned target files. The
+normal Linux launcher uses a separate preparation directory for each operation and
+moves an exact verified stage into transaction storage on the same mount. Otherwise
+it copies the needed files and discards the verified preparation stage. The engine
+moves new file blobs into place and keeps removed originals by rename for rollback.
+Stock restoration stages changed files directly from the verified recovery archive.
+The operation retains the complete current, target and release contracts throughout.
+
+## Preparation cache
+
+Ordinary Windows and Linux installs hold a stage receipt open until apply ends. On
+the next preparation backed by a fresh authenticated feed, the launcher also checks
+older stages that have no receipt. The root and each descendant must be at least
+12 hours old by last write time. An authenticated target must match the directory
+layout and every present file, including sparse stages. A locked or unfamiliar
+stage stays at its original path. A verified stage is moved under a receipt before
+deletion so interrupted cleanup can resume. A recovery ZIP has independent authority
+and remains outside this migration.
+
+The age, manifest, and receipt rules are shared. Windows uses exclusive file opens
+and checks the atomic move. Linux also checks advisory locks and mount identity.
+The macOS adapter must provide equivalent controlled-path, lock, and same-volume
+rename checks before enabling this cache cleanup with the Omni pipeline.
+
+## Transaction storage
 
 Retirement runs after successful ownership publication, after pending recovery has
 published a healthy terminal outcome, and before the next ordinary apply/uninstall. Healthy
@@ -32,10 +51,7 @@ verifies the actual old observation, including damaged bytes restored by explici
 repair, against its published ownership bounds. The operation's independently saved
 plan digest pins the entire canonical engine plan. Only its original exclusion lists
 are read from disk, and rebuilding every other field must reproduce all plan bytes.
-Original stock identity, complete stock contract and archive reference remain fixed.
-The archive reference was originally published only after complete StockArchive
-verification. Before deleting, the engine rehashes and holds those exact original ZIP
-bytes read-only. A verified completion record grants no further deletion and avoids
+Original stock identity and the complete stock contract remain fixed. Each operation binds its backup policy. With a retained archive, its reference is published only after complete StockArchive verification. Before deleting transaction payloads, the engine rehashes and holds those ZIP bytes read-only. An archive-free operation uses the verified terminal generation and the same retirement authority. A verified completion record grants no further deletion and avoids
 another stock-sized archive scan. Apply/recovery/uninstall retain their existing
 independent archive-health checks.
 
@@ -53,7 +69,7 @@ transition. An absent `SparseSourceStaging` flag preserves complete-source stagi
 | Owned storage beside the game folder | The verified stock archive while the folder is released to stock, keyed by the install root and stock contract | None. A matching full-source install moves the same archive back into the game folder. |
 | Owned operation-ID-work | Exact plan.json, original journal and recovery when present, payload-retirement.json and payload-retirement.complete | Only pinned numbered blobs within target, undo, removed and rollback, then those empty directories |
 | Owned operation-ID-source | Exact source contract persists in the operation/receipts | Only manifest files and directories, then the empty root |
-| Preparation cache | baselines, artifacts, downloads and stages | None in this API |
+| Preparation cache | Unused and interrupted preparation evidence | Linux preparation discards the normalized prepatch tree and completed downloads it used after reconstruction. It does this under its own cache lease. |
 
 `operation-ID-retirement.json` saves the published head bytes, operation digest,
 plan digest, source manifest and whether engine storage was observed absent after
@@ -77,12 +93,15 @@ retired payload. If terminal rollback has no engine storage, independent coordin
 authority witnesses that absence before the engine creates retirement metadata. The
 original pinned plan is retained without inventing an engine journal.
 
-Only the transaction actually bound by the current head can newly acquire retirement
-authority. Older unbound histories, preparation-only partial stages and unexplained
-payloads remain for explicit review. They are not guessed to be disposable. Future
-ordinary apply/uninstall operations finish eligible preceding retirement before
-replacing that head. Explicit repair preserves the preceding history as described
-above. Historical
+Only the transaction bound by the current head can newly acquire terminal retirement
+authority. On Windows, cleanup also checks preparation-only sources, including sources
+from earlier attempts. The source must have a matching release operation and contract,
+and the catalog must have no pending operation, active engine marker or work directory
+for the candidate. Each remaining entry must match the source contract. A separate
+receipt closes this authority before the empty source directory is removed. Unexplained
+payloads remain for review. Future ordinary apply/uninstall operations finish eligible
+preceding terminal retirement before replacing that head. Explicit repair preserves the
+preceding terminal history as described above. Historical
 metadata no longer consumes a protected-root slot for every sibling: new source/work
 roots are absent canonical GUID siblings, whose physical disjointness is checked by
 the existing native validator. Other configured installations and catalog storage

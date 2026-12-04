@@ -90,7 +90,8 @@ public partial class FullSourceInstallationServiceTest
             FullSourceManifestSha256 = fixture.Target3.Identity.ManifestSha256,
         };
         fixture.Preparation.Setup(service => service.FetchSelectedPlanAsync(reinstall, fixture.Entry.Id, false, null,
-            It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>())).ReturnsAsync((fixture.Target3, fixture.Stock));
+            It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>(),
+                It.IsAny<Action<Ksp2Redux.Tools.Launcher.Localization.LogMessage>?>())).ReturnsAsync((fixture.Target3, fixture.Stock));
         var reinstallTarget = fixture.Target3 with { MayConsumeSource = true };
         fixture.Preparation.Setup(service => service.VerifyTargetAsync(reinstallTarget, It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
@@ -121,6 +122,36 @@ public partial class FullSourceInstallationServiceTest
             Assert.That(fixture.Fs.File.ReadAllBytes(retiredBackup), Is.EqualTo(originalBackup));
             Preserved(fixture);
         }
+    }
+
+    [Test]
+    public async Task OmittedBackup_RejectsWrongStockAndRetriesInterruptedHandoff()
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        string stock = fixture.Stock.SourceRoot;
+        fixture.Entry.StockSourceFolder = fixture.Target3.SourceRoot;
+        var interrupted = fixture.Service((operation, after) =>
+        {
+            if (operation == "release-stock-catalog" && !after)
+                throw new IOException("Stopped just before stock handoff.");
+        });
+        Task UninstallAsync(FullSourceInstallationService service) =>
+            service.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+
+        var missing = await Assert.ThrowsAsync<InvalidDataException>(() => UninstallAsync(interrupted));
+        Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        Assert.That(interrupted.GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target2.Identity));
+        fixture.Entry.StockSourceFolder = stock;
+        await Assert.ThrowsAsync<IOException>(() => UninstallAsync(interrupted));
+        Assert.That(fixture.Fs.File.Exists(fixture.Head), Is.True);
+        fixture.Entry.StockSourceFolder = null;
+        await UninstallAsync(fixture.Service());
+        Assert.That(fixture.Fs.File.Exists(fixture.Head), Is.False);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Assert.That(fixture.Fs.File.ReadAllText(fixture.Entry.ExePath), Is.EqualTo("original stock executable"));
+        Preserved(fixture);
     }
 
     [Test]
@@ -176,11 +207,12 @@ public partial class FullSourceInstallationServiceTest
         Preserved(fixture);
     }
 
-    [TestCase(true, false)]
-    [TestCase(true, true)]
-    [TestCase(false, false)]
+    [TestCase(true, false, false)]
+    [TestCase(true, true, false)]
+    [TestCase(true, false, true)]
+    [TestCase(false, false, false)]
     public async Task StockHandoff_LearnedDirectoriesAreReusableOnlyByTheOriginalInstallation(bool sameProfile,
-        bool configureCaseAlias)
+        bool configureCaseAlias, bool parkArchive)
     {
         Fixture fixture = Create();
         const string releaseFile = "Redux/managed.bin";
@@ -203,6 +235,12 @@ public partial class FullSourceInstallationServiceTest
 
         await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, releaseFile)), Is.False);
+        if (parkArchive)
+        {
+            string storage = fixture.Fs.Path.Combine(fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+            string archive = fixture.Fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Single();
+            fixture.Fs.File.Move(archive, fixture.Fs.Path.Combine(fixture.Root, "parked-stock.zip"));
+        }
 
         if (sameProfile)
         {
@@ -214,6 +252,7 @@ public partial class FullSourceInstallationServiceTest
                     .Returns(Task.CompletedTask);
                 reinstall = fixture with { Stock = stock };
             }
+            reinstall.Service().PreflightInitialInstall(reinstall.Entry.Id, reinstall.Install, reinstall.Stock, manifest, CancellationToken.None);
             await Apply(reinstall, target: target);
             Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, releaseFile)), Is.EqualTo(releaseContents));
         }
@@ -222,6 +261,9 @@ public partial class FullSourceInstallationServiceTest
             // A separate profile must make its own decision about the occupied path.
             var newEntry = new Ksp2InstallEntry { ExePath = fixture.Entry.ExePath };
             fixture.Configuration.Config.Ksp2Installs = [newEntry];
+            var preflight = Assert.Throws<InvalidDataException>(() => fixture.Service().PreflightInitialInstall(newEntry.Id,
+                fixture.Install, fixture.Stock, manifest, CancellationToken.None));
+            Assert.That(preflight!.Message, Does.Contain("'Redux'"));
             var failure = await Assert.ThrowsAsync<InvalidDataException>(() => Apply(fixture with { Entry = newEntry }, target: target));
             Assert.That(failure?.Message, Does.Contain("unowned directory"));
             Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, releaseFile)), Is.False);

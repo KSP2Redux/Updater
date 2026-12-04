@@ -48,7 +48,7 @@ public partial class HomeTabView : UserControl
     // A flush adds its lines one at a time, so the scroll is queued once for the whole batch.
     private void OnLogChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        if (e.Action != NotifyCollectionChangedAction.Add || _scrollQueued) return;
+        if (e.Action is not (NotifyCollectionChangedAction.Add or NotifyCollectionChangedAction.Replace) || _scrollQueued) return;
         _logScroller ??= _logList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
         if (_logScroller is not { } scroller) return;
         if (scroller.Offset.Y < scroller.Extent.Height - scroller.Viewport.Height - FOLLOW_SLACK) return;

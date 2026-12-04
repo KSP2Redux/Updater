@@ -211,6 +211,10 @@ https://ksp2redux.org</value>
     <value>Downloaded:</value>
     <comment>Label in front of the download progress bar on the Home tab.</comment>
   </data>
+  <data name="Home.Progress.CurrentTask" xml:space="preserve">
+    <value>Current task:</value>
+    <comment>Label beside the progress bar for the current install phase.</comment>
+  </data>
   <data name="Home.Progress.Installed" xml:space="preserve">
     <value>Installed:</value>
     <comment>Label in front of the install progress bar on the Home tab.</comment>
@@ -788,6 +792,10 @@ Make sure the game isn't running, then try again.</value>
     <value>The launcher is changing your game files. Closing now would leave KSP2 half updated. Cancel the install on the Home tab, or wait for it to finish, then close the launcher.</value>
     <comment>Shown when the window is closed while an install, uninstall or restore is running.</comment>
   </data>
+  <data name="Home.Cleanup.BeforeClose" xml:space="preserve">
+    <value>Finishing install cleanup before closing.</value>
+    <comment>Notification when closing the launcher waits for cleanup of a committed install.</comment>
+  </data>
   <data name="Settings.UninstallRedux.Confirm" xml:space="preserve">
     <value>Are you sure you want to uninstall Redux?</value>
     <comment>Yes/No question before Redux is removed.</comment>
@@ -1135,7 +1143,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <comment>Line in the install log. {0} = the download service name, for example R2 or GitHub.</comment>
   </data>
   <data name="Home.Log.Installed" xml:space="preserve">
-    <value>KSP2 Redux Successfully Installed</value>
+    <value>KSP2 Redux installed successfully.</value>
     <comment>Last line in the install log after a successful install or update.</comment>
   </data>
   <data name="Home.Log.NoRoute" xml:space="preserve">
@@ -1320,36 +1328,44 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>One program that holds a game file open. {0} = the program name. {1} = its process number.</comment>
   </data>
   <!-- Install log lines -->
+  <data name="Install.ApplyingReduxPatch" xml:space="preserve">
+    <value>Applying the Redux patch...</value>
+    <comment>Install log when patching starts.</comment>
+  </data>
+  <data name="Install.PreparingRelease" xml:space="preserve">
+    <value>Preparing to install {0}.</value>
+    <comment>Install log. {0} identifies the selected release.</comment>
+  </data>
   <data name="Install.PlanMade" xml:space="preserve">
-    <value>Install/Update plan has been made, it has {0} steps.</value>
+    <value>Installation has {0} steps.</value>
     <comment>Line in the install log. {0} = the number of steps.</comment>
   </data>
   <data name="Install.Step.Uninstall" xml:space="preserve">
-    <value>Step {0}: Uninstalling KSP2 Redux</value>
-    <comment>Line in the install log that lists the plan. {0} = the step number.</comment>
+    <value>Step {0} of {1} — Uninstall KSP2 Redux.</value>
+    <comment>Plan step. {0} is the step number and {1} is the total number of steps.</comment>
   </data>
   <data name="Install.Step.RevertToStock" xml:space="preserve">
-    <value>Step {0}: Revert to Stock Install</value>
-    <comment>Line in the install log that lists the plan. {0} = the step number. Stock means the unmodified game.</comment>
+    <value>Step {0} of {1} — Restore the base game files if needed.</value>
+    <comment>Plan step. {0} is the step number and {1} is the total number of steps.</comment>
   </data>
   <data name="Install.Step.Prepatch" xml:space="preserve">
-    <value>Step {0}: Going to prepatch from stock</value>
-    <comment>Line in the install log that lists the plan. {0} = the step number. Stock means the unmodified game.</comment>
+    <value>Step {0} of {1} — Prepare the base game for the Redux patch.</value>
+    <comment>Plan step. {0} is the step number and {1} is the total number of steps.</comment>
   </data>
   <data name="Install.Step.ApplyPatchFile" xml:space="preserve">
-    <value>Step {0}: {1}</value>
-    <comment>Line in the install log that lists the plan. {0} = the step number. {1} = the step description, see the Plan keys.</comment>
+    <value>Step {0} of {2} — {1}</value>
+    <comment>Plan step. {0} is the step number, {1} is the description, and {2} is the total number of steps.</comment>
   </data>
   <data name="Plan.ApplyingPatchFile" xml:space="preserve">
     <value>Applying patch file at {0}</value>
     <comment>Description of a plan step. {0} = the path of the patch file.</comment>
   </data>
   <data name="Plan.ApplyPatchFromVersion" xml:space="preserve">
-    <value>applying patch for version: {0} from version {1}</value>
+    <value>Apply the Redux patch from version {1} to {0}.</value>
     <comment>Description of a plan step. {0} = the version the patch leads to. {1} = the version it starts from.</comment>
   </data>
   <data name="Plan.ApplyPatchFromPrepatch" xml:space="preserve">
-    <value>applying patch for version: {0} from prepatch</value>
+    <value>Apply the Redux patch for version {0}.</value>
     <comment>Description of a plan step. {0} = the version the patch leads to. A prepatch is the first patch that turns the unmodified game into a Redux base.</comment>
   </data>
   <data name="Install.CheckingFiles" xml:space="preserve">
@@ -1373,11 +1389,11 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. Stock means the unmodified game.</comment>
   </data>
   <data name="Install.NoRevertNeeded" xml:space="preserve">
-    <value>Did not need to revert to stock</value>
+    <value>The original game files are ready. No restore needed.</value>
     <comment>Line in the install log. Stock means the unmodified game.</comment>
   </data>
   <data name="Install.ApplyingPrepatch" xml:space="preserve">
-    <value>Applying the correct prepatch</value>
+    <value>Preparing the base game for Redux...</value>
     <comment>Line in the install log.</comment>
   </data>
   <data name="Install.DeletingModloader" xml:space="preserve">
@@ -1385,15 +1401,15 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log.</comment>
   </data>
   <data name="Install.Prepatch.Portable" xml:space="preserve">
-    <value>Applying portable prepatch</value>
+    <value>Preparing the portable installation for the Redux patch...</value>
     <comment>Line in the install log for a game copy that is neither from Steam nor Epic.</comment>
   </data>
   <data name="Install.Prepatch.Steam" xml:space="preserve">
-    <value>Applying steam prepatch</value>
+    <value>Preparing the Steam installation for the Redux patch...</value>
     <comment>Line in the install log for a game copy from Steam.</comment>
   </data>
   <data name="Install.Prepatch.Epic" xml:space="preserve">
-    <value>Applying epic prepatch</value>
+    <value>Preparing the Epic installation for the Redux patch...</value>
     <comment>Line in the install log for a game copy from the Epic Games Store.</comment>
   </data>
   <data name="Install.Error.PrepatchOnRedux" xml:space="preserve">
@@ -1401,8 +1417,8 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Error shown when the base patch is applied to a game that already has Redux.</comment>
   </data>
   <data name="Install.CleaningPatch" xml:space="preserve">
-    <value>Cleaning up downloaded patch {0}</value>
-    <comment>Line in the install log. {0} = the path of the patch file.</comment>
+    <value>Patch applied. Removing the downloaded patch file...</value>
+    <comment>Install log after applying a downloaded patch.</comment>
   </data>
   <data name="Install.PatchDeleteFailed" xml:space="preserve">
     <value>Failed to delete patch {0}: {1}</value>
@@ -1432,12 +1448,24 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Installation failed ({0}) and the automatic rollback also failed ({1}). The install may be in a broken state - try Uninstall or Revert to Stock from Settings.</value>
     <comment>Error shown in the install log. {0} = the original error. {1} = why the rollback failed. Uninstall is the Uninstall Redux button on the Settings tab. Revert to Stock is not a button, it means to restore the unmodified game.</comment>
   </data>
+  <data name="Install.Disk.Estimate" xml:space="preserve">
+    <value>Disk space at {0} needs about {1} free. {2} is available.</value>
+    <comment>Install log. {0} = folder on the drive. {1} = estimated additional space. {2} = current free space.</comment>
+  </data>
+  <data name="Install.Disk.EstimateUnknown" xml:space="preserve">
+    <value>The operation needs about {1} free at {0}. Available space could not be read.</value>
+    <comment>Install log. {0} = folder on the drive. {1} = estimated additional space.</comment>
+  </data>
+  <data name="Install.Disk.RequiredUnknown" xml:space="preserve">
+    <value>The operation needs about {1} free at {0}. Check the drive and try again because available space could not be read.</value>
+    <comment>Install error. {0} = folder on the drive. {1} = estimated additional space.</comment>
+  </data>
   <data name="Install.Disk.Download.Unknown" xml:space="preserve">
     <value>Could not determine available download and reconstruction storage space, skipping that pre-flight check.</value>
     <comment>Line in the install log. The space check is skipped because the free space could not be read. Storage here is the drive that holds downloaded patch parts.</comment>
   </data>
   <data name="Install.Disk.Download.NotEnough" xml:space="preserve">
-    <value>Not enough free disk space for download and reconstruction storage: need approximately {0}, but only {1} is available. Free up some space and try again.</value>
+    <value>Not enough free disk space for download and reconstruction. About {0} is needed and {1} is available. Free at least {2} more and try again.</value>
     <comment>Error shown when the drive for downloaded patch parts is too full. {0} = the space needed, for example 512 MB. {1} = the space available.</comment>
   </data>
   <data name="Install.Disk.Temporary.Unknown" xml:space="preserve">
@@ -1445,7 +1473,7 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. The space check is skipped because the free space could not be read.</comment>
   </data>
   <data name="Install.Disk.Temporary.NotEnough" xml:space="preserve">
-    <value>Not enough free disk space for system temporary storage: need approximately {0}, but only {1} is available. Free up some space and try again.</value>
+    <value>Not enough free disk space for temporary files. About {0} is needed and {1} is available. Free at least {2} more and try again.</value>
     <comment>Error shown when the drive for temporary files is too full. {0} = the space needed. {1} = the space available.</comment>
   </data>
   <data name="Install.Disk.Install.Unknown" xml:space="preserve">
@@ -1453,7 +1481,7 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. The space check is skipped because the free space could not be read.</comment>
   </data>
   <data name="Install.Disk.Install.NotEnough" xml:space="preserve">
-    <value>Not enough free disk space for installation storage: need approximately {0}, but only {1} is available. Free up some space and try again.</value>
+    <value>Not enough free disk space for installation. About {0} is needed and {1} is available. Free at least {2} more and try again.</value>
     <comment>Error shown when the drive that holds the game is too full. {0} = the space needed. {1} = the space available.</comment>
   </data>
   <!-- Patch downloads -->
@@ -1470,12 +1498,12 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. {0} = the version the patch is for.</comment>
   </data>
   <data name="Download.Parts" xml:space="preserve">
-    <value>Downloading {0} part(s) for patch {1} from {2}.</value>
-    <comment>Line in the install log. {0} = the number of parts. {1} = the version the patch is for. {2} = the download service name.</comment>
+    <value>Downloading the patch in {0} parts...</value>
+    <comment>Install log. {0} is the number of patch parts.</comment>
   </data>
   <data name="Download.Reconstructed" xml:space="preserve">
-    <value>Patch {0} was reconstructed and verified.</value>
-    <comment>Line in the install log. {0} = the version the patch is for.</comment>
+    <value>Patch downloaded and verified.</value>
+    <comment>Install log after verifying a downloaded patch.</comment>
   </data>
   <data name="Download.CouldNotDownload" xml:space="preserve">
     <value>Could not download a verified patch part from {0}.</value>
@@ -1491,7 +1519,7 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Line in the install log. {0} = a warning about the shader list, in English.</comment>
   </data>
   <data name="Bundles.Converting" xml:space="preserve">
-    <value>Converting the stock bundles to the URP shaders...</value>
+    <value>Updating the base game assets to work with Redux’s graphics...</value>
     <comment>Line in the install log.</comment>
   </data>
   <data name="Bundles.Warning" xml:space="preserve">
@@ -1510,9 +1538,89 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>{0} converted shader references could not be undone even after Steam's copies were put back, the first in {1}.</value>
     <comment>Error shown in the install log. {0} = the number of references. {1} = the first bundle file name.</comment>
   </data>
-  <data name="Bundles.ApplySummary" xml:space="preserve">
-    <value>Bundle conversion: {0} edits written, {1} already applied, {2} bundle copies written, {3} up to date, {4} removed, {5} texture overlays written, {6} up to date, {7} removed.</value>
-    <comment>Summary line in the install log. Every placeholder is a count. {0} edits written, {1} edits already applied, {2} bundle copies written, {3} copies up to date, {4} copies removed, {5} texture overlays written, {6} overlays up to date, {7} overlays removed.</comment>
+  <data name="Bundles.UpToDate" xml:space="preserve">
+    <value>Game graphics are up to date.</value>
+    <comment>Install log when the graphics need no changes.</comment>
+  </data>
+  <data name="Bundles.Updated" xml:space="preserve">
+    <value>Updated the game graphics with {0}.</value>
+    <comment>Install log. {0} lists the graphics changes.</comment>
+  </data>
+  <data name="Bundles.Pair" xml:space="preserve">
+    <value>{0} and {1}</value>
+    <comment>Joins exactly two graphics count phrases.</comment>
+  </data>
+  <data name="Bundles.Last" xml:space="preserve">
+    <value>{0}, and {1}</value>
+    <comment>Joins a graphics count list and its final phrase.</comment>
+  </data>
+  <data name="Bundles.List" xml:space="preserve">
+    <value>{0}, {1}</value>
+    <comment>Joins two graphics count phrases in a longer list.</comment>
+  </data>
+  <data name="Bundles.Count.EditsWritten" xml:space="preserve">
+    <value>{0:N0} edits</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.EditsWrittenOne" xml:space="preserve">
+    <value>{0:N0} edit</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesWritten" xml:space="preserve">
+    <value>{0:N0} converted bundles</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesWrittenOne" xml:space="preserve">
+    <value>{0:N0} converted bundle</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysWritten" xml:space="preserve">
+    <value>{0:N0} texture overlays</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysWrittenOne" xml:space="preserve">
+    <value>{0:N0} texture overlay</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyApplied" xml:space="preserve">
+    <value>{0:N0} existing edits</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyAppliedOne" xml:space="preserve">
+    <value>{0:N0} existing edit</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDate" xml:space="preserve">
+    <value>{0:N0} unchanged bundles</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDateOne" xml:space="preserve">
+    <value>{0:N0} unchanged bundle</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesDeleted" xml:space="preserve">
+    <value>{0:N0} removed bundles</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.CopiesDeletedOne" xml:space="preserve">
+    <value>{0:N0} removed bundle</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDate" xml:space="preserve">
+    <value>{0:N0} unchanged overlays</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDateOne" xml:space="preserve">
+    <value>{0:N0} unchanged overlay</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysDeleted" xml:space="preserve">
+    <value>{0:N0} removed overlays</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
+  </data>
+  <data name="Bundles.Count.OverlaysDeletedOne" xml:space="preserve">
+    <value>{0:N0} removed overlay</value>
+    <comment>Number of graphics changes of this kind. {0} is the count.</comment>
   </data>
   <data name="Bundles.LeftAlone" xml:space="preserve">
     <value>Left alone, {0} holds unexpected bytes at offset {1}.</value>
@@ -1582,9 +1690,21 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Put back Steam's copies of {0} stock bundles.</value>
     <comment>Line in the install log. {0} = the number of bundles.</comment>
   </data>
-  <data name="Sidebar.RepairButton" xml:space="preserve">
-    <value>Repair to selected version</value>
-    <comment>Button below the version selector. Repairs an existing managed game using the selected release.</comment>
+  <data name="Install.Repair.Button" xml:space="preserve">
+    <value>Repair game files</value>
+    <comment>Button in install profile settings and in the Home recovery notice.</comment>
+  </data>
+  <data name="Install.Repair.Tooltip" xml:space="preserve">
+    <value>Restores missing or changed game files for the installed version.</value>
+    <comment>Tooltip on the repair action for a managed game installation.</comment>
+  </data>
+  <data name="Home.Repair.FilesChanged" xml:space="preserve">
+    <value>Some game files are missing or have changed. You can repair them from Home.</value>
+    <comment>Shown after managed game-file verification finds missing or changed files. The repair action is nearby.</comment>
+  </data>
+  <data name="Home.Repair.ReleaseUnavailable" xml:space="preserve">
+    <value>Installed release {0} ({1}) is unavailable for repair.</value>
+    <comment>{0} is the installed version and {1} is its release channel.</comment>
   </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <comment>Shown when restored legacy files fail the pinned stock hash check.</comment>
@@ -1593,5 +1713,470 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
     <value>The installation changed before the legacy upgrade started. Refresh the release list and retry.</value>
     <comment>Shown when another installation job created a full-source catalog before a queued legacy upgrade acquired its reservation.</comment>
+  </data>
+  <data name="Install.Preparation.CheckingStock" xml:space="preserve">
+    <value>Checking the original game files...</value>
+    <comment>Install log message while checking the original stock game.</comment>
+  </data>
+  <data name="Install.Preparation.PreparingStock" xml:space="preserve">
+    <value>Release manifest verified. Preparing local game files...</value>
+    <comment>Install log message after reading the release recipe and before preparing the local source files.</comment>
+  </data>
+  <data name="Install.Preparation.PopulatingStockCache" xml:space="preserve">
+    <value>Preparing the stock cache on disk ({0:N0} files to check or copy)...</value>
+    <comment>Install log message before preparing the stock cache. {0} = total files to inspect.</comment>
+  </data>
+  <data name="Install.Preparation.RestoringPrepatchCopy" xml:space="preserve">
+    <value>Restoring the prepatch working copy from a local backup...</value>
+    <comment>Install log message while restoring the prepatch working copy from a local ZIP.</comment>
+  </data>
+  <data name="Install.Preparation.CopyingPrepatchStock" xml:space="preserve">
+    <value>Copying and verifying {0:N0} stock files for prepatch...</value>
+    <comment>Install log message before copying the stock files for prepatch. {0} = total files.</comment>
+  </data>
+  <data name="Install.Preparation.VerifyingPrepatch" xml:space="preserve">
+    <value>Verifying the prepatched stock files on disk...</value>
+    <comment>Install log message while verifying the prepatch working copy.</comment>
+  </data>
+  <data name="Install.Preparation.ReleasePacks" xml:space="preserve">
+    <value>Downloading only the packs you don’t have...</value>
+    <comment>Install log message before fetching the release recipe's payload packs.</comment>
+  </data>
+  <data name="Install.Preparation.PacksReady" xml:space="preserve">
+    <value>All {0:N0} packs are ready. Building the new game files...</value>
+    <comment>Install log message on completion of pack preparation, including cached packs. {0} = pack count.</comment>
+  </data>
+  <data name="Install.Preparation.PacksReadyWithBackup" xml:space="preserve">
+    <value>All {0:N0} packs are ready. Creating a backup and building the new game files...</value>
+    <comment>Install log message before concurrent recovery ZIP creation and release reconstruction. {0} = pack count.</comment>
+  </data>
+  <data name="Install.Preparation.ReconstructingWithBackup" xml:space="preserve">
+    <value>Creating a backup and building the new game files...</value>
+    <comment>Install log message before concurrent recovery ZIP creation and a release reconstruction that needs no packs.</comment>
+  </data>
+  <data name="Install.Preparation.Reconstructing" xml:space="preserve">
+    <value>Building the new game files...</value>
+    <comment>Install log message while reconstructing and verifying the release on disk.</comment>
+  </data>
+  <data name="Settings.StockBackup.Label" xml:space="preserve"><value>Keep a stock backup for offline restoration</value><comment>Per-install Settings checkbox for the Omni stock recovery ZIP.</comment></data>
+  <data name="Settings.StockBackup.Tooltip" xml:space="preserve"><value>Applies on the next successful Omni install or update. Turning this off removes the managed stock ZIP. Updating, repairing, or restoring stock may require a matching original KSP2 folder or a Steam download.</value><comment>Tooltip explaining when the checkbox changes disk use and recovery options.</comment></data>
+  <data name="Install.StockSource.Title" xml:space="preserve"><value>Original KSP2 files needed</value><comment>Title of the install or repair dialog shown when stock bytes are unavailable.</comment></data>
+  <data name="Install.StockSource.Choice" xml:space="preserve">
+    <value>Omni could not verify the required original game files. Select an existing stock KSP2 folder or download a clean copy from Steam.</value>
+    <comment>Body of the stock-source choice shown during an install or repair. The buttons open the folder picker, start the Steam download flow, or cancel the operation.</comment>
+  </data>
+  <data name="Install.StockSource.Folder" xml:space="preserve"><value>Choose the original KSP2 game folder</value><comment>Title of the native folder picker for a read-only stock source.</comment></data>
+  <data name="Install.StockSource.Empty" xml:space="preserve"><value>Choose an empty destination for the stock download to protect existing game files.</value><comment>Error when the proposed Steam stock download destination could overwrite game files.</comment></data>
+  <data name="Install.LabeledReleaseBuild" xml:space="preserve">
+    <value>{0} {1} ({2})</value>
+    <comment>Release name with a published label. {0} is the channel name, {1} is the release label, and {2} is the build version.</comment>
+  </data>
+  <data name="Install.Preparation.ApplyingRelease" xml:space="preserve">
+    <value>Verifying and applying the prepared release...</value>
+    <comment>Install log when the prepared files are about to be applied.</comment>
+  </data>
+  <data name="Install.Preparation.AuthenticatingRelease" xml:space="preserve">
+    <value>Authenticating and preparing the selected release...</value>
+    <comment>Install log while the launcher checks the release's trusted metadata.</comment>
+  </data>
+  <data name="Install.Preparation.RetainedRecoveryZip" xml:space="preserve">
+    <value>The unpublished recovery ZIP was retained. {0}</value>
+    <comment>Install log when a temporary recovery archive could not be removed. {0} is the error detail.</comment>
+  </data>
+  <data name="Install.Preparation.RetryCleanup" xml:space="preserve">
+    <value>Prepared release cleanup will be retried. {0}</value>
+    <comment>Install log when removal of temporary release files must be retried. {0} is the error detail.</comment>
+  </data>
+  <data name="Install.Progress.ApplyingPatches" xml:space="preserve">
+    <value>Applying patches</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.BackingUpOriginalGameFiles" xml:space="preserve">
+    <value>Backing up the original game files</value>
+    <comment>Activity shown while the legacy installer saves original game files for later restoration.</comment>
+  </data>
+  <data name="Install.Progress.BackupContentsVerified" xml:space="preserve">
+    <value>Backup contents verified. Checking zip integrity...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.BackupCreated" xml:space="preserve">
+    <value>Backup created. Checking its contents...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.BuildingGameFiles" xml:space="preserve">
+    <value>Building game files</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.CaptionCount" xml:space="preserve">
+    <value>{0} ({1:N0}/{2:N0})</value>
+    <comment>Install progress bar caption. {0} is the phase title, {1} is the number completed, and {2} is the total.</comment>
+  </data>
+  <data name="Install.Progress.CaptionCountWithUnit" xml:space="preserve">
+    <value>{0} ({1:N0}/{2:N0} {3})</value>
+    <comment>Install progress bar caption. {0} is the phase title, {1} is the number completed, {2} is the total, and {3} is a unit label such as files.</comment>
+  </data>
+  <data name="Install.Progress.CheckingCleanupFiles" xml:space="preserve">
+    <value>Checking the temporary files and rollback data before cleanup...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.CheckingInstallationBeforeStaging" xml:space="preserve">
+    <value>Checking the current installation before staging...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.CheckingInstalledFilePathsAndSizes" xml:space="preserve">
+    <value>Checking installed file paths and sizes</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.CheckingInstalledGameFiles" xml:space="preserve">
+    <value>Checking the installed game files...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.CheckingPublicationCandidates" xml:space="preserve">
+    <value>Checking publication candidates</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.CheckingReleasePacksAndRecipeInputs" xml:space="preserve">
+    <value>Checking release packs and recipe inputs</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.CheckingRollbackCandidates" xml:space="preserve">
+    <value>Checking rollback candidates</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.CheckingZipIntegrity" xml:space="preserve">
+    <value>Checking zip integrity</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.CheckingZipIntegrityEvent" xml:space="preserve">
+    <value>Checking zip integrity...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.CleanupFilesChecked" xml:space="preserve">
+    <value>Cleanup files checked. Rechecking the recovery ZIP before removal...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.ConvertingCloudTextures" xml:space="preserve">
+    <value>Converting cloud textures</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.ExtractingPatchEntries" xml:space="preserve">
+    <value>Extracting patch entries</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.Finished" xml:space="preserve">
+    <value>{0} complete.</value>
+    <comment>An install phase finished. {0} is the translated phase title, for example 'Writing game files'.</comment>
+  </data>
+  <data name="Install.Progress.NewGameFilesBuilt" xml:space="preserve">
+    <value>New game files built. Checking them before installation...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.PreparingCleanupInventory" xml:space="preserve">
+    <value>Preparing the cleanup inventory...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.PreparingInstall" xml:space="preserve">
+    <value>Preparing the install</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.PreparingInstallationAndRollbackFiles" xml:space="preserve">
+    <value>Preparing the new installation and rollback files</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.PreparingInstallationAndRollbackFilesEvent" xml:space="preserve">
+    <value>Preparing the new installation and rollback files...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.RecheckingRecipeSources" xml:space="preserve">
+    <value>Rechecking recipe sources</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.ReconstructionComplete" xml:space="preserve">
+    <value>Reconstruction complete. Rechecking recipe sources...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.RemovingRollbackData" xml:space="preserve">
+    <value>Removing rollback data</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.RemovingTemporaryFiles" xml:space="preserve">
+    <value>Removing temporary files used during installation...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.RemovingTemporarySourceFiles" xml:space="preserve">
+    <value>Removing temporary source files</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.ScanningStockBundles" xml:space="preserve">
+    <value>Scanning stock bundles</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.SourceFilesVerified" xml:space="preserve">
+    <value>Source files verified. Building game files...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.StagedGameFilesVerified" xml:space="preserve">
+    <value>The staged game files are verified.</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.Started" xml:space="preserve">
+    <value>{0}...</value>
+    <comment>An install phase has started. {0} is the translated phase title.</comment>
+  </data>
+  <data name="Install.Progress.TransactionStagingComplete" xml:space="preserve">
+    <value>Transaction staging complete. Rechecking the current game files...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.Units.Bundles" xml:space="preserve">
+    <value>bundles</value>
+    <comment>Unit label after the completed and total counts in an install progress phase.</comment>
+  </data>
+  <data name="Install.Progress.Units.Entries" xml:space="preserve">
+    <value>entries</value>
+    <comment>Unit label after the completed and total counts in an install progress phase.</comment>
+  </data>
+  <data name="Install.Progress.Units.Files" xml:space="preserve">
+    <value>files</value>
+    <comment>Unit label after the completed and total counts in an install progress phase.</comment>
+  </data>
+  <data name="Install.Progress.Units.Packs" xml:space="preserve">
+    <value>packs</value>
+    <comment>Unit label after the completed and total counts in an install progress phase.</comment>
+  </data>
+  <data name="Install.Progress.Units.Paths" xml:space="preserve">
+    <value>paths</value>
+    <comment>Unit label after the completed and total counts in an install progress phase.</comment>
+  </data>
+  <data name="Install.Progress.VerifyingCurrentInstallation" xml:space="preserve">
+    <value>Verifying the current installation</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.VerifyingInstalledRelease" xml:space="preserve">
+    <value>Verifying the installed release</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.VerifyingStagedGameFiles" xml:space="preserve">
+    <value>Verifying the staged game files</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.VerifyingStockZipEntries" xml:space="preserve">
+    <value>Verifying stock ZIP entries</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.VerifyingTemporaryFilesForCleanup" xml:space="preserve">
+    <value>Verifying temporary files for cleanup</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.WritingConvertedBundleCopies" xml:space="preserve">
+    <value>Writing converted bundle copies</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.WritingGameFiles" xml:space="preserve">
+    <value>Writing game files</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.WritingGameFilesEvent" xml:space="preserve">
+    <value>Writing game files...</value>
+    <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
+  </data>
+  <data name="Install.Progress.WritingStockRecoveryZip" xml:space="preserve">
+    <value>Writing the stock recovery ZIP</value>
+    <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.PublishedBootConfigDeferred" xml:space="preserve">
+    <value>Could not apply the published boot.config settings. They will be checked before launch. {0}</value>
+    <comment>Install log when managed boot.config settings could not be applied. Keep the filename boot.config unchanged. {0} is the error detail.</comment>
+  </data>
+  <data name="Install.ReleaseBuild" xml:space="preserve">
+    <value>{0} build {1}</value>
+    <comment>Release name inside an install log message. {0} is the release channel name and {1} is the build version.</comment>
+  </data>
+  <data name="Install.StockRestoredDiskSpace" xml:space="preserve">
+    <value>Stock has been restored. {0}</value>
+    <comment>Error when switching to a legacy release runs out of space after the original game was restored. {0} describes the disk-space shortage.</comment>
+  </data>
+  <data name="Install.StockSource.ChooseFolder" xml:space="preserve">
+    <value>Choose Folder</value>
+    <comment>Button that opens a native folder picker to select an existing, unmodified KSP2 installation as a source of original game files.</comment>
+  </data>
+  <data name="Install.StockSource.Download" xml:space="preserve">
+    <value>Download from Steam</value>
+    <comment>Button that starts the Steam download flow for a clean copy of the original KSP2 game files.</comment>
+  </data>
+  <data name="Install.Apply.ApplyingVerifiedGeneration" xml:space="preserve">
+    <value>Applying the verified game generation...</value>
+    <comment>Install progress after all files for the new installed release have been verified.</comment>
+  </data>
+  <data name="Install.Apply.CheckingStagedRelease" xml:space="preserve">
+    <value>Release files staged. Checking the files in transaction storage...</value>
+    <comment>Install progress while verifying prepared release files at their temporary location.</comment>
+  </data>
+  <data name="Install.Apply.GenerationSaved" xml:space="preserve">
+    <value>The game generation was verified and saved.</value>
+    <comment>Install progress when the launcher has verified and recorded the newly installed release.</comment>
+  </data>
+  <data name="Install.Apply.PreparingBackupAndReleaseFiles" xml:space="preserve">
+    <value>Preparing the verified original backup and release files...</value>
+    <comment>Install progress before assembling files and backing up the original game.</comment>
+  </data>
+  <data name="Install.Apply.PreparingReleaseFiles" xml:space="preserve">
+    <value>Preparing the verified release files...</value>
+    <comment>Install progress when an existing recovery backup can be reused.</comment>
+  </data>
+  <data name="Install.Backup.ArchivePublished" xml:space="preserve">
+    <value>The original stock recovery ZIP is verified and published.</value>
+    <comment>Install progress when the recovery ZIP has been checked and placed at its final path. Stock refers to the original KSP2 game.</comment>
+  </data>
+  <data name="Install.Backup.PublishingPreparedArchive" xml:space="preserve">
+    <value>Checking and publishing the recovery ZIP prepared during reconstruction...</value>
+    <comment>Install progress before verifying and placing a prepared ZIP of the original game at its final path.</comment>
+  </data>
+  <data name="Install.Backup.ReadBootSettingsFailed" xml:space="preserve">
+    <value>The original boot.config in the backup could not be read: {0}</value>
+    <comment>A warning when reading settings from the backup. boot.config is a file name. {0} is the error detail.</comment>
+  </data>
+  <data name="Install.Backup.RecoveryNeedsAttention" xml:space="preserve">
+    <value>Installation recovery completed, but the original stock backup needs attention. The backup and recovery evidence have been preserved.</value>
+    <comment>Error after installation recovery when the backup of the original game could not be verified.</comment>
+  </data>
+  <data name="Install.Backup.RestoreRequiresVerified" xml:space="preserve">
+    <value>Original stock restoration requires a healthy verified backup.</value>
+    <comment>Error when restoring the original KSP2 game without a usable verified backup.</comment>
+  </data>
+  <data name="Install.Backup.TooManyBootSettings" xml:space="preserve">
+    <value>The original boot.config in the backup has too many settings to restore.</value>
+    <comment>A warning when original settings cannot be restored. boot.config is a file name.</comment>
+  </data>
+  <data name="Install.Backup.UnavailableOrChanged" xml:space="preserve">
+    <value>The immutable original stock backup is unavailable or changed.</value>
+    <comment>Error when the original KSP2 recovery ZIP is missing or no longer matches its recorded contents.</comment>
+  </data>
+  <data name="Install.Cleanup.CheckingTemporaryFiles" xml:space="preserve">
+    <value>The game generation was verified and saved. Checking cleanup candidates...</value>
+    <comment>Progress before checking which temporary installation files can be cleaned up.</comment>
+  </data>
+  <data name="Install.Cleanup.Complete" xml:space="preserve">
+    <value>Install cleanup complete.</value>
+    <comment>Progress after removing temporary installation files.</comment>
+  </data>
+  <data name="Install.Cleanup.ProfileBusy" xml:space="preserve">
+    <value>The launcher is cleaning up a finished install. Try changing the profile after cleanup finishes.</value>
+    <comment>Error when editing an installation profile while the launcher is cleaning up the completed installation.</comment>
+  </data>
+  <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
+    <value>KSP2 is running from the intended installation or its process identity cannot be inspected. Close the game before changing or recovering this installation. Installation and recovery evidence were preserved.</value>
+    <comment>Installation is blocked when a running game may be using files from the affected installation.</comment>
+  </data>
+  <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
+    <value>KSP2 started while installation file use was being checked. Installation and recovery evidence were preserved.</value>
+    <comment>Installation is stopped because the game started during the check for open files.</comment>
+  </data>
+  <data name="Install.FirstConversion.RequiresVerifiedStock" xml:space="preserve">
+    <value>Initial full-source conversion requires independently verified stock and ownership.</value>
+    <comment>Error when installing an Omni release for the first time without the required verification of the original game and current installation files.</comment>
+  </data>
+  <data name="Install.Preparation.BackupVerifiedBuildingFiles" xml:space="preserve">
+    <value>Backup verified. Continuing to build the new game files...</value>
+    <comment>Preparation progress when a background backup of the original game was verified before assembly of the release files finished.</comment>
+  </data>
+  <data name="Install.Preparation.CheckedOnePrepatchFile" xml:space="preserve">
+    <value>Checked {0:N0} prepared file. The remaining files can be used directly.</value>
+    <comment>Preparation progress after verifying the one game file that required conversion. {0} is the file count and is always one.</comment>
+  </data>
+  <data name="Install.Preparation.CheckedPrepatchFiles" xml:space="preserve">
+    <value>Checked {0:N0} prepared files. The remaining files can be used directly.</value>
+    <comment>Preparation progress after verifying the game files that required conversion. {0} is the file count.</comment>
+  </data>
+  <data name="Install.Preparation.PreparingPrepatchInputs" xml:space="preserve">
+    <value>Preparing {0:N0} base game files for Redux...</value>
+    <comment>Preparation progress before converting files from the original KSP2 game. {0} is the file count.</comment>
+  </data>
+  <data name="Install.Profile.RestoreStockFirst" xml:space="preserve">
+    <value>Uninstall Redux to restore stock before removing this profile or changing its game folder.</value>
+    <comment>Error when attempting to change or remove a launcher profile that still has Redux installed. Stock means the original KSP2 game.</comment>
+  </data>
+  <data name="Install.Progress.CheckingOldReleaseFiles" xml:space="preserve">
+    <value>Checking old prepared release files</value>
+    <comment>Counted progress while verifying old staging files before cleanup.</comment>
+  </data>
+  <data name="Install.Progress.CopyingPrepatchStock" xml:space="preserve">
+    <value>Copying and verifying stock files for prepatch</value>
+    <comment>Counted progress while copying and checking original KSP2 files for preliminary patching.</comment>
+  </data>
+  <data name="Install.Progress.PreparingReleasePacks" xml:space="preserve">
+    <value>Preparing release packs</value>
+    <comment>Counted progress while obtaining the resource packs for the selected game release.</comment>
+  </data>
+  <data name="Install.Progress.PreparingStockCache" xml:space="preserve">
+    <value>Preparing the stock cache</value>
+    <comment>Counted progress while populating the cache of verified original KSP2 game files.</comment>
+  </data>
+  <data name="Install.Progress.VerifyDiskFiles" xml:space="preserve">
+    <value>Verifying files on disk</value>
+    <comment>Counted progress while checking file contents against a manifest.</comment>
+  </data>
+  <data name="Install.Progress.VerifyExistingInstallation" xml:space="preserve">
+    <value>Checking the existing installation</value>
+    <comment>Counted progress while verifying the current game files before updating the installation.</comment>
+  </data>
+  <data name="Install.Progress.VerifyTransactionSource" xml:space="preserve">
+    <value>Verifying the transaction source files</value>
+    <comment>Counted progress while verifying the source files of a pending installation before applying them.</comment>
+  </data>
+  <data name="Install.Progress.VerifyingLocalGameFiles" xml:space="preserve">
+    <value>Verifying local game files</value>
+    <comment>Counted progress while checking existing game files on the local machine.</comment>
+  </data>
+  <data name="Install.Release.Unavailable" xml:space="preserve">
+    <value>Release {0} ({1}) is unavailable.</value>
+    <comment>Error when the release feed lacks the exact requested release. {0} is the release identifier and {1} is the channel name.</comment>
+  </data>
+  <data name="Install.Repair.ExactReleaseRequired" xml:space="preserve">
+    <value>Repair requires the exact installed release.</value>
+    <comment>Error when the requested repair release differs from the one already installed.</comment>
+  </data>
+  <data name="Install.Restore.BootSettingsFailed" xml:space="preserve">
+    <value>Stock boot settings could not be restored. Retry Uninstall Redux to finish.</value>
+    <comment>Error when restoring startup settings for the original KSP2 game. Uninstall Redux is the action name.</comment>
+  </data>
+  <data name="Install.Restore.ReadyForLegacy" xml:space="preserve">
+    <value>Stock KSP2 is ready. An older Redux build can now be installed normally.</value>
+    <comment>Progress after the original KSP2 game has been restored.</comment>
+  </data>
+  <data name="Install.Restore.SaveStockSettingsFailed" xml:space="preserve">
+    <value>Stock installation settings could not be saved. Retry Uninstall Redux to finish.</value>
+    <comment>Error when saving the launcher profile of the restored original game. Uninstall Redux is the action name.</comment>
+  </data>
+  <data name="Install.Restore.StagingBackupFiles" xml:space="preserve">
+    <value>Staging original game files directly from the verified stock backup...</value>
+    <comment>Uninstall progress while preparing to restore game files directly from a verified backup.</comment>
+  </data>
+  <data name="Install.Restore.StagingOriginalGame" xml:space="preserve">
+    <value>Restoring the original game into a separate verified stage...</value>
+    <comment>Uninstall progress while preparing the original game in a separate temporary folder for verification.</comment>
+  </data>
+  <data name="Install.Restore.StagingStockFiles" xml:space="preserve">
+    <value>Staging verified files from the original KSP2 installation...</value>
+    <comment>Uninstall progress while staging files from the original KSP2 installation before restoring them.</comment>
+  </data>
+  <data name="Install.StockSource.Required" xml:space="preserve">
+    <value>A matching stock KSP2 folder is required. Choose a stock installation or download it from Steam.</value>
+    <comment>Error when the version of the original KSP2 game needed for a release could not be located.</comment>
+  </data>
+  <data name="Install.Update.GenerationChanged" xml:space="preserve">
+    <value>The installed generation changed after update preparation. Prepare the release again.</value>
+    <comment>Error when the game installation changes while its update is being prepared.</comment>
+  </data>
+  <data name="Install.Cleanup.OverlapsInstallation" xml:space="preserve">
+    <value>A configured installation now overlaps disposable storage. Payloads retained.</value>
+    <comment>Error when temporary storage scheduled for deletion overlaps a configured game installation. The files are kept to protect the game installation.</comment>
+  </data>
+  <data name="Install.Error.UnownedDirectoryCollision" xml:space="preserve">
+    <value>The target collides with an unowned directory path '{0}' lacking an explicit retention policy.</value>
+    <comment>Install error. The selected release uses a path already occupied by a directory that does not belong to the launcher. {0} is the relative path.</comment>
+  </data>
+  <data name="Install.Error.UnownedFileCollision" xml:space="preserve">
+    <value>The target collides with unowned file '{0}'. Its bytes were preserved. Legacy installer additions require an independently published legacy ownership contract.</value>
+    <comment>Install error. The selected release uses a path already occupied by a file that does not belong to the launcher. {0} is the relative path. Legacy Redux files require a separate record to be considered owned.</comment>
   </data>
 </root>

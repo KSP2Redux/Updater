@@ -12,6 +12,8 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Transactions;
 
 public partial class InstallTransactionEngineTest
 {
+    private const int LinuxStreamingAssetsMode = 493;
+
     /// <summary>
     /// Native Linux installation and full fixture archive restoration use the canonical transaction engine.
     /// </summary>
@@ -86,12 +88,79 @@ public partial class InstallTransactionEngineTest
         }
     }
 
+    /// <summary>An interrupted large private stage restores all source files before any game change.</summary>
+    [TestCase(true), TestCase(false), Platform("Linux")]
+    public async Task NativeLinux_InterruptedParallelStagingRestoresOwnedSourceAsync(bool keepBackup)
+    {
+        using var fixture = new NativeLinuxFixture();
+        var fs = fixture.FileSystem;
+        string install = fs.Path.Combine(fixture.Root, "game");
+        string source = fs.Path.Combine(fixture.Root, "source");
+        string work = fs.Path.Combine(fixture.Root, "work");
+        var originals = new Dictionary<string, string>
+        {
+            ["game.exe"] = "owned stock",
+            ["StreamingAssets/content.bin"] = "owned stock asset"
+        };
+        var additions = Enumerable.Range(0, 80).ToDictionary(index => $"StreamingAssets/add-{index:D3}.bin",
+            index => $"new file {index}");
+        foreach (var file in originals)
+        {
+            LinuxPut(fs, install, file.Key, file.Value);
+        }
+        foreach (var file in additions)
+        {
+            LinuxPut(fs, source, file.Key, file.Value);
+        }
+        StockBaselineManifest stock = LinuxManifest("stock", originals);
+        StockBaselineManifest target = LinuxManifest("release", originals.Concat(additions).ToDictionary());
+        string archivePath = fs.Path.Combine(install, "uninstall.zip");
+        var archive = new StockArchive(fs, new ZipFileService(fs), availableSpace: _ => long.MaxValue);
+        StockBaselineFile? pin = null;
+        if (keepBackup)
+        {
+            await archive.CreateAsync(install, archivePath, stock);
+            pin = await archive.VerifyAndPinAsync(archivePath, stock);
+        }
+        var plan = new InstallTransactionPlan(Guid.NewGuid(), install, source, work, stock, target, stock, pin,
+            useChangedFileStaging: true, useMovedFileUndo: true, useOwnedSourceStaging: true, omitStockArchive: !keepBackup);
+        var interrupted = new InstallTransactionEngine(fs, _ => long.MaxValue, (boundary, done) =>
+        {
+            if (boundary == "stage-35:move" && done)
+                throw new IOException("Interrupted after a private file moved.");
+        });
+
+        Assert.That(Assert.Throws<IOException>(() => interrupted.Apply(plan))!.Message,
+            Is.EqualTo("Interrupted after a private file moved."));
+        Assert.That(fs.File.Exists(fs.Path.Combine(source, target.Files[35].Path)), Is.False);
+        Assert.That(new InstallTransactionEngine(fs, _ => long.MaxValue).Recover(plan), Is.EqualTo(InstallTransactionResult.RolledBack));
+        foreach (var file in additions)
+        {
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(source, file.Key)), Is.EqualTo(file.Value));
+            Assert.That(fs.File.Exists(fs.Path.Combine(install, file.Key)), Is.False);
+        }
+        foreach (var file in originals)
+        {
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(install, file.Key)), Is.EqualTo(file.Value));
+        }
+        var retry = new InstallTransactionPlan(Guid.NewGuid(), install, source, fs.Path.Combine(fixture.Root, "retry"),
+            stock, target, stock, pin, useChangedFileStaging: true, useMovedFileUndo: true, useOwnedSourceStaging: true,
+            omitStockArchive: !keepBackup);
+        Assert.That(new InstallTransactionEngine(fs, _ => long.MaxValue).Apply(retry), Is.EqualTo(InstallTransactionResult.Committed));
+        foreach (var file in additions)
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(install, file.Key)), Is.EqualTo(file.Value));
+        Assert.That(fs.File.Exists(archivePath), Is.EqualTo(keepBackup));
+    }
+
     private static void LinuxPut(RealFileSystem fs, string root, string relative, string text)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             throw new PlatformNotSupportedException();
         string path = fs.Path.Combine(root, relative);
-        fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(path)!);
+        string directory = fs.Path.GetDirectoryName(path)!;
+        fs.Directory.CreateDirectory(directory);
+        if (directory == fs.Path.Combine(root, "StreamingAssets"))
+            StockArchive.ApplyUnixPermissions(fs, directory, LinuxStreamingAssetsMode);
         fs.File.WriteAllText(path, text);
         fs.File.SetUnixFileMode(path, (UnixFileMode)(relative == "game.exe" ? (text.Contains("target", StringComparison.Ordinal) ? 493 : 448) : 420));
     }
@@ -101,7 +170,7 @@ public partial class InstallTransactionEngineTest
         var baseline = new StockBaselineManifest(identity, "Owned synthetic native Linux fixture", files.Select(file => new StockBaselineFile(file.Key,
             Encoding.UTF8.GetByteCount(file.Value), LinuxHash(Encoding.UTF8.GetBytes(file.Value)),
             file.Key == "game.exe" ? (identity.Contains("target", StringComparison.Ordinal) ? 493 : 448) : 420)),
-            unixDirectoryModes: new Dictionary<string, int> { ["StreamingAssets"] = 493 });
+            unixDirectoryModes: new Dictionary<string, int> { ["StreamingAssets"] = LinuxStreamingAssetsMode });
         Assert.That(StockBaselineManifest.FromJson(baseline.ToJson()).ToJson(), Is.EqualTo(baseline.ToJson()));
         return baseline;
     }
@@ -164,6 +233,9 @@ public partial class InstallTransactionEngineTest
         Assert.That(StockArchive.ReadUnixPermissions(fs, fs.Path.Combine(root, "ordinary.bin")), Is.EqualTo(420));
         fs.File.CreateSymbolicLink(fs.Path.Combine(root, "symlink.bin"), fs.Path.Combine(root, "ordinary.bin"));
         Assert.Throws<InvalidDataException>(() => engine.ValidateControlledPath(fs.Path.Combine(root, "symlink.bin")));
+        string numberedLink = fs.Path.Combine(root, "00000000");
+        fs.File.CreateSymbolicLink(numberedLink, fs.Path.Combine(root, "missing-target.bin"));
+        Assert.Throws<InvalidDataException>(() => engine.ValidateControlledPath(numberedLink));
         string hardOriginal = fs.Path.Combine(root, "hard-original.bin");
         LinuxPut(fs, root, "hard-original.bin", "hard-link witness");
         Assert.That(LinuxFixtureLink(hardOriginal, fs.Path.Combine(root, "hard-alias.bin")), Is.Zero);
@@ -253,8 +325,18 @@ public partial class InstallTransactionEngineTest
         string game = fs.Path.Combine(root, "game");
         string source = fs.Path.Combine(root, "source");
         string pristine = fs.Path.Combine(root, "stock");
-        var oldFiles = new Dictionary<string, string> { ["game.exe"] = "owned stock", ["StreamingAssets/content.bin"] = "owned stock asset" };
-        var targetFiles = new Dictionary<string, string> { ["game.exe"] = "owned target", ["StreamingAssets/content.bin"] = "owned rebuilt asset" };
+        var oldFiles = new Dictionary<string, string>
+        {
+            ["game.exe"] = "owned stock",
+            ["StreamingAssets/content.bin"] = "owned stock asset",
+            ["StreamingAssets/removed.bin"] = "old asset for rename-only rollback"
+        };
+        var targetFiles = new Dictionary<string, string>
+        {
+            ["game.exe"] = "owned target",
+            ["StreamingAssets/content.bin"] = "owned rebuilt asset",
+            ["StreamingAssets/added.bin"] = "new source for rename-only staging"
+        };
         foreach (var file in oldFiles)
         {
             LinuxPut(fs, game, file.Key, file.Value);
@@ -271,7 +353,8 @@ public partial class InstallTransactionEngineTest
         await new StockArchive(fs, new ZipFileService(fs), availableSpace: _ => long.MaxValue).CreateAsync(pristine, backup, old);
         byte[] archiveBytes = fs.File.ReadAllBytes(backup);
         var plan = new InstallTransactionPlan(Guid.NewGuid(), game, source, fs.Path.Combine(root, "work"), old, target, old,
-            new StockBaselineFile(backup, archiveBytes.Length, LinuxHash(archiveBytes)), useChangedFileStaging: true);
+            new StockBaselineFile(backup, archiveBytes.Length, LinuxHash(archiveBytes)), useChangedFileStaging: true,
+            useMovedFileUndo: true, useOwnedSourceStaging: true);
         using var cancellation = new CancellationTokenSource();
         bool published = false;
         var engine = new InstallTransactionEngine(fs, _ => long.MaxValue, (name, after) =>
@@ -296,6 +379,7 @@ public partial class InstallTransactionEngineTest
             Assert.That(fs.File.ReadAllText(fs.Path.Combine(game, file.Key)), Is.EqualTo(file.Value));
         }
         Assert.That((int)fs.File.GetUnixFileMode(fs.Path.Combine(game, "game.exe")), Is.EqualTo(448));
+        Assert.That(fs.File.Exists(fs.Path.Combine(game, "StreamingAssets/added.bin")), Is.False);
         Assert.That(fs.File.ReadAllBytes(backup), Is.EqualTo(archiveBytes));
         Assert.That(fs.File.ReadAllText(fs.Path.Combine(game, "mods/user.txt")), Is.EqualTo("unknown user bytes"));
         fs.File.WriteAllText(fs.Path.Combine(root, "result.json"), JsonSerializer.Serialize(new
