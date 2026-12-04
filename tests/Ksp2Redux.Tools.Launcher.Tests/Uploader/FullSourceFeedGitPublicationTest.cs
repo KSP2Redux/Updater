@@ -72,7 +72,7 @@ public class FullSourceFeedGitPublicationTest
 
     private string Tip => Git(_remote, "rev-parse", $"refs/heads/{BRANCH}");
     private string BlobAt(string path) => Git(_remote, "rev-parse", $"refs/heads/{BRANCH}:{path}");
-    private GitFeedPublisher Publisher(string? token = null) => new(_remote, BRANCH, token);
+    private GitFeedPublisher Publisher(string? token = null) => new(new Uri(_remote).AbsoluteUri, BRANCH, token);
 
     private static int ResidueCount() =>
         Directory.EnumerateDirectories(Path.GetTempPath(), "ksp2redux-feed-*").Count();

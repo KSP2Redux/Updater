@@ -89,7 +89,8 @@ internal sealed class GitFeedPublisher
 
                 await RunAsync(environment, ["read-tree", baseCommit]);
                 await RunAsync(environment, ["update-index", "--add", "--cacheinfo", $"100644,{blob},{path}"]);
-                string tree = (await RunAsync(environment, ["write-tree"])).Trim();
+                // Unchanged blobs stay on the remote. The replacement blob was written above.
+                string tree = (await RunAsync(environment, ["write-tree", "--missing-ok"])).Trim();
                 var identity = new Dictionary<string, string>(environment)
                 {
                     ["GIT_AUTHOR_NAME"] = "Ksp2Redux Uploader", ["GIT_AUTHOR_EMAIL"] = "uploader@users.noreply.github.com",
