@@ -1,11 +1,13 @@
 using System.Globalization;
+using Avalonia.Headless.NUnit;
 using Ksp2Redux.Tools.Launcher.Localization;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourceInstallationServiceTest
 {
-    [Test, NonParallelizable]
+    // The shared localizer also notifies bindings from the headless UI tests.
+    [AvaloniaTest, NonParallelizable]
     public async Task DiskEstimateUsesLauncherLanguageOnScreenAndEnglishInDiagnostics()
     {
         var localization = LocalizationService.Default;
