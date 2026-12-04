@@ -98,9 +98,10 @@ if (isDeleteOnly && string.IsNullOrWhiteSpace(uploadManifest.Label))
 Console.WriteLine(
     $"Publishing {tag} to {uploadManifest.Channel} as {(uploadManifest.Prerelease ? "a prerelease" : "a release")}.");
 
+string uploadToken = uploadManifest.ResolveToken(SystemEnvironmentProvider.Instance);
 var github = new GitHubClient(new ProductHeaderValue("Ksp2Redux.Tools.Uploader"))
 {
-    Credentials = new Credentials(uploadManifest.ResolveToken(SystemEnvironmentProvider.Instance))
+    Credentials = new Credentials(uploadToken)
 };
 // Octokit enforces separate client and request timeouts. Keep both limits aligned for large uploads.
 github.SetRequestTimeout(TimeSpan.FromSeconds(600));
@@ -136,6 +137,13 @@ try
                    ?? throw new InvalidDataException("Failed to parse the existing release manifest.");
     uploadManifest.ValidateFeedDestination(feedJson);
     string? preparedSourceFeed = fullSource?.PrepareFeed(feedJson, uploadManifest.RetainBetaReleases, uploadManifest.File);
+    // The rolling internal feed outgrew the GitHub Contents and Blob APIs, so it travels by Git push. Check Git and
+    // the branch before any release asset is published.
+    GitFeedPublisher? gitFeed = fullSource is not null && FullSourceUpload.UsesGitFeedPublication(uploadManifest.Channel, uploadManifest.File)
+        ? new GitFeedPublisher(GitFeedPublisher.GitHubRemote(repoOwner, repoName), uploadManifest.Branch, uploadToken)
+        : null;
+    if (gitFeed is not null)
+        await gitFeed.PreflightAsync();
     var additions = new List<ReleasePatch>();
     Release? release = null;
     List<ReleaseAsset> existingAssets = [];
@@ -292,7 +300,13 @@ try
     uploadManifest.ValidateFeedDestination(feedJson);
     string message = isDeleteOnly ? $"Cleanup for label {uploadManifest.Label}" : $"Update for release {uploadManifest.Version}";
     string feedCommit;
-    if (feedFile is null)
+    if (gitFeed is not null)
+    {
+        ReleaseManifestValidator.RequireRecipeFeedPath(uploadManifest.File);
+        feedCommit = await gitFeed.PublishAsync(uploadManifest.File, new UTF8Encoding(false).GetBytes(feedContent),
+            feedFile?.Sha, message);
+    }
+    else if (feedFile is null)
     {
         ReleaseManifestValidator.RequireRecipeFeedPath(uploadManifest.File);
         var created = await github.Repository.Content.CreateFile(repoOwner, repoName, uploadManifest.File,

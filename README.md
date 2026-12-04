@@ -87,6 +87,15 @@ dotnet build          # build everything
 dotnet test           # run the test suite
 ```
 
+The uploader publishes the private rolling `internal` feed `Manifest.Develop.v3.json` with a
+Git push over HTTPS. This supports feeds larger than the GitHub Contents API accepts.
+The uploader needs `git` on the PATH and checks it and the branch before any
+release asset is uploaded. The push is a normal fast-forward of one commit that changes
+only the feed. It fails if the feed changed since the uploader read it, and it retries on
+a moved branch so unrelated commits stay. When the feed would pass the launcher's 64 MiB
+limit, the oldest entries leave the feed, as few as needed. The entry being published is
+never removed and the entry before it goes last. Hosted release assets stay.
+
 For Windows full-source releases, the uploader's `prepare-full-source` command accepts an
 optional `updateSources` array in its publication options. Each entry has a `root` for
 the frozen prior player and a `manifest` for the canonical target contract published
