@@ -16,11 +16,11 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
         InstallsSetSettings settings,
         CancellationToken cancellationToken)
     {
-        if (settings is { Path: null, Arguments: null, ClearArguments: false, GraphicsJobs: null, SteamLaunch: null, SteamAppId: null })
+        if (settings is { Path: null, Arguments: null, ClearArguments: false, GraphicsJobs: null, SteamLaunch: null, SteamAppId: null, KeepStockBackup: null, StockSource: null })
         {
             return Task.FromResult(context.Output.Fail(
                 ExitCode.USAGE_ERROR,
-                "Nothing to change. Pass at least one of --path, --args, --clear-args, --graphics-jobs, --steam-launch or --steam-app-id."));
+                "Nothing to change. Pass at least one of --path, --args, --clear-args, --graphics-jobs, --steam-launch, --steam-app-id, --keep-stock-backup or --stock-source."));
         }
 
         if (settings is { ClearArguments: true, Arguments: not null })
@@ -31,9 +31,10 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
         var arguments = settings.ClearArguments ? "" : settings.Arguments?.Trim();
 
         if (!CliSwitch.TryParse(settings.GraphicsJobs, out var graphicsJobs)
-            || !CliSwitch.TryParse(settings.SteamLaunch, out var steamLaunch))
+            || !CliSwitch.TryParse(settings.SteamLaunch, out var steamLaunch)
+            || !CliSwitch.TryParse(settings.KeepStockBackup, out var keepStockBackup))
         {
-            return Task.FromResult(context.Output.Fail(ExitCode.USAGE_ERROR, "--graphics-jobs and --steam-launch take on or off."));
+            return Task.FromResult(context.Output.Fail(ExitCode.USAGE_ERROR, "--graphics-jobs, --steam-launch and --keep-stock-backup take on or off."));
         }
 
         var steamAppId = settings.SteamAppId?.Trim();
@@ -56,6 +57,14 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
             {
                 return Task.FromResult(context.Output.Fail(ExitCode.INSTALL_NOT_FOUND, $"{exePath} is not a KSP2 install."));
             }
+        }
+
+        string? stockSource = null;
+        if (settings.StockSource is { } folder)
+        {
+            if (string.IsNullOrWhiteSpace(folder) || !context.FileSystem.Directory.Exists(folder))
+                return Task.FromResult(context.Output.Fail(ExitCode.USAGE_ERROR, "Choose an existing stock game folder."));
+            stockSource = context.FileSystem.Path.GetFullPath(folder);
         }
 
         var service = context.InstallService;
@@ -84,12 +93,16 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
             entry.SteamAppId = steamAppId;
         }
 
+        if (keepStockBackup is { } keep) entry.KeepStockBackup = keep;
+        if (stockSource is not null) entry.StockSourceFolder = stockSource;
         service.NotifyInstallChanged(entry.Id);
 
         if (!context.ConfigPersisted(config => config.Ksp2Installs.Any(e =>
                 e.Id == entry.Id
                 && (exePath is null || e.ExePath == exePath)
                 && (graphicsJobs is null || e.DisableGraphicsJobs == !graphicsJobs)
+                && (keepStockBackup is null || e.KeepStockBackup == keepStockBackup)
+                && (stockSource is null || e.StockSourceFolder == stockSource)
                 && (arguments is null || e.LaunchArguments == arguments)
                 && (steamLaunch is null || e.LaunchThroughSteam == steamLaunch)
                 && (steamAppId is null || e.SteamAppId == steamAppId))))
@@ -113,6 +126,8 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
                 exePath = entry.ExePath,
                 launchArguments = entry.LaunchArguments,
                 graphicsJobs = !entry.DisableGraphicsJobs,
+                keepStockBackup = entry.KeepStockBackup,
+                stockSource = entry.StockSourceFolder,
                 steamLaunch = entry.LaunchThroughSteam,
                 steamAppId = entry.SteamAppId,
             },

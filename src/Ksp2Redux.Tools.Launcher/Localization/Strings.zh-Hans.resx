@@ -962,16 +962,16 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>安装/更新计划已生成，共包含{0}个步骤。</value>
   </data>
   <data name="Install.Step.Uninstall" xml:space="preserve">
-    <value>步骤{0}：正在卸载KSP2 Redux</value>
+    <value>第 {0} 步，共 {1} 步 — 卸载 KSP2 Redux。</value>
   </data>
   <data name="Install.Step.RevertToStock" xml:space="preserve">
-    <value>步骤{0}：恢复为原版安装</value>
+    <value>第 {0} 步，共 {1} 步 — 根据需要还原原版游戏文件。</value>
   </data>
   <data name="Install.Step.Prepatch" xml:space="preserve">
-    <value>步骤{0}：从原版准备打补丁</value>
+    <value>第 {0} 步，共 {1} 步 — 准备为原版游戏应用 Redux 补丁。</value>
   </data>
   <data name="Install.Step.ApplyPatchFile" xml:space="preserve">
-    <value>步骤{0}：{1}</value>
+    <value>第 {0} 步，共 {2} 步 — {1}</value>
   </data>
   <data name="Plan.ApplyingPatchFile" xml:space="preserve">
     <value>正在应用补丁，位于：{0}</value>
@@ -1019,7 +1019,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>无法向Redux安装应用预补丁</value>
   </data>
   <data name="Install.CleaningPatch" xml:space="preserve">
-    <value>正在清理已下载的补丁{0}</value>
+    <value>补丁已应用。正在删除下载的补丁文件...</value>
   </data>
   <data name="Install.PatchDeleteFailed" xml:space="preserve">
     <value>无法删除补丁{0}：{1}</value>
@@ -1046,19 +1046,19 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>无法确定可用的下载和重建存储空间，已跳过该预检。</value>
   </data>
   <data name="Install.Disk.Download.NotEnough" xml:space="preserve">
-    <value>下载和重建存储所需的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请腾出一些空间然后重试。</value>
+    <value>下载和重建存储所需的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请再腾出至少{2}的空间，然后重试。</value>
   </data>
   <data name="Install.Disk.Temporary.Unknown" xml:space="preserve">
     <value>无法确定可用的系统临时存储空间，已跳过该预检。</value>
   </data>
   <data name="Install.Disk.Temporary.NotEnough" xml:space="preserve">
-    <value>系统临时存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请腾出一些空间然后重试。</value>
+    <value>系统临时存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请再腾出至少{2}的空间，然后重试。</value>
   </data>
   <data name="Install.Disk.Install.Unknown" xml:space="preserve">
     <value>无法确定可用的安装存储空间，已跳过该预检。</value>
   </data>
   <data name="Install.Disk.Install.NotEnough" xml:space="preserve">
-    <value>安装存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请腾出一些空间然后重试。</value>
+    <value>安装存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请再腾出至少{2}的空间，然后重试。</value>
   </data>
   <data name="Download.UsingCached" xml:space="preserve">
     <value>正在使用{0}的已验证缓存补丁。</value>
@@ -1070,10 +1070,10 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>正在下载{0}的旧版补丁。</value>
   </data>
   <data name="Download.Parts" xml:space="preserve">
-    <value>正在从{2}下载补丁{1}的{0}个部分。</value>
+    <value>正在分 {0} 部分下载补丁...</value>
   </data>
   <data name="Download.Reconstructed" xml:space="preserve">
-    <value>补丁{0}已重建并校验完毕。</value>
+    <value>补丁已下载并验证。</value>
   </data>
   <data name="Download.CouldNotDownload" xml:space="preserve">
     <value>无法从{0}下载已验证的补丁部分。</value>
@@ -1099,8 +1099,68 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Bundles.StillUnreverted" xml:space="preserve">
     <value>即使在恢复Steam的副本后，仍有{0}个已转换的着色器引用无法还原，第一个位于{1}。</value>
   </data>
-  <data name="Bundles.ApplySummary" xml:space="preserve">
-    <value>包体转换：写入{0}项修改，{1}项已应用，写入{2}个包体副本，{3}个已是最新，{4}个已移除，写入{5}个纹理覆盖，{6}个已是最新，{7}个已移除。</value>
+  <data name="Bundles.UpToDate" xml:space="preserve">
+    <value>游戏图形已是最新状态。</value>
+  </data>
+  <data name="Bundles.Updated" xml:space="preserve">
+    <value>已更新游戏图形，包括{0}。</value>
+  </data>
+  <data name="Bundles.Pair" xml:space="preserve">
+    <value>{0}和{1}</value>
+  </data>
+  <data name="Bundles.Last" xml:space="preserve">
+    <value>{0}和{1}</value>
+  </data>
+  <data name="Bundles.List" xml:space="preserve">
+    <value>{0}、{1}</value>
+  </data>
+  <data name="Bundles.Count.EditsWritten" xml:space="preserve">
+    <value>{0:N0} 处修改</value>
+  </data>
+  <data name="Bundles.Count.EditsWrittenOne" xml:space="preserve">
+    <value>{0:N0} 处修改</value>
+  </data>
+  <data name="Bundles.Count.CopiesWritten" xml:space="preserve">
+    <value>{0:N0} 个已转换的资源包</value>
+  </data>
+  <data name="Bundles.Count.CopiesWrittenOne" xml:space="preserve">
+    <value>{0:N0} 个已转换的资源包</value>
+  </data>
+  <data name="Bundles.Count.OverlaysWritten" xml:space="preserve">
+    <value>{0:N0} 个纹理覆盖层</value>
+  </data>
+  <data name="Bundles.Count.OverlaysWrittenOne" xml:space="preserve">
+    <value>{0:N0} 个纹理覆盖层</value>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyApplied" xml:space="preserve">
+    <value>{0:N0} 处已应用的修改</value>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyAppliedOne" xml:space="preserve">
+    <value>{0:N0} 处已应用的修改</value>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDate" xml:space="preserve">
+    <value>{0:N0} 个无需更改的资源包</value>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDateOne" xml:space="preserve">
+    <value>{0:N0} 个无需更改的资源包</value>
+  </data>
+  <data name="Bundles.Count.CopiesDeleted" xml:space="preserve">
+    <value>{0:N0} 个已删除的资源包</value>
+  </data>
+  <data name="Bundles.Count.CopiesDeletedOne" xml:space="preserve">
+    <value>{0:N0} 个已删除的资源包</value>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDate" xml:space="preserve">
+    <value>{0:N0} 个无需更改的覆盖层</value>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDateOne" xml:space="preserve">
+    <value>{0:N0} 个无需更改的覆盖层</value>
+  </data>
+  <data name="Bundles.Count.OverlaysDeleted" xml:space="preserve">
+    <value>{0:N0} 个已删除的覆盖层</value>
+  </data>
+  <data name="Bundles.Count.OverlaysDeletedOne" xml:space="preserve">
+    <value>{0:N0} 个已删除的覆盖层</value>
   </data>
   <data name="Bundles.LeftAlone" xml:space="preserve">
     <value>若不作处理，{0}在偏移量{1}处包含意外的字节。</value>
@@ -1152,9 +1212,6 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Bundles.PutBack" xml:space="preserve">
     <value>已放回{0}个原版资产包的Steam副本。</value>
-  </data>
-  <data name="Sidebar.RepairButton" xml:space="preserve">
-    <value>修复至所选版本</value>
   </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <value>Redux已卸载，但游戏文件与原版文件不一致。请运行Steam的“验证游戏文件的完整性”或Epic的“验证”，然后重试。未下载任何原版文件。</value>

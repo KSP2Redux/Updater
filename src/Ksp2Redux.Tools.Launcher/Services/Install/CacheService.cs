@@ -10,7 +10,7 @@ public interface ICacheService
     List<string> IgnoredDirectories { get; }
     void RecursivelyCreateCache(string directory);
     void AddFolder(IZipArchive archive, string directory, string prefix);
-    void RecursivelyRestoreCache(string directory, bool isForRepatch=false);
+    void RecursivelyRestoreCache(string directory, bool isForRepatch=false, bool keepConfig=false);
 }
 
 public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService,
@@ -84,8 +84,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         }
     }
     
-    // If isForRepatch is true, then the Redux/Config folder is saved, and 
-    public void RecursivelyRestoreCache(string directory, bool isForRepatch=false)
+    public void RecursivelyRestoreCache(string directory, bool isForRepatch=false, bool keepConfig=false)
     {
         installationStateService.EnsureLegacyMutationAllowed(directory);
         if (!fileSystem.File.Exists(fileSystem.Path.Combine(directory, "uninstall.zip")))
@@ -93,6 +92,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             throw new CacheRestoreException(directory, "uninstall.zip");
         }
 
+        string[] keep = isForRepatch ? [.. SavedDirectories] : keepConfig ? ["Redux/Config"] : [];
         using (var zipFile = zipFileService.OpenRead(fileSystem.Path.Combine(directory, "uninstall.zip")))
         {
             // The game folder is emptied before the snapshot is extracted, so a damaged entry found mid-extract would
@@ -103,8 +103,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 stream.CopyTo(Stream.Null);
             }
 
-            // A restore that crashed leaves its UninstallTemp behind. Its copies go back where the install has none;
-            // where the install has its own again, that one is in use and wins.
+            // A repatch retry keeps directories already back in use. During migration the live
+            // config may have just been extracted from the old snapshot, so prefer the parked copy.
             var leftoverTemp = fileSystem.Path.Combine(directory, "UninstallTemp");
             if (fileSystem.Directory.Exists(leftoverTemp))
             {
@@ -112,19 +112,18 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 {
                     var leftover = fileSystem.Path.Combine(leftoverTemp, dir);
                     var live = fileSystem.Path.Combine(directory, dir);
-                    if (fileSystem.Directory.Exists(leftover) && !fileSystem.Directory.Exists(live))
+                    if (fileSystem.Directory.Exists(leftover) && (!fileSystem.Directory.Exists(live) || (keepConfig && dir == "Redux/Config")))
                     {
-                        fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(live)!);
-                        fileSystem.Directory.Move(leftover, live);
+                        RestoreSavedDirectory(leftover, live);
                     }
                 }
                 fileSystem.Directory.Delete(leftoverTemp, true);
             }
 
-            if (isForRepatch)
+            if (keep.Length != 0)
             {
                 fileSystem.Directory.CreateDirectory(fileSystem.Path.Combine(directory, "UninstallTemp"));
-                foreach (var dir in SavedDirectories)
+                foreach (var dir in keep)
                 {
                     if (fileSystem.Directory.Exists(fileSystem.Path.Combine(directory, dir)))
                     {
@@ -156,26 +155,27 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             zipFileService.ExtractToDirectory(zipFile, directory, true);
         }
         
-        if (!isForRepatch)
+        if (keep.Length != 0)
         {
-            fileSystem.File.Delete(fileSystem.Path.Combine(directory, "uninstall.zip"));
-        }
-        else
-        {
-            foreach (var dir in SavedDirectories)
+            foreach (string dir in keep)
             {
-                if (fileSystem.Directory.Exists(fileSystem.Path.Combine(directory, "UninstallTemp", dir)))
-                {
-                    var parentDirectory = fileSystem.DirectoryInfo.New(fileSystem.Path.Combine(directory, dir)).Parent!;
-                    if (!parentDirectory.Exists)
-                    {
-                        parentDirectory.Create();
-                    }
-                    fileSystem.Directory.Move(fileSystem.Path.Combine(directory, "UninstallTemp", dir), fileSystem.Path.Combine(directory, dir));
-                }
+                string saved = fileSystem.Path.Combine(directory, "UninstallTemp", dir);
+                if (fileSystem.Directory.Exists(saved))
+                    RestoreSavedDirectory(saved, fileSystem.Path.Combine(directory, dir));
             }
             fileSystem.Directory.Delete(fileSystem.Path.Combine(directory, "UninstallTemp"), true);
         }
+        if (!isForRepatch)
+            fileSystem.File.Delete(fileSystem.Path.Combine(directory, "uninstall.zip"));
+    }
+
+    // Restore the whole settings directory so files the player deleted stay deleted.
+    private void RestoreSavedDirectory(string saved, string live)
+    {
+        fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(live)!);
+        if (fileSystem.Directory.Exists(live))
+            fileSystem.Directory.Delete(live, true);
+        fileSystem.Directory.Move(saved, live);
     }
 
     private bool ClearOutFolder(string dir, string prefix="")

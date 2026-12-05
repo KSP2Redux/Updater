@@ -19,14 +19,16 @@ public static class CliProgressDisplay
     /// The work to run, given a log callback, a downloaded and total bytes callback, and a current
     /// and total step callback.
     /// </param>
+    /// <param name="showPlainCounters">Whether byte and step callbacks should also write plain text.</param>
     /// <returns>A task that completes when <paramref name="apply" /> does.</returns>
     public static Task RunAsync(
         CliOutput output,
-        Func<Action<string>, Action<long, long>, Action<int, int>, Task> apply)
+        Func<Action<string>, Action<long, long>, Action<int, int>, Task> apply,
+        bool showPlainCounters = true)
     {
         return output.Capabilities.CanAnimate
             ? RunAnimatedAsync(output, apply)
-            : RunPlainAsync(output, apply);
+            : showPlainCounters ? RunPlainAsync(output, apply) : apply(output.Progress, (_, _) => { }, (_, _) => { });
     }
 
     // Byte level progress arrives every 100ms from the downloader, which is far too chatty for a

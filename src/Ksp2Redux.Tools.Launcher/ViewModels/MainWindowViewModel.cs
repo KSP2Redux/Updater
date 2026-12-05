@@ -52,6 +52,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public SettingsTabViewModel SettingsTab { get; }
 
     public Shared.NewsCollectionViewModel NewsCollectionViewModel { get; }
+    internal Task StartupInitialization { get; }
 
     [ObservableProperty]
     public partial int CurrentTab { get; set; }
@@ -129,7 +130,7 @@ public partial class MainWindowViewModel : ViewModelBase
         };
         UpdateContentPanelVisible();
 
-        _ = InitializeAsync().ContinueWith(HandleInitializeFailure);
+        StartupInitialization = InitializeAsync().ContinueWith(HandleInitializeFailure);
 
         var timer = new DispatcherTimer
         {

@@ -33,9 +33,12 @@ public partial class SteamDownloadViewModel : ViewModelBase
     private const string CONNECTING_STAGE = "Connecting";
     private const string STOPPED_STAGE = "Stopped";
 
+    private readonly bool _registerInstall;
+
     public SteamDownloadViewModel(string targetDirectory, ISteamDepotDownloader downloader, IKsp2InstallService installService,
-        IFileSystem fileSystem, ILogService log, ILocalizationService localization)
+        IFileSystem fileSystem, ILogService log, ILocalizationService localization, bool registerInstall = true)
     {
+        _registerInstall = registerInstall;
         TargetDirectory = targetDirectory;
         _downloader = downloader;
         _installService = installService;
@@ -93,6 +96,11 @@ public partial class SteamDownloadViewModel : ViewModelBase
                     .ToException(message => new InvalidDataException(message));
             }
 
+            if (!_registerInstall)
+            {
+                Completed?.Invoke(this, exePath);
+                return;
+            }
             var existing = _installService.Entries.FirstOrDefault(e => string.Equals(e.ExePath, exePath, StringComparison.Ordinal));
             if (existing is null)
             {

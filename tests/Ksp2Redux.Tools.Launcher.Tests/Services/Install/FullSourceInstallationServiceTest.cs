@@ -36,10 +36,10 @@ public partial class FullSourceInstallationServiceTest
         internal Mock<IGameProcessService> GameProcesses { get; } = new();
 
         internal FullSourceInstallationService Service(Action<string, bool>? fault = null,
-            Action<string, bool>? engineFault = null, IBootConfigSettingsService? bootConfig = null) => new(Fs, Configuration, new ZipFileService(Fs), Space,
+            Action<string, bool>? engineFault = null, IBootConfigSettingsService? bootConfig = null, InstallCleanupQueue? cleanup = null) => new(Fs, Configuration, new ZipFileService(Fs), Space,
                 Preparation.Object, Os, Mock.Of<ILogService>(), GameProcesses.Object, new InstallFileLockService(Fs, Os), fault,
                 new InstallTransactionEngine(Fs, Space.GetAvailableFreeSpace, engineFault,
-                    Fs is MockFileSystem ? _ => { } : null), bootConfig);
+                    Fs is MockFileSystem ? _ => { } : null), bootConfig, cleanup);
 
         internal string Head => Fs.Path.Combine(Storage, "full-source-v1", Entry.Id.ToString("N"), "installation.json");
         internal string Archive => Fs.Path.Combine(Install, "uninstall.zip");
@@ -143,7 +143,11 @@ public partial class FullSourceInstallationServiceTest
         var verifier = new Mock<IFullSourcePreparationService>(MockBehavior.Strict);
         verifier.Setup(service => service.VerifyTargetAsync(It.IsAny<FullSourcePreparedTarget>(), It.IsAny<CancellationToken>()))
             .Returns((FullSourcePreparedTarget candidate, CancellationToken _) =>
-                candidate == target2 || candidate == target3 ? Task.CompletedTask : Task.FromException(new InvalidDataException("Independent test authority rejects target.")));
+            {
+                var prepared = candidate with { MayConsumeSource = false };
+                return prepared == target2 || prepared == target3
+                    ? Task.CompletedTask : Task.FromException(new InvalidDataException("Independent test authority rejects target."));
+            });
         verifier.Setup(service => service.VerifyStockAsync(It.IsAny<FullSourceStockPreparation>(), It.IsAny<CancellationToken>()))
             .Returns((FullSourceStockPreparation candidate, CancellationToken _) =>
                 candidate == preparation ? Task.CompletedTask : Task.FromException(new InvalidDataException("Independent test authority rejects stock.")));
@@ -199,6 +203,54 @@ public partial class FullSourceInstallationServiceTest
         }
         Assert.That(status.Generation.Files.Any(file => file.Path is RETAINED or UNKNOWN), Is.False);
         Preserved(fixture);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task OmniSwitchReusesTheOwnedFilePreflight(bool downgrade)
+    {
+        Fixture fixture = Create();
+        var installed = downgrade ? fixture.Target3 : fixture.Target2;
+        var target = downgrade ? fixture.Target2 : fixture.Target3;
+        await Apply(fixture, target: installed);
+        var stats = ((MockFileSystem)fixture.Fs).Statistics.FileStream;
+        string bundle = At(fixture.Fs, fixture.Install, BUNDLE);
+        int Reads() => stats[bundle].Methods.Count(method => method.Name is "Read" or "ReadAsync");
+        int beforeEngine = -1;
+        int beforeStaging = -1;
+        var service = fixture.Service((name, after) =>
+        {
+            if (name == "engine-apply" && !after)
+                beforeEngine = Reads();
+        }, (name, after) =>
+        {
+            if (name == "create-work" && !after)
+                beforeStaging = Reads();
+        });
+
+        var switched = await Apply(fixture, service, target, initial: false);
+        Assert.That(beforeEngine, Is.Positive);
+        Assert.That(beforeStaging, Is.EqualTo(beforeEngine), "The engine reread the installed bundle before staging.");
+        Assert.That(switched.Release, Is.EqualTo(target.Identity));
+        Generation(fixture, switched);
+    }
+
+    [Test]
+    public async Task OmniSwitchRejectsChangesDuringStagingBeforeWritingGameFiles()
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        const string changed = "full source streaming generation TWO";
+        Assert.That(changed.Length, Is.EqualTo(fixture.Fs.FileInfo.New(At(fixture.Fs, fixture.Install, BUNDLE)).Length));
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await fixture.Service().ApplyAsync(fixture.Entry.Id, fixture.Target3, null, false, message =>
+            {
+                if (message.StartsWith("Transaction staging complete", StringComparison.Ordinal))
+                    Put(fixture.Fs, fixture.Install, BUNDLE, changed);
+            }, CancellationToken.None));
+        Assert.That(failure!.Message, Does.Contain("content.bundle"));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo(changed));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "added.bin")), Is.EqualTo("generation two addition"));
     }
 
     /// <summary>
@@ -291,7 +343,8 @@ public partial class FullSourceInstallationServiceTest
         byte[] archive = fixture.Fs.File.ReadAllBytes(fixture.Archive);
         Put(fixture.Fs, fixture.Install, BUNDLE, "changed owned bytes requiring undo");
         fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, "added.bin"));
-        await Assert.ThrowsAsync<InvalidDataException>(async () => await Apply(fixture, initial: false));
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await Apply(fixture, initial: false));
+        Assert.That(FullSourceInstallationService.IsManagedFileMismatch(failure!), Is.True);
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo("changed owned bytes requiring undo"));
         FullSourceInstallationStatus repaired = await Apply(fixture, initial: false, repair: true);
         Generation(fixture, repaired);
@@ -318,7 +371,7 @@ public partial class FullSourceInstallationServiceTest
                 throw new IOException("Repair process loss after mutation");
             }
         });
-        await Assert.ThrowsAsync<IOException>(async () => await Apply(fixture, service, fixture.Target3, false, true));
+        await Assert.ThrowsAsync<IOException>(async () => await Apply(fixture, service, fixture.Target2, false, true));
         FullSourceInstallationStatus status = fixture.Service().Reconcile(fixture.Entry.Id)!;
         Assert.That(status.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
         Assert.That(status.Release, Is.EqualTo(fixture.Target2.Identity));

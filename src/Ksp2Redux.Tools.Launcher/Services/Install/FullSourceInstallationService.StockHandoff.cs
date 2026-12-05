@@ -2,6 +2,7 @@ using System.IO.Abstractions;
 using System.Text;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -11,10 +12,36 @@ public partial class FullSourceInstallationService
     private const string RELEASED_STOCK_HEAD_SUFFIX = "-released-stock.json";
 
     /// <inheritdoc />
-    public async Task<FullSourceInstallationStatus> UninstallToStockAsync(Guid installationId, Action<string> log,
+    public (long SnapshotDelta, long InstallGrowth) EstimateStockHandoff(Guid installationId, string root,
+        IReadOnlyList<string> ignoredDirectories)
+    {
+        var entry = Entry(installationId, root);
+        using var lease = Lock(entry);
+        Catalog catalog = ReadPublished(entry);
+        var stock = Manifest(catalog.Stock);
+        var current = Manifest(catalog.Ownership);
+        var excluded = ignoredDirectories.Select(path => path.Replace('\\', '/') + "/").ToArray();
+        var retained = catalog.RetainedFiles.ToHashSet(StringComparer.Ordinal);
+        long IncludedBytes(IEnumerable<StockBaselineFile> files) =>
+            files.Where(file => !excluded.Any(prefix => file.Path.StartsWith(prefix, StringComparison.Ordinal)))
+                .Sum(file => file.Length);
+        var stockOwned = stock.Files.Where(file => !retained.Contains(file.Path)).ToArray();
+        return (IncludedBytes(stockOwned) - IncludedBytes(current.Files),
+            Math.Max(0, stockOwned.Sum(file => file.Length) - current.TotalBytes));
+    }
+
+    /// <inheritdoc />
+    public Task<FullSourceInstallationStatus> UninstallToStockAsync(Guid installationId, Action<string> log,
+        CancellationToken ct, string expectedInstallRoot) =>
+        UninstallToStockWithMessagesAsync(installationId, message => log(message.English), ct, expectedInstallRoot);
+
+    internal async Task<FullSourceInstallationStatus> UninstallToStockWithMessagesAsync(Guid installationId, Action<LogMessage> log,
         CancellationToken ct, string expectedInstallRoot)
     {
         EnsureSupported();
+        using var qos = InstallQualityOfService.Acquire(_log);
+        if (_cleanup is not null)
+            await _cleanup.ForInstallation(installationId).WaitAsync(ct).ConfigureAwait(false);
         Ksp2InstallEntry entry = Entry(installationId, expectedInstallRoot);
         using FileSystemStream lease = Lock(entry);
         EnsureMutationAllowed(entry);
@@ -38,25 +65,25 @@ public partial class FullSourceInstallationService
             throw new IOException("An active transaction prevents stock handoff recovery. Evidence retained.");
 
         EnsureMutationAllowed(entry);
-        return FinishStockHandoffLocked(entry, catalog, message => _log.Info(message), CancellationToken.None);
+        return FinishStockHandoffLocked(entry, catalog, message => _log.Info(message.English), CancellationToken.None);
     }
 
     private FullSourceInstallationStatus FinishStockHandoffLocked(Ksp2InstallEntry entry, Catalog catalog,
-        Action<string> log, CancellationToken ct)
+        Action<LogMessage> log, CancellationToken ct)
     {
-        StockBaselineFile archive = RequireCompletedStockRestoration(entry, catalog);
+        StockBaselineFile? archive = RequireCompletedStockRestoration(entry, catalog);
         string root = Root(entry);
         if (Exists(At(root, StockBaselineManifest.MANIFEST_PATH)))
             throw new InvalidDataException("The game folder contains unexpected full-source backup metadata. All files were preserved.");
         VerifyTree(root, Manifest(catalog.Stock), ct);
 
         string retainedArchive = ReleasedStockArchivePath(entry, catalog.Stock);
-        string retiredHead = ReleasedStockHeadPath(entry, catalog.Stock);
+        string retiredHead = ReleasedStockHeadPath(entry, catalog.Stock, catalog.BackupOmitted);
         _engine.ValidateControlledPath(retainedArchive);
         _engine.ValidateControlledPath(retiredHead);
-        Catalog? previousRelease = ReadReleasedStockHead(entry, catalog.Stock);
-        bool archiveInGame = Exists(archive.Path);
-        if (archiveInGame == Exists(retainedArchive))
+        Catalog? previousRelease = ReadReleasedStockHead(entry, catalog.Stock, catalog.BackupOmitted);
+        bool archiveInGame = archive is not null && Exists(archive.Path);
+        if (archive is not null && archiveInGame == Exists(retainedArchive))
             throw new IOException("Stock handoff found missing or conflicting backup evidence. All files were preserved.");
 
         var configured = _configuration.Config.Ksp2Installs.Single(candidate => candidate.Id == entry.Id);
@@ -65,19 +92,19 @@ public partial class FullSourceInstallationService
             configured.BootConfigOriginals.Count != 0 || configured.BootConfigReleaseSettings is not null)
         {
             if (!TryRestoreStockBootConfigLocked(entry, catalog, settings ?? new Dictionary<string, string>()))
-                throw new IOException("Stock boot settings could not be restored. Retry Uninstall Redux to finish.");
+                throw Loc.Message("Install.Restore.BootSettingsFailed").ToException(message => new IOException(message));
             catalog = catalog with { StockBootConfigRestore = null };
         }
         if (!_configuration.TrySave())
-            throw new IOException("Stock installation settings could not be saved. Retry Uninstall Redux to finish.");
+            throw Loc.Message("Install.Restore.SaveStockSettingsFailed").ToException(message => new IOException(message));
 
-        if (archiveInGame && _os.IsWindows() && RetireCompletedPayloadsLocked(entry, ct))
+        if (archiveInGame && CanRetirePayloads && RetireCompletedPayloadsLocked(entry, ct))
             catalog = catalog with { RetentionPolicy = RETENTION };
 
         EnsureMutationAllowed(entry);
         ct.ThrowIfCancellationRequested();
         string head = HeadPath(entry);
-        if (archiveInGame)
+        if (archive is not null && archiveInGame)
         {
             StockArchive.CreateDirectory(_fs, StorageRoot(entry));
             Boundary("release-stock-backup", () =>
@@ -92,56 +119,64 @@ public partial class FullSourceInstallationService
         // A retry finds the moved archive at the path for this exact stock contract.
         Boundary("release-stock-catalog", () =>
         {
-            RequireBackupPin(archive with { Path = retainedArchive }, ct);
+            if (archive is not null)
+                RequireBackupPin(archive with { Path = retainedArchive }, ct);
             _engine.ValidateControlledPath(head);
             RequirePublishedBytes(head, catalog);
             ct.ThrowIfCancellationRequested();
-            if (Exists(archive.Path))
+            if (Exists(_fs.Path.Combine(root, "uninstall.zip")))
                 throw new IOException("The live backup path was recreated during stock handoff. All files were preserved.");
             if (previousRelease is not null)
                 RequirePublishedBytes(retiredHead, previousRelease);
             StockArchive.PublishFile(_fs, head, retiredHead, overwrite: previousRelease is not null);
         });
-        log("Stock KSP2 is ready. An older Redux build can now be installed normally.");
+        log(Loc.Message("Install.Restore.ReadyForLegacy"));
         return Status(catalog, null);
     }
 
-    private StockBaselineFile RequireCompletedStockRestoration(Ksp2InstallEntry entry, Catalog catalog)
+    private StockBaselineFile? RequireCompletedStockRestoration(Ksp2InstallEntry entry, Catalog catalog)
     {
         if (catalog.Pending is not null || catalog.Release is not null || catalog.LastResult != InstallTransactionResult.Committed ||
-            catalog.LastTransaction is not { } id || id == Guid.Empty || catalog.Archive is not { } archive)
+            catalog.LastTransaction is not { } id || id == Guid.Empty || (catalog.Archive is null) != catalog.BackupOmitted)
             throw new InvalidDataException("The stock restoration did not finish. Recovery evidence was preserved.");
 
         Operation restoration = Read<Operation>(OperationPath(entry, id));
         if (restoration.FormatVersion != FORMAT_VERSION || restoration.TransactionId != id ||
             restoration.InstallationId != entry.Id || restoration.InstallRoot != catalog.InstallRoot ||
             restoration.Phase != "terminal" || restoration.Result != InstallTransactionResult.Committed ||
-            restoration.Release is not null || restoration.Archive != archive || restoration.Target is null ||
+            restoration.Release is not null || restoration.Archive != catalog.Archive || restoration.BackupOmitted != catalog.BackupOmitted || restoration.Target is null ||
             !NormalizeContract(restoration.Target).SequenceEqual(catalog.Stock))
             throw new InvalidDataException("The published stock generation does not match its completed restoration.");
-        return archive;
+        return catalog.Archive;
     }
 
     private string ReleasedStockArchivePath(Ksp2InstallEntry entry, byte[] stock) =>
-        _fs.Path.Combine(StorageRoot(entry), $"{ReleasedStockKey(entry, stock)}-released-stock.zip");
+        _fs.Path.Combine(StorageRoot(entry), ReleasedStockArchiveName(Root(entry), stock, _os.IsWindows()));
 
-    private string ReleasedStockHeadPath(Ksp2InstallEntry entry, byte[] stock) =>
-        _fs.Path.Combine(CatalogRoot(entry), $"{ReleasedStockKey(entry, stock)}{RELEASED_STOCK_HEAD_SUFFIX}");
+    internal static string ReleasedStockArchiveName(string root, byte[] stock, bool windows) =>
+        $"{ReleasedStockKey(root, stock, windows)}-released-stock.zip";
 
-    private string ReleasedStockKey(Ksp2InstallEntry entry, byte[] stock)
+    private string ReleasedStockHeadPath(Ksp2InstallEntry entry, byte[] stock, bool backupOmitted = false) =>
+        _fs.Path.Combine(CatalogRoot(entry), $"{ReleasedStockKey(entry, stock)}{(backupOmitted ? "-external" : "")}{RELEASED_STOCK_HEAD_SUFFIX}");
+
+    private string ReleasedStockKey(Ksp2InstallEntry entry, byte[] stock) =>
+        ReleasedStockKey(Root(entry), stock, _os.IsWindows());
+
+    private static string ReleasedStockKey(string root, byte[] stock, bool windows)
     {
-        string root = Root(entry);
-        string keyRoot = _os.IsWindows() ? root.ToUpperInvariant() : root;
+        string keyRoot = windows ? root.ToUpperInvariant() : root;
         return Digest(Encoding.UTF8.GetBytes($"{keyRoot}\0{Digest(stock)}"));
     }
 
-    private Catalog? ReadReleasedStockHead(Ksp2InstallEntry entry, byte[] stock)
+    private Catalog? ReadReleasedStockHead(Ksp2InstallEntry entry, byte[] stock, bool backupOmitted = false)
     {
-        string path = ReleasedStockHeadPath(entry, stock);
+        string path = ReleasedStockHeadPath(entry, stock, backupOmitted);
         if (!Exists(path))
             return null;
 
         Catalog previous = Read<Catalog>(path);
+        if (previous.BackupOmitted != backupOmitted)
+            throw new InvalidDataException("Released stock metadata conflicts with its archive record.");
         ValidateReleasedStockHead(entry, stock, previous);
         return previous;
     }
@@ -157,7 +192,9 @@ public partial class FullSourceInstallationService
             previous.UnownedDirectories is null || previous.StockBootConfigRestore is { Count: > 0 })
             throw new InvalidDataException("Released stock metadata does not match this installation. Evidence retained.");
         ValidatePaths(previous.UnownedDirectories, true);
-        StockBaselineFile archive = RequireCompletedStockRestoration(entry, previous);
+        StockBaselineFile? archive = RequireCompletedStockRestoration(entry, previous);
+        if (archive is null)
+            return;
         // Check the historical pin against its recorded root without opening a stale spelling.
         if (archive.Path != _fs.Path.Combine(previous.InstallRoot, "uninstall.zip"))
             throw new InvalidDataException("Released stock archive reference does not match its recorded root. Evidence retained.");
@@ -182,7 +219,7 @@ public partial class FullSourceInstallationService
             Catalog previous = Read<Catalog>(path);
             if (!string.Equals(previous.InstallRoot, root, pathComparison))
                 continue;
-            if (previous.Stock is not { } stock || !string.Equals(path, ReleasedStockHeadPath(entry, stock), pathComparison))
+            if (previous.Stock is not { } stock || !string.Equals(path, ReleasedStockHeadPath(entry, stock, previous.BackupOmitted), pathComparison))
                 throw new InvalidDataException("Released stock metadata conflicts with its recorded path. Evidence retained.");
             ValidateReleasedStockHead(entry, stock, previous);
             if (previous.UnownedDirectories.Any(IsReduxDirectory))
@@ -194,12 +231,16 @@ public partial class FullSourceInstallationService
     private string[] GetReleasedStockUnownedDirectories(Ksp2InstallEntry entry, FullSourceStockPreparation stock)
     {
         string[] configured = stock.UnownedDirectories.ToArray();
-        Catalog? previous = ReadReleasedStockHead(entry, stock.Stock.ToJson());
-        if (previous is null)
-            return configured;
-
+        byte[] contract = stock.Stock.ToJson();
+        var previousDirectories = (ReadReleasedStockHead(entry, contract)?.UnownedDirectories ?? [])
+            .Concat(ReadReleasedStockHead(entry, contract, backupOmitted: true)?.UnownedDirectories ?? []);
         string root = Root(entry);
-        string[] directories = previous.UnownedDirectories.Where(path => _fs.Directory.Exists(At(root, path)))
+        if (_fs.Directory.Exists(At(root, "Redux/Config")))
+        {
+            _engine.ValidateControlledPath(At(root, "Redux/Config"));
+            previousDirectories = previousDirectories.Concat(["Redux", "Redux/Config"]);
+        }
+        string[] directories = previousDirectories.Where(path => _fs.Directory.Exists(At(root, path)))
             .Concat(configured).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
         ValidatePaths(directories, true);
         return directories;

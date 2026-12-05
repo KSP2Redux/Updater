@@ -7,6 +7,37 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
 public partial class FullSourceInstallationService
 {
+    private Catalog FinishBackupRemoval(Ksp2InstallEntry entry, Catalog catalog)
+    {
+        if (catalog.BackupToRemove is not { } archived)
+            return catalog;
+        EnsureMutationAllowed(entry);
+        ValidateArchiveReference(entry, archived);
+        if (Exists(archived.Path))
+        {
+            RequireBackupPin(archived, CancellationToken.None);
+            _fs.File.Delete(archived.Path);
+            StockArchive.FlushLinuxDirectory(_fs, Root(entry));
+        }
+        Catalog completed = catalog with { BackupToRemove = null };
+        Write(HeadPath(entry), completed, "catalog-backup-removed", catalog);
+        return completed;
+    }
+
+    private string RequireStockFolder(Ksp2InstallEntry entry, Catalog catalog, CancellationToken ct)
+    {
+        if (entry.StockSourceFolder is not { } folder || !_fs.Path.IsPathFullyQualified(folder) ||
+            Overlaps(folder, Root(entry)) || !_fs.Directory.Exists(folder))
+            throw FullSourcePreparationService.MissingStockSource(entry.Id);
+        _engine.ValidateControlledPath(folder);
+        try { VerifyTree(folder, Manifest(catalog.Stock), ct, externalStock: true); }
+        catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw FullSourcePreparationService.MissingStockSource(entry.Id);
+        }
+        return folder;
+    }
+
     private string PreservedBackupPath(Ksp2InstallEntry entry, StockBaselineFile original) =>
         _fs.Path.Combine(StorageRoot(entry), $"legacy-{original.Sha256}.zip");
 

@@ -20,14 +20,18 @@ public partial class FullSourceInstallationServiceTest
     /// Legacy patching can run before and after a full-source round trip in the same folder.
     /// </summary>
     /// <returns>The verification task.</returns>
-    [Test, Platform("Win")]
-    public async Task NativeLegacyRoundTrip_InstallsBeforeUpgradeAndAfterStockHandoffAsync()
+    [TestCase(false, ReleaseChannels.STABLE)]
+    [TestCase(true, ReleaseChannels.STABLE)]
+    [TestCase(false, ReleaseChannels.SNAPSHOT)]
+    [TestCase(true, ReleaseChannels.SNAPSHOT)]
+    [Platform("Win,Linux")]
+    public async Task NativeLegacyRoundTrip_InstallsBeforeUpgradeAndAfterStockHandoffAsync(bool removeBackup, string channel)
     {
         var fs = new RealFileSystem();
         string root = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-legacy-roundtrip-{Guid.NewGuid():N}");
         try
         {
-            await VerifyLegacyRoundTripAsync(Create(fs, root));
+            await VerifyLegacyRoundTripAsync(Create(fs, root), removeBackup, channel);
         }
         finally
         {
@@ -36,7 +40,7 @@ public partial class FullSourceInstallationServiceTest
         }
     }
 
-    private static async Task VerifyLegacyRoundTripAsync(Fixture fixture)
+    private static async Task VerifyLegacyRoundTripAsync(Fixture fixture, bool removeBackup, string channel)
     {
         const string mainAssembly = "KSP2_x64_Data/Managed/Assembly-CSharp.dll";
         const string legacyVersion = "0.2.8.5.103184";
@@ -64,6 +68,7 @@ public partial class FullSourceInstallationServiceTest
         // The legacy snapshot stores files. The real Windows storefront contract has no required empty directories.
         var stockContract = new StockBaselineManifest(originalStock.BaselineIdentity, originalStock.Provenance,
             originalStock.Files.Append(new StockBaselineFile(mainAssembly, stockModule.LongLength, Digest(stockModule))));
+        stockContract = WithNativeModes(stockContract, original);
         var stock = fixture.Stock with
         {
             Stock = stockContract,
@@ -78,6 +83,7 @@ public partial class FullSourceInstallationServiceTest
         var targetManifest = new StockBaselineManifest(originalTarget.BaselineIdentity, originalTarget.Provenance,
             originalTarget.Files.Append(new StockBaselineFile(shippedFile, shippedBytes.LongLength, Digest(shippedBytes))),
             originalTarget.Directories);
+        targetManifest = WithNativeModes(targetManifest, fixture.Target2.SourceRoot);
         var v3 = fixture.Target2 with
         {
             Identity = fixture.Target2.Identity with { ManifestSha256 = Digest(targetManifest.ToJson()) },
@@ -88,7 +94,7 @@ public partial class FullSourceInstallationServiceTest
         Put(fs, overlay, Ksp2Install.KSP2_EXE_NAME, legacyExe);
         Put(fs, overlay, legacyFile, "v2 patch content");
         using (var module = TestHelpers.GenerateMockVersionID(("VERSION_TEXT", legacyVersion),
-                   ("DEBUG_INFO", "test-legacy-release"), ("CHANNEL_NAME", "stable")).module)
+                   ("DEBUG_INFO", "test-legacy-release"), ("CHANNEL_NAME", channel)).module)
         {
             WriteModule(overlay, module);
         }
@@ -114,12 +120,12 @@ public partial class FullSourceInstallationServiceTest
         var provider = new Mock<IManifestReleasesFeedProviderService>(MockBehavior.Strict);
         provider.Setup(service => service.GetManifest(It.IsAny<FeedInfo>())).ReturnsAsync(new ReleaseManifest
         {
-            Channel = "stable", SchemaVersion = 2, GeneratedAt = DateTime.UnixEpoch, Patches = [versionPatch]
+            Channel = channel, SchemaVersion = 2, GeneratedAt = DateTime.UnixEpoch, Patches = [versionPatch]
         });
         var log = Mock.Of<ILogService>();
         var v2Feed = new ManifestReleasesFeed(provider.Object, log, fixture.Storage, new FeedInfo
         {
-            Repository = "https://github.com/fixture/releases", Filename = "manifest-stable.json"
+            Repository = "https://github.com/fixture/releases", Filename = $"manifest-{channel}.json"
         });
         Assert.That(await v2Feed.UpdateManifest(), Is.True);
 
@@ -148,7 +154,13 @@ public partial class FullSourceInstallationServiceTest
             assembly.Object, modules, zip, fixture.Space, downloads.Object, fixture.Configuration, state,
             fullSource: coordinator, preparation: fixture.Preparation.Object, bootConfig: boot);
 
+        const string livePreference = "Redux/Config/nested/player.json";
+        Put(fs, fixture.Install, livePreference, "older setting in stock snapshot");
+        const string deletedPreference = "Redux/Config/nested/deleted.json";
+        Put(fs, fixture.Install, deletedPreference, "removed by player after snapshot");
         InstallPlan legacyPlan = await InstallLegacyAsync();
+        fs.File.Delete(At(fs, fixture.Install, deletedPreference));
+        Put(fs, fixture.Install, livePreference, configContents);
         AssertLegacySnapshotText(staleFile, "stale content in the first legacy snapshot");
 
         var upgrade = new InstallPlan
@@ -161,10 +173,13 @@ public partial class FullSourceInstallationServiceTest
         const string preparationInterrupted = "Fixture release could not be downloaded.";
         int preparations = 0;
         fixture.Preparation.Setup(service => service.FetchSelectedPlanAsync(upgrade, fixture.Entry.Id, false, null,
-                It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
+                It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>(),
+                It.IsAny<Action<Ksp2Redux.Tools.Launcher.Localization.LogMessage>?>()))
             .ReturnsAsync(() =>
             {
                 AssertStockBytes();
+                Assert.That(fs.File.Exists(At(fs, fixture.Install, deletedPreference)), Is.False);
+                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, livePreference)), Is.EqualTo(configContents));
                 Assert.That(fs.File.Exists(fixture.Archive), Is.False);
                 preparations++;
                 if (preparations is 1 or 3)
@@ -200,18 +215,31 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fs.File.ReadAllText(fixture.Entry.ExePath), Is.EqualTo("full source generation two"));
         Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
 
-        var uninstall = new InstallPlan();
-        uninstall.Uninstall();
-        await ApplyAsync(uninstall);
-        AssertStockBytes();
-        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userConfig)), Is.EqualTo(configContents));
-        Assert.That(fs.File.Exists(fixture.Head), Is.False);
-        Assert.That(fs.File.Exists(fixture.Archive), Is.False);
-
-        await InstallLegacyAsync();
+        var fromOmni = v2Feed.GetPatchListToVersion(new GameVersion { VersionNumber = new Version(2, 0, 0, 1), BuildNumber = "200" }, v2Feed.GetAllVersions().Single(), true);
+        Put(fs, fixture.Install, "player-notes.txt", new string('x', 64 * 1024));
+        var disk = Mock.Get(fixture.Space);
+        string temp = fs.Path.GetTempPath();
+        disk.Setup(service => service.GetAvailableFreeSpace(temp)).Returns(512L * 1024 * 1024 + versionPatch.Size + 1);
+        await Assert.ThrowsAsync<InsufficientDiskSpaceException>(() => ApplyAsync(fromOmni));
+        AssertV3Bytes();
+        Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
+        disk.Setup(service => service.GetAvailableFreeSpace(temp)).Returns(long.MaxValue);
+        if (removeBackup)
+        {
+            fs.File.Delete(fixture.Archive);
+            var missing = await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAsync(fromOmni));
+            Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+            AssertV3Bytes();
+            fixture.Entry.StockSourceFolder = original;
+        }
+        await ApplyAsync(fromOmni);
+        Assert.That(coordinator.HasCatalog(fixture.Install), Is.False);
+        Assert.That(fs.File.ReadAllText(fixture.Entry.ExePath), Is.EqualTo(legacyExe));
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userConfig)), Is.EqualTo(configContents));
         AssertLegacySnapshotText(userConfig, configContents);
         string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        if (removeBackup)
+            return;
         string retained = fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Single();
         Assert.That(fs.File.ReadAllBytes(retained), Is.EqualTo(v3Archive));
 
@@ -275,6 +303,19 @@ public partial class FullSourceInstallationServiceTest
             var entry = legacyArchive.Entries.Single(item => item.FullName.Replace('\\', '/') == path);
             using var reader = new StreamReader(entry.Open());
             Assert.That(reader.ReadToEnd(), Is.EqualTo(expected));
+        }
+
+        StockBaselineManifest WithNativeModes(StockBaselineManifest manifest, string root)
+        {
+            if (!OperatingSystem.IsLinux())
+                return manifest;
+            var files = new List<StockBaselineFile>();
+            foreach (var file in manifest.Files)
+                files.Add(file with { UnixMode = (int)File.GetUnixFileMode(At(fs, root, file.Path)) });
+            var modes = new Dictionary<string, int>();
+            foreach (string path in manifest.Directories)
+                modes.Add(path, (int)File.GetUnixFileMode(At(fs, root, path)));
+            return new StockBaselineManifest(manifest.BaselineIdentity, manifest.Provenance, files, manifest.Directories, modes);
         }
 
         void WriteModule(string folder, Mono.Cecil.ModuleDefinition module)

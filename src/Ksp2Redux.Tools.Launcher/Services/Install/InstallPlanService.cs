@@ -1,6 +1,7 @@
 using System.IO.Abstractions;
 using System.Runtime.ExceptionServices;
 using Ksp2Redux.Tools.Common.Patching;
+using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
@@ -15,7 +16,8 @@ public interface IInstallPlanService
     void Describe(InstallPlan installPlan, Action<LogMessage> log);
 
     Task ApplyToFolder(InstallPlan installPlan, string install, Action<LogMessage> log,
-        Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct);
+        Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct,
+        Action<InstallPhaseProgress>? progress = null);
 }
 
 public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheService, IEnvironmentProvider environmentProvider,
@@ -27,7 +29,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     IFullSourceInstallationService? fullSource = null,
     IFullSourcePreparationService? preparation = null,
     ISaveBackupService? saveBackupService = null,
-    IBootConfigSettingsService? bootConfig = null) : IInstallPlanService
+    IBootConfigSettingsService? bootConfig = null,
+    ILogService? diagnostics = null, IOperatingSystemService? os = null) : IInstallPlanService
 {
     private const string EPIC_PREPATCH_NAME = "Ksp2Redux.Tools.Launcher.Prepatches.epic-prepatch.patch";
     private const string STEAM_PREPATCH_NAME = "Ksp2Redux.Tools.Launcher.Prepatches.steam-prepatch.patch";
@@ -56,28 +59,39 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
 
     public void Describe(InstallPlan installPlan, Action<LogMessage> log)
     {
-        if (installPlan.FullSourceReleaseId is { } selector)
+        if (installPlan.FullSourceReleaseId is not null)
         {
-            log(LogMessage.Literal($"Prepare and install verified game generation {installPlan.FullSourceVersion} ({installPlan.FullSourceChannel}, {selector})."));
+            log(Loc.Message("Install.PreparingRelease", DescribeRelease(installPlan.FullSourceChannel, installPlan.FullSourceVersion)));
             return;
         }
         if (installPlan.FullSourceTarget is { } target)
         {
-            log(LogMessage.Literal($"Install verified game generation {target.Identity.Version} ({target.Identity.Channel})."));
+            log(Loc.Message("Install.PreparingRelease", DescribeRelease(target.Identity.Channel, target.Identity.Version)));
             return;
         }
-        log(Loc.Message("Install.PlanMade", installPlan.Steps.Count));
+        if (installPlan.TargetVersion is { } version)
+        {
+            string build = $"{version.VersionNumber}.{version.BuildNumber}";
+            log(Loc.Message("Install.PreparingRelease", DescribeRelease(version.Channel, build, version.Label)));
+        }
+        else
+            log(Loc.Message("Install.PlanMade", installPlan.Steps.Count));
         for (var i = 0; i < installPlan.Steps.Count; i++)
         {
             log(installPlan.Steps[i] switch
             {
-                UninstallStep => Loc.Message("Install.Step.Uninstall", i + 1),
-                RevertToStockStep => Loc.Message("Install.Step.RevertToStock", i + 1),
-                PrepatchStep => Loc.Message("Install.Step.Prepatch", i + 1),
-                ApplyPatchStep apply => Loc.Message("Install.Step.ApplyPatchFile", i + 1, apply.Description),
+                UninstallStep => Loc.Message("Install.Step.Uninstall", i + 1, installPlan.Steps.Count),
+                RevertToStockStep => Loc.Message("Install.Step.RevertToStock", i + 1, installPlan.Steps.Count),
+                PrepatchStep => Loc.Message("Install.Step.Prepatch", i + 1, installPlan.Steps.Count),
+                ApplyPatchStep apply => Loc.Message("Install.Step.ApplyPatchFile", i + 1, apply.Description, installPlan.Steps.Count),
             });
         }
     }
+
+    private static LogMessage DescribeRelease(string? channel, string? build, string? label = null) =>
+        string.IsNullOrWhiteSpace(label)
+            ? Loc.Message("Install.ReleaseBuild", ReleaseChannels.DisplayName(channel), build)
+            : Loc.Message("Install.LabeledReleaseBuild", ReleaseChannels.DisplayName(channel), label, build);
 
     private bool IsLegacyBackup(string install)
     {
@@ -90,9 +104,36 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     }
 
     public async Task ApplyToFolder(InstallPlan installPlan, string install, Action<LogMessage> log,
-        Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct)
+        Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct,
+        Action<InstallPhaseProgress>? progress = null)
     {
-        Action<string> patchLog = text => log(LogMessage.Literal(text));
+        using var qos = InstallQualityOfService.Acquire(diagnostics);
+        Action<LogMessage> sink = log;
+        using var clock = InstallProgressClock.Current is null
+            ? InstallProgressLocalization.CreateClock(sink, progress)
+            : null;
+        using var scope = clock?.Enter();
+        if (clock is not null)
+            log = message => clock.Milestone(message.Localized, () => sink(message));
+        Action<string> patchLog = installPlan.IsFullSource || installPlan.RestoreManagedStock
+            ? text => log(InstallProgressLocalization.KnownMessage(text))
+            : text => sink(InstallProgressLocalization.KnownMessage(text));
+
+        Task ApplyPreparedAsync(Guid id, FullSourcePreparedTarget target, FullSourceStockPreparation? stock) =>
+            fullSource is FullSourceInstallationService service
+                ? service.ApplyWithMessagesAsync(id, target, stock, installPlan.IsFullSourceRepair, log, ct, install)
+                : fullSource!.ApplyAsync(id, target, stock, installPlan.IsFullSourceRepair, patchLog, ct, install);
+
+        Task UpgradeLegacyAsync(Guid id, Func<Task> uninstall,
+            Func<Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)>> prepare) =>
+            fullSource is FullSourceInstallationService service
+                ? service.UpgradeLegacyWithMessagesAsync(id, uninstall, prepare, log, ct, install)
+                : fullSource!.UpgradeLegacyAsync(id, uninstall, prepare, patchLog, ct, install);
+
+        Task RestoreOriginalAsync(Guid id) => fullSource is FullSourceInstallationService service
+            ? service.UninstallToStockWithMessagesAsync(id, log, ct, install)
+            : fullSource!.UninstallToStockAsync(id, patchLog, ct, install);
+
         if (installPlan.FullSourceReleaseId is not null)
         {
             if (preparation is null || fullSource is null || installPlan.Steps.Count != 0 ||
@@ -102,47 +143,77 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             var entry = launcherConfigService.Config.Ksp2Installs.Single(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install);
             fullSource.EnsureReady(install);
             stepsProgress(0, 1);
-            patchLog("Authenticating and preparing the selected release...");
+            log(Loc.Message("Install.Preparation.AuthenticatingRelease"));
             bool hasCatalog = fullSource.HasCatalog(install);
             if (!hasCatalog && installPlan.IsFullSourceRepair)
-                throw new InvalidDataException("Initial full-source conversion requires independently verified stock and ownership.");
-            FullSourceReleaseIdentity? installedRelease = hasCatalog && !installPlan.IsFullSourceRepair
+                throw Loc.Message("Install.FirstConversion.RequiresVerifiedStock").ToException(message => new InvalidDataException(message));
+            FullSourceReleaseIdentity? installedRelease = hasCatalog
                 ? fullSource.GetPublishedIdentity(entry.Id)
+                : null;
+            if (installPlan.IsFullSourceRepair && !installPlan.MatchesInstalledRelease(installedRelease))
+                throw Loc.Message("Install.Repair.ExactReleaseRequired").ToException(message => new InvalidDataException(message));
+            Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = !hasCatalog && fullSource is FullSourceInstallationService coordinator
+                ? (original, target) => coordinator.PreflightInitialInstall(entry.Id, install, original, target, ct)
                 : null;
             if (!hasCatalog && IsLegacyBackup(install))
             {
-                await fullSource.UpgradeLegacyAsync(entry.Id,
-                    () =>
-                    {
-                        var uninstall = new InstallPlan();
-                        uninstall.Uninstall();
-                        return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
-                    },
-                    async () =>
-                    {
-                        try
+                var selected = preparation as FullSourcePreparationService;
+                if (selected is not null)
+                    await selected.VerifySelectedPlanAsync(installPlan, ct);
+                FullSourcePreparedTarget? legacyStage = null;
+                try
+                {
+                    await UpgradeLegacyAsync(entry.Id,
+                        () =>
                         {
-                            var result = await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress);
-                            installPlan.RequireFullSourceMatch(result.Target.Identity);
-                            return (result.Target with { MayConsumeSource = true }, result.Stock);
-                        }
-                        catch (InvalidDataException failure) when (failure.Data.Contains("FullSourceStockMismatch"))
+                            var uninstall = new InstallPlan();
+                            uninstall.Uninstall(keepConfig: true);
+                            return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
+                        },
+                        async () =>
                         {
-                            throw new InvalidDataException(Loc["Install.LegacyStockVerificationFailed"], failure);
-                        }
-                    }, patchLog, ct, install);
-                ApplyPublishedBootConfig(entry.Id, install, patchLog);
+                            try
+                            {
+                                var (preparedTarget, original) = selected is not null
+                                    ? await selected.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log, preflight)
+                                    : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log);
+                                legacyStage = preparedTarget;
+                                installPlan.RequireFullSourceMatch(preparedTarget.Identity);
+                                return (preparedTarget with { MayConsumeSource = true }, original);
+                            }
+                            catch (InvalidDataException failure) when (failure.Data.Contains("FullSourceStockMismatch"))
+                            {
+                                throw Loc.Message("Install.LegacyStockVerificationFailed").ToException(message => new InvalidDataException(message, failure));
+                            }
+                        });
+                }
+                finally
+                {
+                    if (legacyStage is not null && selected is not null)
+                        await ReleasePreparedTargetAsync(selected, legacyStage, log);
+                }
+                ApplyPublishedBootConfig(entry.Id, install, log);
                 stepsProgress(1, 1);
                 return;
             }
-            var (prepared, stock) = await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress);
-            installPlan.RequireFullSourceMatch(prepared.Identity);
-            if (stock is null && !fullSource.HasCatalog(install))
-                stock = await preparation.FetchStockAsync(entry.Id, prepared, ct);
-            patchLog("Verifying and applying the prepared release...");
-            await Task.Run(() => fullSource.ApplyAsync(entry.Id, prepared with { MayConsumeSource = true },
-                stock, installPlan.IsFullSourceRepair, patchLog, ct, install), ct);
-            ApplyPublishedBootConfig(entry.Id, install, patchLog);
+            var (prepared, stock) = preparation is FullSourcePreparationService production
+                ? await production.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log, preflight,
+                    prepareBackup: preflight is not null)
+                : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log);
+            try
+            {
+                installPlan.RequireFullSourceMatch(prepared.Identity);
+                if (stock is null && !fullSource.HasCatalog(install))
+                    stock = await preparation.FetchStockAsync(entry.Id, prepared, ct);
+                log(Loc.Message("Install.Preparation.ApplyingRelease"));
+                await Task.Run(() => ApplyPreparedAsync(entry.Id, prepared with { MayConsumeSource = true }, stock), ct);
+            }
+            finally
+            {
+                if (preparation is FullSourcePreparationService owner)
+                    await ReleasePreparedTargetAsync(owner, prepared, log);
+            }
+            ApplyPublishedBootConfig(entry.Id, install, log);
             stepsProgress(1, 1);
             return;
         }
@@ -153,25 +224,25 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             var entry = launcherConfigService.Config.Ksp2Installs.Single(item => item.Id == id);
             if (fileSystem.Path.GetDirectoryName(entry.ExePath) != install)
                 throw new InvalidDataException("The full-source plan root differs from its configured installation.");
-            if (!fullSource.HasCatalog(install) && IsLegacyBackup(install))
+            if (!installPlan.IsFullSourceRepair && !fullSource.HasCatalog(install) && IsLegacyBackup(install))
             {
                 if (preparation is null)
-                    throw new InvalidDataException(Loc["Install.LegacyStockVerificationFailed"]);
-                await fullSource.UpgradeLegacyAsync(id,
+                    throw Loc.Message("Install.LegacyStockVerificationFailed").ToException(message => new InvalidDataException(message));
+                await preparation.VerifyTargetAsync(target, ct);
+                await UpgradeLegacyAsync(id,
                     () =>
                     {
                         var uninstall = new InstallPlan();
-                        uninstall.Uninstall();
+                        uninstall.Uninstall(keepConfig: true);
                         return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
                     },
-                    async () => (target, await preparation.FetchStockAsync(id, target, ct)), patchLog, ct, install);
-                ApplyPublishedBootConfig(id, install, patchLog);
+                    async () => (target, await preparation.FetchStockAsync(id, target, ct)));
+                ApplyPublishedBootConfig(id, install, log);
                 stepsProgress(1, 1);
                 return;
             }
-            await Task.Run(() => fullSource.ApplyAsync(id, target, installPlan.FullSourceStock,
-                installPlan.IsFullSourceRepair, patchLog, ct, install), ct);
-            ApplyPublishedBootConfig(id, install, patchLog);
+            await Task.Run(() => ApplyPreparedAsync(id, target, installPlan.FullSourceStock), ct);
+            ApplyPublishedBootConfig(id, install, log);
             stepsProgress(1, 1);
             return;
         }
@@ -179,11 +250,14 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             installPlan.Steps[0] is UninstallStep or RevertToStockStep)
         {
             var entry = launcherConfigService.Config.Ksp2Installs.Single(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install);
-            await Task.Run(() => fullSource.UninstallToStockAsync(entry.Id, patchLog, ct, install), ct);
+            await Task.Run(() => RestoreOriginalAsync(entry.Id), ct);
             stepsProgress(1, 1);
             return;
         }
-        installationStateService.EnsureLegacyMutationAllowed(install);
+        bool restoreStock = installPlan.RestoreManagedStock && installPlan.Steps is [RevertToStockStep, PrepatchStep, ApplyPatchStep, ..] &&
+            fullSource?.HasCatalog(install) == true;
+        if (!restoreStock)
+            installationStateService.EnsureLegacyMutationAllowed(install);
         // Patching, rollback and bundle conversion rewrite files in place. A file another program holds open (a
         // running KSP2, or a Unity editor that loaded the game's bundles) fails partway through and leaves old and
         // new files mixed, so nothing starts while any is held.
@@ -193,7 +267,14 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             await Task.Run(() => installFileLockService.EnsureNoFilesInUse(install), ct);
         }
 
-        EnsureEnoughDiskSpace(installPlan, install, log);
+        (long SnapshotDelta, long InstallGrowth)? handoff = null;
+        Ksp2InstallEntry? managedEntry = null;
+        if (restoreStock)
+        {
+            managedEntry = launcherConfigService.Config.Ksp2Installs.Single(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install);
+            handoff = fullSource!.EstimateStockHandoff(managedEntry.Id, install, cacheService.IgnoredDirectories);
+        }
+        EnsureEnoughDiskSpace(installPlan, install, log, handoff: handoff);
         using var downloadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         var requestSteps = installPlan.Steps
@@ -229,6 +310,23 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             await EnsureNoFilesInUseAsync(install, log, ct);
         }
 
+        if (managedEntry is not null)
+        {
+            // Downloads may share the game volume. Check again while Omni is still intact.
+            EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true, handoff: handoff);
+            await RestoreOriginalAsync(managedEntry.Id);
+            installationStateService.EnsureLegacyMutationAllowed(install);
+            try
+            {
+                EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true);
+            }
+            catch (InsufficientDiskSpaceException failure)
+            {
+                throw Loc.Message("Install.StockRestoredDiskSpace", failure.ToLogMessage())
+                    .ToException(message => new IOException(message, failure));
+            }
+        }
+
         if (installPlan.Steps.Count > 0) BackUpSaves(install, log, ct);
 
         var i = 0;
@@ -241,14 +339,16 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             {
                 runStep: switch (step)
                 {
-                case UninstallStep:
+                case UninstallStep uninstall:
                     log(Loc.Message("Install.Uninstalling"));
+                    if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
+                        throw new CacheRestoreException(install, "uninstall.zip");
                     // The bundle folder is not in the snapshot, and the restore deletes the journal, so undo
                     // the bundle conversion first. A bundle it could not put back would stay converted for good
                     // once the journal is gone, so a failed revert stops here with the Redux install intact.
                     await RevertBundleConversion(install, log, ct);
                     mutationStarted = true;
-                    cacheService.RecursivelyRestoreCache(install);
+                    cacheService.RecursivelyRestoreCache(install, keepConfig: uninstall.KeepConfig);
                     restoredLegacySnapshot = true;
                     break;
                 case RevertToStockStep:
@@ -284,6 +384,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     mutationStarted = true;
                     if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
                     {
+                        using var backup = InstallProgressClock.TrackActivity(new InstallProgressMessage(
+                            "Backing up the original game files", "Install.Progress.BackingUpOriginalGameFiles"));
                         cacheService.RecursivelyCreateCache(install);
                     }
 
@@ -337,7 +439,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     {
                         installationStateService.EnsureLegacyMutationAllowed(install);
                         using var patch = Ksp2Patch.FromFile(fileSystem, zipFileService, patchFile);
-                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog);
+                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false);
                     }
                     finally
                     {
@@ -360,9 +462,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
 
                     installationStateService.EnsureLegacyMutationAllowed(install);
                     mutationStarted = true;
+                    log(Loc.Message("Install.ApplyingReduxPatch"));
                     using (var patch = Ksp2Patch.FromFile(fileSystem, zipFileService, patchPath))
                     {
-                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog);
+                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false);
                     }
                     if (apply.DeleteAfter && fileSystem.File.Exists(patchPath))
                     {
@@ -434,7 +537,29 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         }
     }
 
-    private void ApplyPublishedBootConfig(Guid id, string install, Action<string> log)
+    private static async Task ReleasePreparedTargetAsync(FullSourcePreparationService owner, FullSourcePreparedTarget target,
+        Action<LogMessage> log)
+    {
+        try
+        {
+            if (target.PreparedArchive is { } backup)
+                await owner.DiscardPreparedArchiveAsync(target.SourceRoot, backup);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            log(Loc.Message("Install.Preparation.RetainedRecoveryZip", error.ToLogMessage()));
+        }
+        finally
+        {
+            try { await owner.ReleaseStageAsync(target); }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                log(Loc.Message("Install.Preparation.RetryCleanup", error.ToLogMessage()));
+            }
+        }
+    }
+
+    private void ApplyPublishedBootConfig(Guid id, string install, Action<LogMessage> log)
     {
         try
         {
@@ -443,7 +568,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         catch (Exception failure) when (failure is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException)
         {
             // A later operation can take the coordinator lock as soon as the generation commits.
-            log($"Could not apply the published boot.config settings. They will be checked before launch. {failure.Message}");
+            log(Loc.Message("Install.PublishedBootConfigDeferred", failure.ToLogMessage()));
         }
     }
 
@@ -557,10 +682,11 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             .ToException(message => new InstallFailedException(message, original, rolledBack: false));
     }
 
-    private void EnsureEnoughDiskSpace(InstallPlan installPlan, string install, Action<LogMessage> log)
+    private void EnsureEnoughDiskSpace(InstallPlan installPlan, string install, Action<LogMessage> log, bool downloadsComplete = false,
+        (long SnapshotDelta, long InstallGrowth)? handoff = null)
     {
         var remotePatches = installPlan.DownloadRequests.ToList();
-        if (remotePatches.Count > 0)
+        if (!downloadsComplete && remotePatches.Count > 0)
         {
             // Every patch is downloaded before the first step and kept until its own, and the patch being rebuilt
             // from its parts needs room for the parts and the whole at once.
@@ -579,39 +705,33 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         // The first prepatch on an install snapshots the whole directory into uninstall.zip alongside it,
         // so that needs to fit on the same drive too.
         bool needsCacheSnapshot = installPlan.Steps.Any(step => step is PrepatchStep) &&
-                                   !fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip"));
+                                   (handoff.HasValue || !fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")));
         if (needsCacheSnapshot)
         {
             long snapshotBytes = GetSnapshotSize(install, "", cacheService.IgnoredDirectories);
-            requiredBytes += snapshotBytes;
+            snapshotBytes = Math.Max(0, checked(snapshotBytes + (handoff?.SnapshotDelta ?? 0)));
+            requiredBytes = checked(requiredBytes + snapshotBytes);
             // The snapshot is built in the temp folder, usually on the system drive, before it moves beside the game.
-            EnsureVolumeSpace(fileSystem.Path.GetTempPath(), checked(snapshotBytes + DISK_SAFETY_BYTES), "Install.Disk.Temporary", log);
+            string temp = fileSystem.Path.GetTempPath();
+            long temporaryBytes = checked(snapshotBytes + DISK_SAFETY_BYTES);
+            if (handoff is { InstallGrowth: > 0 } estimate)
+            {
+                bool sameVolume = fileSystem is Testably.Abstractions.RealFileSystem && (os ?? new OperatingSystemService()).IsLinux()
+                    ? StockArchive.CanRenameOnLinux(fileSystem.Path.TrimEndingDirectorySeparator(temp), install)
+                    : string.Equals(fileSystem.Path.GetPathRoot(temp), fileSystem.Path.GetPathRoot(install), StringComparison.OrdinalIgnoreCase);
+                if (sameVolume)
+                    temporaryBytes = checked(temporaryBytes + estimate.InstallGrowth);
+            }
+            EnsureVolumeSpace(temp, temporaryBytes, "Install.Disk.Temporary", log);
         }
 
         requiredBytes = (long)(requiredBytes * RequiredSpaceSafetyMargin);
-        if (requiredBytes <= 0) return;
-
+        requiredBytes = checked(requiredBytes + (handoff?.InstallGrowth ?? 0));
         EnsureVolumeSpace(install, requiredBytes, "Install.Disk.Install", log);
     }
 
-    // Each purpose has its own pair of whole sentences, since the purpose cannot be spliced into one in every language.
-    private void EnsureVolumeSpace(string path, long requiredBytes, string purposeKey, Action<LogMessage> log)
-    {
-        if (requiredBytes <= 0) return;
-        var availableBytes = diskSpaceService.GetAvailableFreeSpace(path);
-        if (availableBytes is null)
-        {
-            log(Loc.Message($"{purposeKey}.Unknown"));
-            return;
-        }
-
-        if (availableBytes < requiredBytes)
-        {
-            throw Loc.Message($"{purposeKey}.NotEnough", FormatBytes(requiredBytes), FormatBytes(availableBytes.Value))
-                .ToException(message => new InsufficientDiskSpaceException(
-                    message, path, requiredBytes, availableBytes.Value));
-        }
-    }
+    private void EnsureVolumeSpace(string path, long requiredBytes, string purposeKey, Action<LogMessage> log) =>
+        DiskSpaceService.Check(diskSpaceService, path, Math.Max(0, requiredBytes), purposeKey, log, requireKnown: false);
 
     private long GetSnapshotSize(string directory, string prefix, List<string> ignoredDirectories)
     {
@@ -633,9 +753,4 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         return total;
     }
 
-    internal static string FormatBytes(long bytes)
-    {
-        double mb = bytes / (1024.0 * 1024.0);
-        return mb >= 1024 ? $"{mb / 1024.0:F1} GB" : $"{mb:F0} MB";
-    }
 }

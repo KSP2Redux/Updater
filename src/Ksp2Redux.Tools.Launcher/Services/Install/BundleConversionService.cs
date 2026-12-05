@@ -1,5 +1,6 @@
 using System.IO.Abstractions;
 using Ksp2Redux.Tools.BundleConversion;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Steam;
 
@@ -64,7 +65,7 @@ public class BundleConversionService(
         }
 
         log(Loc.Message("Bundles.Converting"));
-        var converter = new BundleConverter(fileSystem, install, new BundleConversionOptions { Progress = ConverterProgress(log) });
+        var converter = new BundleConverter(fileSystem, install, ConverterOptions(log));
         var unrecorded = Apply(converter, manifest, log, ct);
         if (unrecorded.Count == 0)
         {
@@ -97,7 +98,7 @@ public class BundleConversionService(
     public async Task RevertAsync(string install, Action<LogMessage> log, CancellationToken ct)
     {
         installationStateService.EnsureLegacyMutationAllowed(install);
-        var converter = new BundleConverter(fileSystem, install, new BundleConversionOptions { Progress = ConverterProgress(log) });
+        var converter = new BundleConverter(fileSystem, install, ConverterOptions(log));
         var result = RevertJournal(converter, log, ct);
 
         // Without a journal there may still be converted bundles, from a launcher that lost or never kept it.
@@ -129,16 +130,51 @@ public class BundleConversionService(
     // The conversion lines reach the install log from static and instance members alike, so they read the shared service.
     private static ILocalizationService Loc => LocalizationService.Default;
 
-    // The converter reports plain text, which is never translated.
-    private static IProgress<string> ConverterProgress(Action<LogMessage> log) =>
-        new Progress<string>(text => log(LogMessage.Literal(text)));
+    // Per-bundle diagnostics stay literal. The clock translates the shared phase captions.
+    private static BundleConversionOptions ConverterOptions(Action<LogMessage> log)
+    {
+        if (InstallProgressClock.Current is not { } clock)
+            return new() { Progress = new Progress<string>(text => log(LogMessage.Literal(text))) };
+        return new()
+        {
+            TrackBundles = (phase, total, completed) => clock.TrackCount(
+                InstallProgressMessages.FromEnglish(phase), total, InstallProgressMessages.Bundles, completed)
+        };
+    }
 
     // Returns the bundles holding converted shaders the journal does not record.
     private static IReadOnlyList<string> Apply(BundleConverter converter, ShaderManifestIndex manifest, Action<LogMessage> log, CancellationToken ct)
     {
         var result = converter.Apply(manifest, false, ct);
-        log(Loc.Message("Bundles.ApplySummary", result.EditsWritten, result.EditsAlreadyApplied, result.CopiesWritten,
-            result.CopiesUpToDate, result.CopiesDeleted, result.OverlaysWritten, result.OverlaysUpToDate, result.OverlaysDeleted));
+        List<LogMessage> counts = [];
+        void AddCount(string key, int count)
+        {
+            if (count > 0)
+            {
+                const string prefix = "Bundles.Count";
+                counts.Add(Loc.Message($"{prefix}.{key}{(count == 1 ? "One" : "")}", count));
+            }
+        }
+        AddCount("EditsWritten", result.EditsWritten);
+        AddCount("CopiesWritten", result.CopiesWritten);
+        AddCount("OverlaysWritten", result.OverlaysWritten);
+        AddCount("EditsAlreadyApplied", result.EditsAlreadyApplied);
+        AddCount("CopiesUpToDate", result.CopiesUpToDate);
+        AddCount("CopiesDeleted", result.CopiesDeleted);
+        AddCount("OverlaysUpToDate", result.OverlaysUpToDate);
+        AddCount("OverlaysDeleted", result.OverlaysDeleted);
+        if (counts.Count == 0)
+            log(Loc.Message("Bundles.UpToDate"));
+        else
+        {
+            var summary = counts[0];
+            for (int i = 1; i < counts.Count; i++)
+            {
+                string key = counts.Count == 2 ? "Bundles.Pair" : i == counts.Count - 1 ? "Bundles.Last" : "Bundles.List";
+                summary = Loc.Message(key, summary, counts[i]);
+            }
+            log(Loc.Message("Bundles.Updated", summary));
+        }
         foreach (var edit in result.ForeignEdits)
         {
             log(Loc.Message("Bundles.LeftAlone", edit.File, edit.Offset));
