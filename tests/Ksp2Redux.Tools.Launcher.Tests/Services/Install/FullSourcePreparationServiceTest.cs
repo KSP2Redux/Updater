@@ -195,7 +195,8 @@ public partial class FullSourcePreparationServiceTest
         fixture.Steam.VerifyNoOtherCalls();
     }
 
-    private static Fixture Create(IFileSystem? fileSystem = null, string root = @"C:\preparation-fixture", string? storage = null)
+    private static Fixture Create(IFileSystem? fileSystem = null, string root = @"C:\preparation-fixture", string? storage = null,
+        params string[] targetAdditions)
     {
         IFileSystem fs = fileSystem ?? new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         string stockRoot = At(fs, root, "frozen-stock");
@@ -209,6 +210,8 @@ public partial class FullSourcePreparationServiceTest
             [SHARED] = Encoding.UTF8.GetBytes("fixture shared plugin")
         };
         var targetFiles = stockFiles.ToDictionary(pair => pair.Key, pair => (byte[])pair.Value.Clone());
+        foreach (string path in targetAdditions)
+            targetFiles.Add(path, "published bytes"u8.ToArray());
         targetFiles[BUNDLE][131072] ^= 63;
         targetFiles[WEM] = Encoding.UTF8.GetBytes("fixture-new-encoded-media");
         StockBaselineManifest stock = PutManifest(fs, stockRoot, "fixture-original-storefront", stockFiles);

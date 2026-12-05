@@ -2171,12 +2171,28 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>A configured installation now overlaps disposable storage. Payloads retained.</value>
     <comment>Error when temporary storage scheduled for deletion overlaps a configured game installation. The files are kept to protect the game installation.</comment>
   </data>
-  <data name="Install.Error.UnownedDirectoryCollision" xml:space="preserve">
-    <value>The target collides with an unowned directory path '{0}' lacking an explicit retention policy.</value>
-    <comment>Install error. The selected release uses a path already occupied by a directory that does not belong to the launcher. {0} is the relative path.</comment>
+  <data name="Install.Error.UnexpectedInStock" xml:space="preserve">
+    <value>The launcher found files or folders it did not expect in stock KSP2.</value>
+    <comment>First sentence of the file conflict message when starting from verified stock game files.</comment>
   </data>
-  <data name="Install.Error.UnownedFileCollision" xml:space="preserve">
-    <value>The target collides with unowned file '{0}'. Its bytes were preserved. Legacy installer additions require an independently published legacy ownership contract.</value>
-    <comment>Install error. The selected release uses a path already occupied by a file that does not belong to the launcher. {0} is the relative path. Legacy Redux files require a separate record to be considered owned.</comment>
+  <data name="Install.Error.UnexpectedInInstall" xml:space="preserve">
+    <value>The launcher found files or folders it did not expect in the installed game version.</value>
+    <comment>First sentence of the file conflict message when changing an existing installation.</comment>
+  </data>
+  <data name="Install.Error.UnownedPaths" xml:space="preserve">
+    <value>{0} It refused to overwrite them.
+
+Game folder: {1}
+{2}
+
+To continue, move the listed items outside the game folder, or manually delete the listed files you no longer need. Then retry.</value>
+    <comment>{0} explains which game version was expected. {1} is the install folder. {2} lists paths relative to that folder, one per line.</comment>
+  </data>
+  <data name="Install.Error.RetainedFileMismatch" xml:space="preserve">
+    <value>Some files configured to be kept are missing or differ from the selected release. Restore the expected copies in the game folder and retry.
+
+Game folder: {0}
+{1}</value>
+    <comment>{0} is the game folder. {1} lists relative paths explicitly retained by the installation profile.</comment>
   </data>
 </root>

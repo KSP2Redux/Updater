@@ -919,7 +919,7 @@ public partial class HomeTabViewModel : ViewModelBase
                 if (CanRepair(ksp2))
                     LogOutcome(_localization.Message("Home.Repair.FilesChanged"), InstallLogKind.Notice);
             }
-            else
+            else if (e.Data[FullSourceInstallationService.UNOWNED_PATH_COLLISION] is not true)
             {
                 LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
             }

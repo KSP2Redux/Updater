@@ -152,6 +152,9 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 : null;
             if (installPlan.IsFullSourceRepair && !installPlan.MatchesInstalledRelease(installedRelease))
                 throw Loc.Message("Install.Repair.ExactReleaseRequired").ToException(message => new InvalidDataException(message));
+            Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = !hasCatalog && fullSource is FullSourceInstallationService coordinator
+                ? (original, target) => coordinator.PreflightInitialInstall(entry.Id, install, original, target, ct)
+                : null;
             if (!hasCatalog && IsLegacyBackup(install))
             {
                 var selected = preparation as FullSourcePreparationService;
@@ -172,7 +175,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                             try
                             {
                                 var (preparedTarget, original) = selected is not null
-                                    ? await selected.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log)
+                                    ? await selected.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log, preflight)
                                     : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log);
                                 legacyStage = preparedTarget;
                                 installPlan.RequireFullSourceMatch(preparedTarget.Identity);
@@ -193,11 +196,9 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 stepsProgress(1, 1);
                 return;
             }
-            Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = !hasCatalog && fullSource is FullSourceInstallationService coordinator
-                ? (original, target) => coordinator.PreflightInitialInstall(entry.Id, install, original, target, ct)
-                : null;
             var (prepared, stock) = preparation is FullSourcePreparationService production
-                ? await production.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log, preflight)
+                ? await production.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log, preflight,
+                    prepareBackup: preflight is not null)
                 : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log);
             try
             {

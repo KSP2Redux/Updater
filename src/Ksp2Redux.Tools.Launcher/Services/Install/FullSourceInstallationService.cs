@@ -461,7 +461,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 }
             };
         }
-        VerifyCollisions(catalog, current, target.Manifest, ct);
+        VerifyCollisions(catalog, current, target.Manifest, ct, fromStock: isInitialConversion && stock?.Stock.BaselineIdentity == current.BaselineIdentity);
         StockBaselineManifest preparedLayout = target.Manifest;
         if (!fullPreparedStage)
         {
@@ -1090,6 +1090,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private const string MANAGED_FILE_MISMATCH = "ManagedFileMismatch";
+    internal const string UNOWNED_PATH_COLLISION = "UnownedPathCollision";
 
     internal static InvalidDataException ManagedFileMismatch(string message)
     {
@@ -1166,11 +1167,16 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     {
         Ksp2InstallEntry entry = Entry(id, expectedRoot);
         if (_os.IsLinux() && !target.HasUnixMetadata)
+        {
             stock = AddStockPermissions(entry, stock, ct);
-        VerifyDirectoryCollisions(Root(entry), stock.CurrentOwned, target, GetReleasedStockUnownedDirectories(entry, stock), ct);
+            target = WithLinuxInstallPermissions(target, stock.CurrentOwned);
+        }
+        VerifyPathCollisions(Root(entry), stock.CurrentOwned, target, stock.RetainedUnownedFiles,
+            GetReleasedStockUnownedDirectories(entry, stock), ct, stock.CurrentOwned.BaselineIdentity == stock.Stock.BaselineIdentity, preflight: true);
     }
 
-    private void VerifyCollisions(Catalog catalog, StockBaselineManifest current, StockBaselineManifest target, CancellationToken ct)
+    private void VerifyCollisions(Catalog catalog, StockBaselineManifest current, StockBaselineManifest target, CancellationToken ct,
+        bool fromStock = false)
     {
         if (_os.IsLinux())
         {
@@ -1180,45 +1186,89 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     throw new NotSupportedException("Existing Unix directory permission changes require a metadata transaction before preparation.");
             }
         }
+        VerifyPathCollisions(catalog.InstallRoot, current, target, catalog.RetainedFiles, catalog.UnownedDirectories, ct, fromStock);
+    }
+
+    private void VerifyPathCollisions(string root, StockBaselineManifest current, StockBaselineManifest target,
+        IReadOnlyList<string> retainedFiles, IReadOnlyList<string> retainedDirectories, CancellationToken ct, bool fromStock, bool preflight = false)
+    {
+        var conflicts = new List<string>();
+        var retainedMismatches = new List<string>();
+        var blockedDirectories = new HashSet<string>(StringComparer.Ordinal);
+        var currentDirectories = current.Directories.ToHashSet(StringComparer.Ordinal);
+        var allowedDirectories = retainedDirectories.ToHashSet(StringComparer.Ordinal);
+        // Manifest directories are in parent-first order. A file at a directory path blocks its whole subtree.
+        foreach (string directory in target.Directories.Where(path => !currentDirectories.Contains(path)))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (HasBlockedParent(directory))
+            {
+                blockedDirectories.Add(directory);
+                continue;
+            }
+            string path = At(root, directory);
+            _engine.ValidateControlledPath(path);
+            if (!Exists(path))
+                continue;
+            if (!_fs.Directory.Exists(path))
+                blockedDirectories.Add(directory);
+            else if (allowedDirectories.Contains(directory))
+                continue;
+            conflicts.Add(directory);
+        }
+
         var currentFiles = current.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
-        var retained = catalog.RetainedFiles.ToHashSet(StringComparer.Ordinal);
-        var listings = _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
+        var retained = retainedFiles.ToHashSet(StringComparer.Ordinal);
+        var listings = !preflight && _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
         foreach (StockBaselineFile file in target.Files.Where(file => !currentFiles.Contains(file.Path)))
         {
             ct.ThrowIfCancellationRequested();
-            string path = At(catalog.InstallRoot, file.Path);
+            if (HasBlockedParent(file.Path))
+                continue;
+            string path = At(root, file.Path);
             if (retained.Contains(file.Path))
             {
-                if (ObserveFile(path, file.Path, ct, file.UnixMode, listings) != file)
-                    throw new InvalidDataException("An explicitly retained unowned target differs from its contract.");
+                if (!_fs.File.Exists(path) || ObserveFile(path, file.Path, ct, file.UnixMode, listings) != file)
+                    retainedMismatches.Add(file.Path);
             }
             else
             {
+                // The locked apply checks every path again, including names absent during preflight.
+                if (preflight && !Exists(path))
+                    continue;
                 if (listings is null)
                     _engine.ValidateControlledPath(path);
                 else
                     _engine.ValidateNewManifestFilePath(path, listings);
                 if (Exists(path))
-                    throw Loc.Message("Install.Error.UnownedFileCollision", file.Path)
-                        .ToException(message => new InvalidDataException(message));
+                    conflicts.Add(file.Path);
             }
         }
-        VerifyDirectoryCollisions(catalog.InstallRoot, current, target, catalog.UnownedDirectories, ct);
-    }
-
-    private void VerifyDirectoryCollisions(string root, StockBaselineManifest current, StockBaselineManifest target,
-        IReadOnlyList<string> unownedDirectories, CancellationToken ct)
-    {
-        var currentDirectories = current.Directories.ToHashSet(StringComparer.Ordinal);
-        var retained = unownedDirectories.ToHashSet(StringComparer.Ordinal);
-        foreach (string directory in target.Directories.Where(path => !currentDirectories.Contains(path)))
+        if (conflicts.Count != 0 || retainedMismatches.Count != 0)
         {
-            ct.ThrowIfCancellationRequested();
-            string path = At(root, directory);
-            _engine.ValidateControlledPath(path);
-            if (Exists(path) && (!_fs.Directory.Exists(path) || !retained.Contains(directory)))
-                throw Loc.Message("Install.Error.UnownedDirectoryCollision", directory)
-                    .ToException(message => new InvalidDataException(message));
+            var messages = new List<LogMessage>();
+            if (conflicts.Count != 0)
+            {
+                var reason = Loc.Message(fromStock ? "Install.Error.UnexpectedInStock" : "Install.Error.UnexpectedInInstall");
+                messages.Add(Loc.Message("Install.Error.UnownedPaths", reason, root, FormatPaths(conflicts)));
+            }
+            if (retainedMismatches.Count != 0)
+                messages.Add(Loc.Message("Install.Error.RetainedFileMismatch", root, FormatPaths(retainedMismatches)));
+            var report = new LogMessage(string.Join("\n\n", messages.Select(m => m.English)),
+                string.Join("\n\n", messages.Select(m => m.Localized)));
+            var failure = report.ToException(message => new InvalidDataException(message));
+            failure.Data[UNOWNED_PATH_COLLISION] = true;
+            throw failure;
+        }
+
+        static string FormatPaths(List<string> paths) => string.Join('\n', paths.Select(path => $"'{path}'"));
+
+        bool HasBlockedParent(string path)
+        {
+            if (blockedDirectories.Count == 0)
+                return false;
+            int slash = path.LastIndexOf('/');
+            return slash >= 0 && blockedDirectories.Contains(path[..slash]);
         }
     }
 

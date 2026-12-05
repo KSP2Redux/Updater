@@ -163,9 +163,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     internal Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchOwnedSelectedPlanAsync(
         InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
         CancellationToken ct, Action<long, long> downloadProgress, Action<LogMessage> reportPreparation,
-        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null) =>
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool prepareBackup = false) =>
         FetchSelectedPlanCoreAsync(plan, installationId, hasCatalog, installedRelease, ct, downloadProgress,
-            reportPreparation, preflight is not null, preflight, ownStage: true);
+            reportPreparation, prepareBackup, preflight, ownStage: true);
 
     internal async Task VerifySelectedPlanAsync(InstallPlan plan, CancellationToken ct)
     {

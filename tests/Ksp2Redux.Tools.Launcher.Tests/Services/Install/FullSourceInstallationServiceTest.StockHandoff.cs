@@ -265,7 +265,7 @@ public partial class FullSourceInstallationServiceTest
                 fixture.Install, fixture.Stock, manifest, CancellationToken.None));
             Assert.That(preflight!.Message, Does.Contain("'Redux'"));
             var failure = await Assert.ThrowsAsync<InvalidDataException>(() => Apply(fixture with { Entry = newEntry }, target: target));
-            Assert.That(failure?.Message, Does.Contain("unowned directory"));
+            Assert.That(failure?.Message, Does.Contain("'Redux'"));
             Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, releaseFile)), Is.False);
         }
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, userFile)), Is.EqualTo(USER_BYTES));
