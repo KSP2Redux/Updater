@@ -1076,7 +1076,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             target.Files.Select(file => file with
             {
                 UnixMode = modes.GetValueOrDefault(file.Path) ??
-                    (file.Path == Ksp2Install.KSP2_EXE_NAME ? ownerDirectoryMode : ownerFileMode)
+                    (file.Path == Ksp2Install.KSP2_EXE_NAME || Ksp2Install.IsNativeMacExecutable(file.Path)
+                        ? ownerDirectoryMode : ownerFileMode)
             }), target.Directories, target.Directories.ToDictionary(path => path,
                 path => current.UnixDirectoryModes.GetValueOrDefault(path, ownerDirectoryMode), StringComparer.Ordinal));
     }

@@ -22,6 +22,7 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    private const string NATIVE_MAC_EXECUTABLE = "KSP2.app/Contents/MacOS/Kerbal Space Program 2";
     [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync(bool migrateLegacy)
     {
@@ -71,7 +72,9 @@ public partial class FullSourcePreparationServiceTest
         {
             [Ksp2Install.KSP2_EXE_NAME] = "released executable"u8.ToArray(),
             [WEM] = "released sound bank"u8.ToArray(),
-            ["Redux/marker.bin"] = marker
+            ["Redux/marker.bin"] = marker,
+            [NATIVE_MAC_EXECUTABLE] = "native macOS player"u8.ToArray(),
+            ["KSP2.app/Contents/Info.plist"] = "native macOS player info"u8.ToArray()
         };
         StockBaselineManifest target = PutManifest(fs, targetRoot, RELEASE_ID, targetFiles);
         var pipeline = new ReleaseRecipePipeline(fs);
@@ -131,6 +134,10 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fs, fixture.Install, target);
         foreach (var (path, mode) in modes)
             Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, path)), Is.EqualTo(mode), path);
+        Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, NATIVE_MAC_EXECUTABLE)),
+            Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute));
+        Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, "KSP2.app/Contents/Info.plist")),
+            Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite));
         Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.MatchesManifestDigest(plan.FullSourceManifestSha256), Is.True);
 
         void AssertNoFullPreparationCopies()

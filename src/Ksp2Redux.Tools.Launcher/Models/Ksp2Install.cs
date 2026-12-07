@@ -53,6 +53,15 @@ public class Ksp2Install
 
     /// <summary>The native macOS app bundle that sits beside KSP2_x64.exe.</summary>
     public const string MAC_APP_NAME = "KSP2.app";
+    private const string NATIVE_MAC_EXECUTABLE_FOLDER = MAC_APP_NAME + "/Contents/MacOS/";
+
+    /// <summary>
+    /// Whether a release path names the executable of the native macOS app, which must be installed with execute permission.
+    /// </summary>
+    /// <param name="relativePath">A path relative to the install root, with forward slashes.</param>
+    public static bool IsNativeMacExecutable(string relativePath) =>
+        relativePath.StartsWith(NATIVE_MAC_EXECUTABLE_FOLDER, StringComparison.Ordinal) &&
+        relativePath.IndexOf('/', NATIVE_MAC_EXECUTABLE_FOLDER.Length) < 0;
 
     /// <summary>
     /// Find the executable of the native macOS app in this install.
