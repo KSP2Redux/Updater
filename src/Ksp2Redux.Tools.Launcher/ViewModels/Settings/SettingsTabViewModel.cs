@@ -62,12 +62,18 @@ public partial class SettingsTabViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowSteamLaunchOptions))]
+    [NotifyPropertyChangedFor(nameof(ShowNativeLaunchOption))]
     public partial bool HasSelectedInstall { get; set; }
 
     /// <summary>False on macOS, where the game always starts through the launcher's Wine runtime.</summary>
     public bool IsSteamLaunchSupported { get; }
 
     public bool ShowSteamLaunchOptions => HasSelectedInstall && IsSteamLaunchSupported;
+
+    /// <summary>True on Apple Silicon macOS, where an install can start its native KSP2.app instead of Wine.</summary>
+    public bool IsNativeLaunchSupported { get; }
+
+    public bool ShowNativeLaunchOption => HasSelectedInstall && IsNativeLaunchSupported;
 
     [ObservableProperty]
     public partial bool CanRemoveSelectedInstall { get; set; }
@@ -257,6 +263,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         _gameProcessService = gameProcessService;
         _gameUninstallService = gameUninstallService;
         IsSteamLaunchSupported = !operatingSystemService.IsMacOS();
+        IsNativeLaunchSupported = operatingSystemService.IsNativeMacOS();
         _steamSession = steamSession;
         _steamDialogs = steamDialogs;
         _steamSession.SignInChanged += (_, _) => Dispatcher.UIThread.Post(SyncSteamStatus);

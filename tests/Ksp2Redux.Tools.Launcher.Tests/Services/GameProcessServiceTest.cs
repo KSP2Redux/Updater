@@ -27,4 +27,17 @@ public class GameProcessServiceTest
         await service.WaitForExitAsync(cancellation.Token);
         Assert.That(service.IsRunning(), Is.False);
     }
+
+    [Test]
+    public void ParseWineListing_FindsTheNativeMacAppAndWineGameOnly()
+    {
+        const string listing = """
+            101 /Users/eivind/Games/KSP2/KSP2.app/Contents/MacOS/Kerbal Space Program 2
+            102 C:\Games\KSP2\KSP2_x64.exe
+            103 /Applications/KSP2 Redux.app/Contents/MacOS/KSP2 Redux
+            104 /Users/eivind/Games/KSP2.app.bak/Contents/MacOS/Kerbal Space Program 2
+            """;
+
+        Assert.That(GameProcessFinder.ParseWineListing(listing), Is.EqualTo(new[] { 101, 102 }));
+    }
 }

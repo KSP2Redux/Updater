@@ -426,6 +426,12 @@ public partial class HomeTabViewModel : ViewModelBase
         try
         {
             // Before the Steam check: a config may still have LaunchThroughSteam set, and Steam on macOS cannot run KSP2.
+            if (_operatingSystemService.IsMacOS() && activeEntry.LaunchNatively)
+            {
+                await LaunchNativeMacApp(_ksp2InstallService.Ksp2, activeEntry.LaunchArguments, cancellation.Token);
+                return;
+            }
+
             if (_operatingSystemService.IsMacOS())
             {
                 await LaunchThroughWine(_ksp2InstallService.Ksp2, activeEntry.LaunchArguments, cancellation.Token);
@@ -566,6 +572,21 @@ public partial class HomeTabViewModel : ViewModelBase
         }
     }
 
+    private async Task LaunchNativeMacApp(Ksp2Install ksp2, string? launchArguments, CancellationToken cancellationToken)
+    {
+        if (ksp2.FindNativeMacExecutable() is not { } executable)
+        {
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"],
+                _localization["Home.LaunchFailed.NoNativeApp"], windowStartupLocation: WindowStartupLocation.CenterOwner);
+            return;
+        }
+        var nativeLaunch = new ProcessStartInfo { FileName = executable, WorkingDirectory = ksp2.InstallDir };
+        if (!string.IsNullOrWhiteSpace(launchArguments))
+            nativeLaunch.Arguments = launchArguments;
+        await TryStartGame(nativeLaunch, "Failed to launch the native macOS app.",
+            ex => _localization.Format("Home.LaunchFailed.Direct", ex.UserMessage()), DirectStartTimeout, cancellationToken);
+    }
+
     private async Task LaunchThroughWine(Ksp2Install ksp2, string? launchArguments, CancellationToken cancellationToken)
     {
         if (_wineRuntimeService.Detect() is not { } runtime)
@@ -697,7 +718,8 @@ public partial class HomeTabViewModel : ViewModelBase
         }
 
         var linuxLaunchBlocked = (_operatingSystemService.IsLinux() && !(_ksp2InstallService.ActiveEntry?.LaunchThroughSteam ?? false))
-                                 || (_operatingSystemService.IsMacOS() && _wineRuntimeService.Detect() is null);
+                                 || (_operatingSystemService.IsMacOS() && !(_ksp2InstallService.ActiveEntry?.LaunchNatively ?? false)
+                                     && _wineRuntimeService.Detect() is null);
         var linuxLaunchBlockedTooltip = _operatingSystemService.IsMacOS()
             ? _localization["Home.Tooltip.NoRuntime"]
             : _localization["Home.Tooltip.LinuxSteam"];

@@ -324,6 +324,14 @@ https://ksp2redux.org</value>
     <value>Launch via Steam</value>
     <comment>Label of a check box. When ticked, the game is started through the Steam client.</comment>
   </data>
+  <data name="Settings.LaunchNatively.Label" xml:space="preserve">
+    <value>Launch natively</value>
+    <comment>Label of a check box, shown only on Apple Silicon Macs. When ticked, the native Mac version of the game starts instead of the Windows version through Wine.</comment>
+  </data>
+  <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
+    <value>Start the native Mac app (KSP2.app) in the install folder instead of running KSP2_x64.exe through Wine. Saves are kept apart: the native app stores them in your Library folder, Wine in its own prefix.</value>
+    <comment>Tooltip of the Launch natively label. KSP2.app and KSP2_x64.exe are file names, Wine and Library are names.</comment>
+  </data>
   <data name="Settings.LaunchViaSteam.Tooltip" xml:space="preserve">
     <value>Start KSP2 through the Steam client instead of running KSP2_x64.exe directly.</value>
     <comment>Tooltip of the Launch via Steam label. KSP2_x64.exe is a file name.</comment>
@@ -1092,6 +1100,11 @@ Make sure Steam is installed and try again.</value>
     <value>Couldn't start the game: {0}
 It may have been moved, removed, or blocked by antivirus software.</value>
     <comment>Message box text, two lines. {0} = the reason, in English.</comment>
+  </data>
+  <data name="Home.LaunchFailed.NoNativeApp" xml:space="preserve">
+    <value>This install has no native Mac app (KSP2.app).
+Turn off Launch natively in Settings to start the game through Wine.</value>
+    <comment>Message box text on a Mac, two lines. KSP2.app is a file name. Launch natively is the label of the setting.</comment>
   </data>
   <data name="Home.LaunchFailed.NoRuntime" xml:space="preserve">
     <value>KSP2 needs a Windows compatibility runtime to run on a Mac, and none was found.

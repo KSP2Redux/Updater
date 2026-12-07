@@ -80,7 +80,7 @@ public static class GameProcessFinder
     /// Picks the KSP2 processes out of a ps listing of process ids and command names.
     /// </summary>
     /// <param name="listing">Lines of a pid, whitespace, then the command name.</param>
-    /// <returns>The ids of the lines whose command is KSP2_x64.exe, by macOS or Windows path.</returns>
+    /// <returns>The ids of the lines whose command is KSP2_x64.exe, by macOS or Windows path, or the native KSP2.app.</returns>
     public static IReadOnlyList<int> ParseWineListing(string listing)
     {
         List<int> found = [];
@@ -102,6 +102,7 @@ public static class GameProcessFinder
         return found;
     }
 
-    private static bool IsGameCommand(string command) => command.AsSpan(command.LastIndexOfAny(['/', '\\']) + 1)
-        .Equals(Ksp2Install.KSP2_EXE_NAME, StringComparison.OrdinalIgnoreCase);
+    private static bool IsGameCommand(string command) =>
+        command.AsSpan(command.LastIndexOfAny(['/', '\\']) + 1).Equals(Ksp2Install.KSP2_EXE_NAME, StringComparison.OrdinalIgnoreCase) ||
+        command.Contains($"/{Ksp2Install.MAC_APP_NAME}/Contents/MacOS/", StringComparison.Ordinal);
 }

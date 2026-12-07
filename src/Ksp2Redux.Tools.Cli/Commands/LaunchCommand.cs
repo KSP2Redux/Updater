@@ -54,6 +54,22 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
         context.InstallService.ApplyActiveInstallBootConfig();
 
         // Steam on macOS cannot run KSP2, so LaunchThroughSteam is ignored there.
+        if (context.OperatingSystemService.IsMacOS() && entry.LaunchNatively)
+        {
+            if (install.FindNativeMacExecutable() is not { } executable)
+            {
+                return context.Output.Fail(ExitCode.LAUNCH_FAILED,
+                    $"'{entry.Name}' is set to launch natively, but the install has no {Ksp2Install.MAC_APP_NAME}.");
+            }
+            ProcessStartInfo nativeLaunch = new(executable) { WorkingDirectory = install.InstallDir };
+            if (!string.IsNullOrWhiteSpace(entry.LaunchArguments))
+            {
+                nativeLaunch.Arguments = entry.LaunchArguments;
+            }
+            return await StartAndReportAsync(context, nativeLaunch, install.InstallDir!, Ksp2Install.MAC_APP_NAME, settings, null,
+                cancellationToken, null);
+        }
+
         if (context.OperatingSystemService.IsMacOS())
         {
             return await LaunchThroughWineAsync(context, entry, install, settings, cancellationToken);

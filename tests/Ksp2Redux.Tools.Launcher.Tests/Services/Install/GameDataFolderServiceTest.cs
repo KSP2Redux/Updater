@@ -17,6 +17,8 @@ public class GameDataFolderServiceTest
 
         var environment = new Mock<IEnvironmentProvider>();
         environment.Setup(e => e.GetFolderPath(Environment.SpecialFolder.UserProfile)).Returns(userProfile);
+        environment.Setup(e => e.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))
+            .Returns("/Users/eivind/Library/Application Support");
 
         var operatingSystem = new Mock<IOperatingSystemService>();
         operatingSystem.Setup(o => o.IsLinux()).Returns(isLinux);
@@ -130,5 +132,21 @@ public class GameDataFolderServiceTest
 
         // Assert
         Assert.That(folder, Is.EqualTo(prefixFolder));
+    }
+
+    // The native app is a Unity player of its own, so its saves are outside every Wine prefix.
+    [Test]
+    public void Resolve_OnMacOSWithNativeLaunch_IsTheUnityDataFolder()
+    {
+        // Arrange
+        GameDataFolderService service = Build(isLinux: true, isMacOS: true, macGameDataFolder: "/wine/prefix/folder");
+        Ksp2InstallEntry entry = Entry("/Users/eivind/Games/KSP2/KSP2_x64.exe");
+        entry.LaunchNatively = true;
+
+        // Act
+        string? folder = service.Resolve(entry);
+
+        // Assert
+        Assert.That(folder, Is.EqualTo("/Users/eivind/Library/Application Support/Intercept Games/Kerbal Space Program 2"));
     }
 }

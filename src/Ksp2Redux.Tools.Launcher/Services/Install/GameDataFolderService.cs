@@ -34,9 +34,14 @@ public class GameDataFolderService(
 
     public string? Resolve(Ksp2InstallEntry? entry)
     {
-        if (operatingSystemService.IsMacOS()) return wineRuntimeService.GetGameDataFolder();
+        if (operatingSystemService.IsMacOS())
+            return entry?.LaunchNatively == true ? ResolveNativeMac() : wineRuntimeService.GetGameDataFolder();
         return operatingSystemService.IsLinux() ? ResolveUnderProton(entry) : ResolveOnWindows();
     }
+
+    // Unity's persistent data path on macOS, which .NET reports as the local application data folder.
+    private string ResolveNativeMac() => fileSystem.Path.Combine(
+        environmentProvider.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), PUBLISHER_FOLDER, GAME_FOLDER);
 
     private string ResolveOnWindows()
     {

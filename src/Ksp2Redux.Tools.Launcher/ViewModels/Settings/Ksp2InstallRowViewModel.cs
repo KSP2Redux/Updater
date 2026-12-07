@@ -48,6 +48,9 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
     public partial bool LaunchThroughSteam { get; set; }
 
     [ObservableProperty]
+    public partial bool LaunchNatively { get; set; }
+
+    [ObservableProperty]
     public partial string SteamAppId { get; set; }
 
     [ObservableProperty]
@@ -73,6 +76,7 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
         ReleaseChannel = entry.ReleaseChannel;
         IsActive = isActive;
         LaunchThroughSteam = entry.LaunchThroughSteam;
+        LaunchNatively = entry.LaunchNatively;
         SteamAppId = entry.SteamAppId;
         LaunchArguments = entry.LaunchArguments;
         DisableGraphicsJobs = entry.DisableGraphicsJobs;
@@ -121,6 +125,13 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
     {
         if (_entry.LaunchThroughSteam == value) return;
         _entry.LaunchThroughSteam = value;
+        _ksp2InstallService.NotifyInstallChanged(_entry.Id);
+    }
+
+    partial void OnLaunchNativelyChanged(bool value)
+    {
+        if (_entry.LaunchNatively == value) return;
+        _entry.LaunchNatively = value;
         _ksp2InstallService.NotifyInstallChanged(_entry.Id);
     }
 

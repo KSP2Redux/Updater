@@ -51,6 +51,22 @@ public class Ksp2Install
 
     public const string KSP2_EXE_NAME = "KSP2_x64.exe";
 
+    /// <summary>The native macOS app bundle that sits beside KSP2_x64.exe.</summary>
+    public const string MAC_APP_NAME = "KSP2.app";
+
+    /// <summary>
+    /// Find the executable of the native macOS app in this install.
+    /// </summary>
+    /// <returns>The single file in KSP2.app/Contents/MacOS, or null when the install has no native app.</returns>
+    public string? FindNativeMacExecutable()
+    {
+        string folder = _fileSystem.Path.Combine(InstallDir, MAC_APP_NAME, "Contents", "MacOS");
+        if (!_fileSystem.Directory.Exists(folder))
+            return null;
+        string[] files = _fileSystem.Directory.GetFiles(folder);
+        return files.Length == 1 ? files[0] : null;
+    }
+
     private static string GetManagedFolder(IFileSystem fileSystem, string installDir)
         => fileSystem.Path.Combine(installDir, "KSP2_x64_Data", "Managed");
 

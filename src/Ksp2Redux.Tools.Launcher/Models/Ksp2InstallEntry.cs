@@ -26,6 +26,11 @@ public class Ksp2InstallEntry
     public string ReleaseChannel { get; set; } = "beta";
     public GameVersion? LastInstalledVersion { get; set; }
     public bool LaunchThroughSteam { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether macOS starts the native KSP2.app in the install folder instead of KSP2_x64.exe through Wine.
+    /// </summary>
+    public bool LaunchNatively { get; set; } = false;
     public string SteamAppId { get; set; } = "954850";
     public string LaunchArguments { get; set; } = "";
     public bool DisableGraphicsJobs { get; set; } = false;
