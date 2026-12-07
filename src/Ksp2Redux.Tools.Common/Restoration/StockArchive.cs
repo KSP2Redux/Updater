@@ -372,7 +372,7 @@ public partial class StockArchive
             ct.ThrowIfCancellationRequested();
             EnsureSafePath(parent, true);
             EnsureAbsent(destination);
-            if (_fileSystem is RealFileSystem && RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            if (_fileSystem is RealFileSystem && IsNativeUnixHost)
                 PublishFile(_fileSystem, staging, destination, false);
             else
                 _fileSystem.Directory.Move(staging, destination);
@@ -400,7 +400,7 @@ public partial class StockArchive
     {
         ArgumentNullException.ThrowIfNull(expected);
         if (expected.HasUnixMetadata && _fileSystem is RealFileSystem &&
-            !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && !RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            !RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && !IsNativeUnixHost)
             throw new PlatformNotSupportedException("Unix archive metadata requires a verified native host adapter.");
         _limits.Validate(expected);
         byte[] bytes = expected.ToJson(_limits.MaxManifestBytes);
@@ -770,7 +770,7 @@ public partial class StockArchive
                 ((attributes & FileAttributes.Directory) != 0) != (!isLeaf || isDirectory))
                 throw new InvalidDataException($"Link or conflicting disk path '{current}' is invalid.");
         }
-        if (_fileSystem is RealFileSystem && RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (_fileSystem is RealFileSystem && IsNativeUnixHost)
             _ = LinuxIdentity(fullPath);
     }
 

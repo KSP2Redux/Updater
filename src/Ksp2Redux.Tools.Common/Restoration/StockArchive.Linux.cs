@@ -21,7 +21,7 @@ public partial class StockArchive
     /// <param name="path">The controlled canonical directory path.</param>
     public static void CreateDirectory(IFileSystem fileSystem, string path)
     {
-        if (fileSystem is not RealFileSystem || !RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (fileSystem is not RealFileSystem || !IsNativeUnixHost)
         {
             fileSystem.Directory.CreateDirectory(path);
             return;
@@ -58,7 +58,7 @@ public partial class StockArchive
     /// </summary>
     public static void PublishLinuxDirectory(IFileSystem fileSystem, string source, string destination)
     {
-        if (fileSystem is not RealFileSystem || !RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (fileSystem is not RealFileSystem || !IsNativeUnixHost)
             throw new PlatformNotSupportedException("Native Linux directory publication requires a Linux filesystem.");
         PublishLinuxFile(fileSystem, source, destination, false);
     }
@@ -73,7 +73,7 @@ public partial class StockArchive
     {
         if (fileSystem is not RealFileSystem || RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             return null;
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (!IsNativeUnixHost)
             throw new PlatformNotSupportedException("Unix permission metadata requires a verified host adapter.");
         int mode = LinuxIdentity(path).Mode & 0xfff;
         if (mode > 511)
@@ -93,7 +93,7 @@ public partial class StockArchive
     {
         if (fileSystem is not RealFileSystem || RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             return true;
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (!IsNativeUnixHost)
             throw new PlatformNotSupportedException("Unix permission metadata requires a verified host adapter.");
         if (externalStock)
         {
@@ -116,7 +116,7 @@ public partial class StockArchive
             throw new InvalidDataException("Unix permissions require ordinary bits and owner read access.");
         if (fileSystem is not RealFileSystem || RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             return;
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (!IsNativeUnixHost)
             throw new PlatformNotSupportedException("Unix permission metadata requires a verified host adapter.");
         LinuxSetMode(path, mode);
     }
@@ -177,10 +177,12 @@ public partial class StockArchive
     /// <returns>The inode, mount and permission metadata returned by statx.</returns>
     internal static LinuxStatus LinuxIdentity(string path)
     {
+        if (IsMacOS)
+            return MacIdentity(path);
         if (LinuxStatx(-100, path, 0x900, 0x17ff, out LinuxStatus before) != 0)
             throw LinuxFailure("inspect without following links", path);
         ValidateLinuxStatus(before, path);
-        int descriptor = LinuxOpen(path, 0xA0800);
+        int descriptor = LinuxOpen(path, OpenWithoutFollowingLinks);
         if (descriptor < 0)
             throw LinuxFailure("open without following links", path);
         try
@@ -229,18 +231,29 @@ public partial class StockArchive
         LinuxStatus status = LinuxIdentity(path);
         if (status.Attributes != 0)
             throw new InvalidDataException($"Linux inode attributes require a separate metadata contract: '{path}'.");
-        int descriptor = LinuxOpen(path, 0xA0800);
+        int descriptor = LinuxOpen(path, OpenWithoutFollowingLinks);
         if (descriptor < 0)
             throw LinuxFailure("open metadata", path);
         try
         {
-            nint length = LinuxListAttributes(descriptor, IntPtr.Zero, 0);
-            if (length < 0)
-                throw LinuxFailure("list extended metadata", path);
-            if (length != 0)
-                throw new InvalidDataException($"Linux extended attributes and ACLs require a separate metadata contract: '{path}'.");
+            if (IsMacOS)
+            {
+                MacRequireOnlyIgnoredAttributes(descriptor, path);
+            }
+            else
+            {
+                nint length = LinuxListAttributes(descriptor, IntPtr.Zero, 0);
+                if (length < 0)
+                    throw LinuxFailure("list extended metadata", path);
+                if (length != 0)
+                    throw new InvalidDataException($"Linux extended attributes and ACLs require a separate metadata contract: '{path}'.");
+            }
         }
         finally { _ = LinuxClose(descriptor); }
+        // macOS gives a new file its folder's group, so a mismatch here cannot be repaired by writing again.
+        if (IsMacOS && status.Group != LinuxGroup())
+            throw new InvalidDataException(
+                $"macOS installs must be in a folder that has your own group, such as one in your home folder: '{path}'.");
         return (status.Mode & 0xfff) == mode && status.User == LinuxUser() && status.Group == LinuxGroup();
     }
 
@@ -258,12 +271,12 @@ public partial class StockArchive
             ((current.Mode & 0xf000) == 0x4000 && (mode & 448) != 448))
             throw new InvalidDataException("Unsupported Unix permissions cannot be applied to a controlled path.");
         LinuxRequireMode(path, current.Mode & 0xfff);
-        int descriptor = LinuxOpen(path, 0xA0800);
+        int descriptor = LinuxOpen(path, OpenWithoutFollowingLinks);
         if (descriptor < 0)
             throw LinuxFailure("open for permissions", path);
         try
         {
-            if (LinuxChmod(descriptor, (uint)mode) != 0 || LinuxSync(descriptor) != 0)
+            if (LinuxChmod(descriptor, (uint)mode) != 0 || UnixSync(descriptor) != 0)
                 throw LinuxFailure("set and flush permissions", path);
         }
         finally { _ = LinuxClose(descriptor); }
@@ -277,15 +290,15 @@ public partial class StockArchive
     /// <param name="path">The affected directory.</param>
     public static void FlushLinuxDirectory(IFileSystem fileSystem, string path)
     {
-        if (fileSystem is not RealFileSystem || !RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (fileSystem is not RealFileSystem || !IsNativeUnixHost)
             return;
         _ = LinuxIdentity(path);
-        int descriptor = LinuxOpen(path, 0xB0000);
+        int descriptor = LinuxOpen(path, OpenDirectoryWithoutFollowingLinks);
         if (descriptor < 0)
             throw LinuxFailure("open directory for flush", path);
         try
         {
-            if (LinuxSync(descriptor) != 0)
+            if (UnixSync(descriptor) != 0)
                 throw LinuxFailure("flush directory", path);
         }
         finally { _ = LinuxClose(descriptor); }
@@ -294,15 +307,17 @@ public partial class StockArchive
     /// <summary>Flush the filesystem once before a private prepared tree can enter a transaction.</summary>
     public static void FlushPreparedLinuxTree(IFileSystem fileSystem, string path)
     {
-        if (fileSystem is not RealFileSystem || !RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (fileSystem is not RealFileSystem || !IsNativeUnixHost)
             return;
         _ = LinuxIdentity(path);
-        int descriptor = LinuxOpen(path, 0xB0000);
+        int descriptor = LinuxOpen(path, OpenDirectoryWithoutFollowingLinks);
         if (descriptor < 0)
             throw LinuxFailure("open prepared tree for flush", path);
         try
         {
-            if (LinuxSyncFileSystem(descriptor) != 0)
+            if (IsMacOS)
+                MacFlushTree(fileSystem, path, descriptor);
+            else if (LinuxSyncFileSystem(descriptor) != 0)
                 throw LinuxFailure("flush prepared tree", path);
         }
         finally { _ = LinuxClose(descriptor); }
@@ -369,7 +384,9 @@ public partial class StockArchive
     private static void PublishLinuxFile(IFileSystem fileSystem, string source, string destination, bool overwrite)
     {
         _ = LinuxIdentity(source);
-        if (LinuxRename(-100, source, -100, destination, overwrite ? 0u : 1u) != 0)
+        const uint renameExclusive = 4;
+        if ((IsMacOS ? MacRename(source, destination, overwrite ? 0u : renameExclusive)
+                : LinuxRename(-100, source, -100, destination, overwrite ? 0u : 1u)) != 0)
             throw LinuxFailure("atomic publication", destination);
         string sourceParent = fileSystem.Path.GetDirectoryName(source)!;
         string destinationParent = fileSystem.Path.GetDirectoryName(destination)!;
@@ -395,6 +412,8 @@ public partial class StockArchive
     private static safe extern nint LinuxListAttributes(int descriptor, IntPtr buffer, nuint length);
     [DllImport("libc", EntryPoint = "fchmod", SetLastError = true)]
     private static safe extern int LinuxChmod(int descriptor, uint mode);
+    private static int UnixSync(int descriptor) => IsMacOS ? MacFullSync(descriptor) : LinuxSync(descriptor);
+
     [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
     private static safe extern int LinuxSync(int descriptor);
     [DllImport("libc", EntryPoint = "syncfs", SetLastError = true)]

@@ -1,0 +1,214 @@
+using System.Buffers;
+using System.IO.Abstractions;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Ksp2Redux.Tools.Common.Restoration;
+
+public partial class StockArchive
+{
+    // The structure offsets below are the arm64 ones. Intel processes bind lstat and fstat to 32-bit inode layouts.
+    private static bool IsMacOS => RuntimeInformation.IsOSPlatform(OSPlatform.OSX) &&
+        RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
+
+    /// <summary>
+    /// Gets whether the host uses the native Unix adapter, on Linux or on macOS.
+    /// </summary>
+    public static bool IsNativeUnixHost => RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || IsMacOS;
+
+    // O_RDONLY with O_NOFOLLOW, O_NONBLOCK and O_CLOEXEC, then the same with O_DIRECTORY, in each kernel's numbering.
+    private static int OpenWithoutFollowingLinks => IsMacOS ? 0x1000104 : 0xA0800;
+    private static int OpenDirectoryWithoutFollowingLinks => IsMacOS ? 0x1100100 : 0xB0000;
+
+    // macOS and Finder attach these to files that were downloaded, tagged, indexed or opened. None of them changes what
+    // the game reads, and none of them is restored, so a replaced file simply loses them.
+    private static readonly string[] MacIgnoredAttributes =
+        ["com.apple.provenance", "com.apple.quarantine", "com.apple.FinderInfo", "com.apple.lastuseddate#PS"];
+    private const string MacSpotlightAttributePrefix = "com.apple.metadata:";
+
+    // Offsets are pinned from the arm64 macOS SDK headers sys/stat.h and sys/mount.h.
+    [StructLayout(LayoutKind.Explicit, Size = 144)]
+    private struct MacStatus
+    {
+        [FieldOffset(0)] internal safe int Device;
+        [FieldOffset(4)] internal safe ushort Mode;
+        [FieldOffset(6)] internal safe ushort Links;
+        [FieldOffset(8)] internal safe ulong Inode;
+        [FieldOffset(16)] internal safe uint User;
+        [FieldOffset(20)] internal safe uint Group;
+        [FieldOffset(116)] internal safe uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 2168)]
+    private struct MacFileSystemStatus
+    {
+        [FieldOffset(48)] internal safe ulong FileSystemIdentity;
+        [FieldOffset(72)] internal safe ulong FileSystemTypeStart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MacAttributeList
+    {
+        internal ushort BitmapCount;
+        internal ushort Reserved;
+        internal uint Common;
+        internal uint Volume;
+        internal uint Directory;
+        internal uint File;
+        internal uint Fork;
+    }
+
+    /// <summary>
+    /// Read a canonical macOS path without following its final component and reject unsafe aliases.
+    /// </summary>
+    /// <remarks>
+    /// The descriptor's full path must equal the declared path byte for byte, which rejects symlinked ancestors and
+    /// case aliases on case-insensitive volumes. Only APFS volumes are admitted because exclusive rename depends on it.
+    /// </remarks>
+    /// <param name="path">The existing canonical path.</param>
+    /// <returns>The identity in the shape the Linux adapter produces.</returns>
+    private static LinuxStatus MacIdentity(string path)
+    {
+        if (MacLinkStatus(path, out MacStatus before) != 0)
+            throw LinuxFailure("inspect without following links", path);
+        ValidateLinuxStatus(MacToLinux(before, 0), path);
+        int descriptor = LinuxOpen(path, OpenWithoutFollowingLinks);
+        if (descriptor < 0)
+            throw LinuxFailure("open without following links", path);
+        try
+        {
+            if (MacDescriptorStatus(descriptor, out MacStatus status) != 0 ||
+                MacDescriptorFileSystemStatus(descriptor, out MacFileSystemStatus volume) != 0)
+                throw LinuxFailure("fstat", path);
+            // The first eight bytes of the NUL-padded type name, "apfs" in little-endian order.
+            if (volume.FileSystemTypeStart != 0x73667061)
+                throw new InvalidDataException($"macOS installs require an APFS volume: '{path}'.");
+            var identity = MacToLinux(status, volume.FileSystemIdentity);
+            ValidateLinuxStatus(identity, path);
+            if (status.Inode != before.Inode || status.Device != before.Device)
+                throw new InvalidDataException($"macOS path identity changed while opening '{path}'.");
+            if (MacDescriptorPath(descriptor, path) != path)
+                throw new InvalidDataException($"macOS path does not resolve to its canonical declared identity: '{path}'.");
+            return identity;
+        }
+        finally { _ = LinuxClose(descriptor); }
+    }
+
+    /// <summary>
+    /// Flush a descriptor and then the drive's own write cache.
+    /// </summary>
+    /// <remarks>
+    /// fsync on macOS stops at the drive, which may still reorder or lose cached writes on power loss. F_FULLFSYNC
+    /// waits for the drive cache too, the same flush .NET uses for FileStream.Flush(true).
+    /// </remarks>
+    private static int MacFullSync(int descriptor)
+    {
+        const int fullSync = 51;
+        return MacControl(descriptor, fullSync);
+    }
+
+    // Each fsync only reaches the drive. The final F_FULLFSYNC empties the drive cache once for all of them.
+    private static void MacFlushTree(IFileSystem fileSystem, string path, int rootDescriptor)
+    {
+        foreach (string entry in fileSystem.Directory.EnumerateFileSystemEntries(path, "*", SearchOption.AllDirectories))
+        {
+            bool directory = fileSystem.Directory.Exists(entry);
+            int descriptor = LinuxOpen(entry, directory ? OpenDirectoryWithoutFollowingLinks : OpenWithoutFollowingLinks);
+            if (descriptor < 0)
+                throw LinuxFailure("open prepared entry for flush", entry);
+            try
+            {
+                if (LinuxSync(descriptor) != 0)
+                    throw LinuxFailure("flush prepared entry", entry);
+            }
+            finally { _ = LinuxClose(descriptor); }
+        }
+        if (MacFullSync(rootDescriptor) != 0)
+            throw LinuxFailure("flush prepared tree", path);
+    }
+
+    private static LinuxStatus MacToLinux(MacStatus status, ulong mount) => new()
+    {
+        Mask = 0x17ff,
+        Attributes = status.Flags,
+        Links = status.Links,
+        User = status.User,
+        Group = status.Group,
+        Mode = status.Mode,
+        Inode = status.Inode,
+        DeviceMajor = (uint)status.Device >> 24,
+        DeviceMinor = (uint)status.Device & 0xffffff,
+        Mount = mount
+    };
+
+    private static string MacDescriptorPath(int descriptor, string path)
+    {
+        const uint fullPath = 0x8000000;
+        const int capacity = 4 + 8 + 1024;
+        var request = new MacAttributeList { BitmapCount = 5, Common = fullPath };
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(capacity);
+        try
+        {
+            if (MacDescriptorAttributes(descriptor, ref request, buffer, capacity, 0) != 0)
+                throw LinuxFailure("read descriptor path", path);
+            int offset = 4 + BitConverter.ToInt32(buffer, 4);
+            int length = BitConverter.ToInt32(buffer, 8);
+            if (offset < 12 || length < 1 || offset + length > capacity)
+                throw new InvalidDataException($"macOS returned an invalid descriptor path for '{path}'.");
+            return Encoding.UTF8.GetString(buffer, offset, length - 1);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static void MacRequireOnlyIgnoredAttributes(int descriptor, string path)
+    {
+        // macOS keeps access control lists outside the extended attribute namespace, so they need their own query.
+        const int extendedAccessControl = 0x100;
+        const int noAccessControl = 2;
+        IntPtr accessControl = MacDescriptorAccessControl(descriptor, extendedAccessControl);
+        if (accessControl == IntPtr.Zero && Marshal.GetLastPInvokeError() != noAccessControl)
+            throw LinuxFailure("read access control list", path);
+        if (accessControl != IntPtr.Zero)
+        {
+            _ = MacFreeAccessControl(accessControl);
+            throw new InvalidDataException($"macOS access control lists require a separate metadata contract: '{path}'.");
+        }
+        nint length = MacListAttributes(descriptor, null, 0, 0);
+        if (length < 0)
+            throw LinuxFailure("list extended metadata", path);
+        if (length == 0)
+            return;
+        byte[] names = new byte[length];
+        if (MacListAttributes(descriptor, names, (nuint)length, 0) != length)
+            throw LinuxFailure("list extended metadata", path);
+        foreach (string name in Encoding.UTF8.GetString(names).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!MacIgnoredAttributes.Contains(name) && !name.StartsWith(MacSpotlightAttributePrefix, StringComparison.Ordinal))
+                throw new InvalidDataException($"macOS extended attribute '{name}' requires a separate metadata contract: '{path}'.");
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "lstat", SetLastError = true)]
+    private static safe extern int MacLinkStatus([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out MacStatus result);
+    [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
+    private static safe extern int MacDescriptorStatus(int descriptor, out MacStatus result);
+    [DllImport("libc", EntryPoint = "fstatfs", SetLastError = true)]
+    private static safe extern int MacDescriptorFileSystemStatus(int descriptor, out MacFileSystemStatus result);
+    [DllImport("libc", EntryPoint = "fgetattrlist", SetLastError = true)]
+    private static safe extern int MacDescriptorAttributes(int descriptor, ref MacAttributeList request, [Out] byte[] buffer,
+        nuint length, uint options);
+    [DllImport("libc", EntryPoint = "flistxattr", SetLastError = true)]
+    private static safe extern nint MacListAttributes(int descriptor, [Out] byte[]? buffer, nuint length, int options);
+    [DllImport("libc", EntryPoint = "acl_get_fd_np", SetLastError = true)]
+    private static safe extern IntPtr MacDescriptorAccessControl(int descriptor, int type);
+    [DllImport("libc", EntryPoint = "acl_free")]
+    private static safe extern int MacFreeAccessControl(IntPtr accessControl);
+    [DllImport("libc", EntryPoint = "renamex_np", SetLastError = true)]
+    private static safe extern int MacRename([MarshalAs(UnmanagedType.LPUTF8Str)] string source,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string target, uint flags);
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static safe extern int MacControl(int descriptor, int command);
+}

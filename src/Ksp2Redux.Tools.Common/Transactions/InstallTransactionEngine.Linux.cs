@@ -6,7 +6,8 @@ namespace Ksp2Redux.Tools.Common.Transactions;
 
 public partial class InstallTransactionEngine
 {
-    private bool IsNativeLinux => _fileSystem is RealFileSystem && RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
+    // Linux and macOS share the native Unix adapter, which branches only at the system calls.
+    private bool IsNativeLinux => _fileSystem is RealFileSystem && StockArchive.IsNativeUnixHost;
 
     private void ValidateNativePathIdentity(string path)
     {
@@ -18,7 +19,7 @@ public partial class InstallTransactionEngine
 
     private static void ValidateNativeFileStreams(string path)
     {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (StockArchive.IsNativeUnixHost)
             _ = StockArchive.LinuxIdentity(path);
         else
             ValidateWindowsFileStreams(path);

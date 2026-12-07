@@ -18,10 +18,10 @@ public partial class InstallTransactionEngineTest
     /// Native Linux installation and full fixture archive restoration use the canonical transaction engine.
     /// </summary>
     /// <returns>The fixture task.</returns>
-    [Test, Platform("Linux")]
+    [Test, Platform("Linux,MacOsX")]
     public async Task NativeLinux_ApplyAndRestoreAsync()
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException();
         using var fixture = new NativeLinuxFixture();
         string root = fixture.Root;
@@ -41,6 +41,7 @@ public partial class InstallTransactionEngineTest
             LinuxPut(fs, source, file.Key, file.Value);
         }
         LinuxPut(fs, install, "mods/user.txt", "unknown user bytes");
+        LinuxPut(fs, install, "StreamingAssets/StandaloneOSX/layer.bin", "unknown layer bytes");
         StockBaselineManifest stock = LinuxManifest("linux-owned-stock", original);
         StockBaselineManifest target = LinuxManifest("linux-owned-target", changed);
         string archivePath = fs.Path.Combine(install, "uninstall.zip");
@@ -74,6 +75,8 @@ public partial class InstallTransactionEngineTest
             }
             Assert.That(fs.File.ReadAllBytes(archivePath), Is.EqualTo(archiveBytes));
             Assert.That(fs.File.ReadAllText(fs.Path.Combine(install, "mods/user.txt")), Is.EqualTo("unknown user bytes"));
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(install, "StreamingAssets/StandaloneOSX/layer.bin")),
+                Is.EqualTo("unknown layer bytes"));
             success = true;
         }
         catch (Exception failure)
@@ -89,7 +92,7 @@ public partial class InstallTransactionEngineTest
     }
 
     /// <summary>An interrupted large private stage restores all source files before any game change.</summary>
-    [TestCase(true), TestCase(false), Platform("Linux")]
+    [TestCase(true), TestCase(false), Platform("Linux,MacOsX")]
     public async Task NativeLinux_InterruptedParallelStagingRestoresOwnedSourceAsync(bool keepBackup)
     {
         using var fixture = new NativeLinuxFixture();
@@ -154,7 +157,7 @@ public partial class InstallTransactionEngineTest
 
     private static void LinuxPut(RealFileSystem fs, string root, string relative, string text)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException();
         string path = fs.Path.Combine(root, relative);
         string directory = fs.Path.GetDirectoryName(path)!;
@@ -181,10 +184,10 @@ public partial class InstallTransactionEngineTest
     /// Applying ordinary permissions rejects existing special bits without changing the owned witness.
     /// </summary>
     /// <param name="specialBit">The existing setuid, setgid or sticky permission bit.</param>
-    [TestCase(2048), TestCase(1024), TestCase(512), Platform("Linux")]
+    [TestCase(2048), TestCase(1024), TestCase(512), Platform("Linux,MacOsX")]
     public void NativeLinux_ExistingSpecialPermissionsRemainUnchanged(int specialBit)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException();
         using var fixture = new NativeLinuxFixture($"-special-{specialBit}");
         string root = fixture.Root;
@@ -314,10 +317,10 @@ public partial class InstallTransactionEngineTest
     /// </summary>
     /// <param name="cancel">True to cancel after publication, false to inject interruption.</param>
     /// <returns>The fixture task.</returns>
-    [TestCase(false), TestCase(true), Platform("Linux")]
+    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
     public async Task NativeLinux_PostPublicationRecoveryAsync(bool cancel)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException();
         using var fixture = new NativeLinuxFixture(cancel ? "-cancel" : "-interrupt");
         string root = fixture.Root;
