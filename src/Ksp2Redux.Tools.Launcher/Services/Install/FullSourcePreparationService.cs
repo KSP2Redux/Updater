@@ -437,7 +437,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             }
             throw;
         }
-        if (_os.IsLinux())
+        if (_os.IsNativeUnix())
         {
             if (ReleaseManifestValidator.GetPrepatchBaseline(descriptor) is { } prepatch && source == BaselineRoot(prepatch))
                 TryDiscardPreparationTree(source, "baselines", prepatch);
@@ -754,7 +754,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     private bool CanUseInstalledStock(StockBaselineManifest stock) =>
-        _os.IsWindows() || (_os.IsLinux() && !stock.HasUnixMetadata);
+        _os.IsWindows() || (_os.IsNativeUnix() && !stock.HasUnixMetadata);
 
     private async Task<AuthorityRelease> ResolvePreparedAsync(FullSourcePreparedTarget target, CancellationToken ct)
     {
@@ -832,7 +832,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         if (string.IsNullOrWhiteSpace(trusted.Authority) || trusted.Authority.Length > 4096)
             throw new InvalidDataException("The configured feed returned no authority evidence.");
         if (trusted.Authority.StartsWith("online-https:", StringComparison.Ordinal))
-            ReleaseManifestValidator.ValidateHosted(trusted.Manifest, _os.IsLinux());
+            ReleaseManifestValidator.ValidateHosted(trusted.Manifest, _os.IsNativeUnix());
         else
             ReleaseManifestValidator.Validate(trusted.Manifest);
         return trusted.Manifest.Patches.Where(patch => patch.FullSource is not null)
@@ -1034,7 +1034,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private StockBaselineManifest StockArchiveContract(string archive, StockBaselineManifest expected, CancellationToken ct)
     {
-        if (!_os.IsLinux() || expected.HasUnixMetadata || _archive.ReadEmbeddedManifest(archive, ct) is not { } bytes)
+        if (!_os.IsNativeUnix() || expected.HasUnixMetadata || _archive.ReadEmbeddedManifest(archive, ct) is not { } bytes)
             return expected;
         var stored = StockBaselineManifest.FromJson(bytes);
         // The archive supplies only local permission metadata. The publisher still supplies every expected byte.
@@ -1352,8 +1352,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private void EnsureSupported()
     {
-        if (!_os.IsWindows() && !_os.IsLinux())
-            throw new PlatformNotSupportedException("Full-source preparation requires a verified Windows or Linux host adapter.");
+        if (!_os.IsWindows() && !_os.IsNativeUnix())
+            throw new PlatformNotSupportedException("Full-source preparation requires a verified Windows, Linux or Apple Silicon macOS host adapter.");
     }
 
     private string At(string root, string path) => _fs.Path.Combine(root, path.Replace('/', _fs.Path.DirectorySeparatorChar));

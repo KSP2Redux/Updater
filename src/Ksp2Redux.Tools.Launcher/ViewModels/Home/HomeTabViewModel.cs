@@ -753,7 +753,7 @@ public partial class HomeTabViewModel : ViewModelBase
     }
 
     private bool CanRepair(Ksp2Install? install) => install?.ManagedRelease is not null && !InstallationDisabled &&
-        (_operatingSystemService.IsWindows() || _operatingSystemService.IsLinux());
+        (_operatingSystemService.IsWindows() || _operatingSystemService.IsNativeUnix());
 
     private void RebuildVersionsCollection()
     {

@@ -22,10 +22,10 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
-    [TestCase(false), TestCase(true), Platform("Linux")]
+    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync(bool migrateLegacy)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException();
         using var native = new NativeLinuxFixture("-portable-prepatch");
         var fs = native.FileSystem;
@@ -84,7 +84,9 @@ public partial class FullSourcePreparationServiceTest
         var feed = new ReleaseManifest { SchemaVersion = 3, Channel = CHANNEL, GeneratedAt = DateTime.UtcNow, Patches = [release] };
         var fixture = new Fixture(fs, native.Root, stockRoot, stock, target, artifact, publication, suppliedFeed: feed, suppliedPatch: release);
         fixture.Os.Setup(service => service.IsWindows()).Returns(false);
-        fixture.Os.Setup(service => service.IsLinux()).Returns(true);
+        fixture.Os.Setup(service => service.IsLinux()).Returns(OperatingSystem.IsLinux());
+        fixture.Os.Setup(service => service.IsMacOS()).Returns(OperatingSystem.IsMacOS());
+        fixture.Os.Setup(service => service.IsNativeMacOS()).Returns(OperatingSystem.IsMacOS());
         fixture.Transport.Setup(service => service.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new TrustedReleaseManifest(fixture.Feed(), "online-https:https://fixture.test/manifest-beta.json"));
 

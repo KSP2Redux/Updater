@@ -1,6 +1,7 @@
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -28,7 +29,7 @@ public partial class FullSourcePreparationService
         string storage = At(_fs.Path.GetDirectoryName(install)!, $".redux-fullsource-{id:N}");
         bool createArchive = Entry(id).KeepStockBackup && stock is { ExistingArchive: null } && !HasReusableBackup(install, storage, stock, ct);
         long archive = createArchive ? EstimateArchiveSpace(stock!.Stock) : 0;
-        bool sameVolume = _fs is RealFileSystem && _os.IsLinux()
+        bool sameVolume = _fs is RealFileSystem && _os.IsNativeUnix()
             ? StockArchive.CanRenameOnLinux(stages, install)
             : string.Equals(_fs.Path.GetPathRoot(stages), _fs.Path.GetPathRoot(install), StringComparison.OrdinalIgnoreCase);
         var filePaths = target.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
@@ -58,7 +59,7 @@ public partial class FullSourcePreparationService
     {
         if (!_fs.Directory.Exists(storage) || !_fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Any())
             return false;
-        var contract = _os.IsLinux()
+        var contract = _os.IsNativeUnix()
             ? FullSourceInstallationService.ObserveLinuxStockPermissions(_fs, _paths, stock.Stock, stock.SourceRoot, ct)
             : stock.Stock;
         string file = FullSourceInstallationService.ReleasedStockArchiveName(install, contract.ToJson(), _os.IsWindows());

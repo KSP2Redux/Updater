@@ -11,6 +11,7 @@ using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
@@ -164,7 +165,7 @@ public partial class FullSourcePreparationService
             throw new InvalidDataException("The prepatch cache differs from its pinned contract and has been preserved.");
         string cache = CacheRoot();
         string staging = At(cache, $"{PREPATCH_STAGE_PREFIX}{Guid.NewGuid():N}");
-        string? distribution = _os.IsLinux() && stockPreparation is null
+        string? distribution = _os.IsNativeUnix() && stockPreparation is null
             ? await RestorePrepatchArchiveAsync(descriptor, prepatch, staging, ct, reportPreparation)
             : null;
         RecipeSource? original = null;
@@ -172,7 +173,7 @@ public partial class FullSourcePreparationService
         if (distribution is null)
         {
             (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, stockPreparation, ct, reportPreparation, installationId);
-            if (_os.IsLinux() && !prepatch.HasUnixMetadata && stockPreparation is { ExistingArchive: null } &&
+            if (_os.IsNativeUnix() && !prepatch.HasUnixMetadata && stockPreparation is { ExistingArchive: null } &&
                 original.Root == stockPreparation.SourceRoot)
                 return await PrepareTouchedPrepatchAsync(descriptor, prepatch, original, distribution, staging, ct, reportPreparation);
             if (_os.IsWindows())

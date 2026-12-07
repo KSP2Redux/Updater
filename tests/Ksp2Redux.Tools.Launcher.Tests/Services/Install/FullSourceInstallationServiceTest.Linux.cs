@@ -22,7 +22,7 @@ public partial class FullSourceInstallationServiceTest
     /// <returns>The native fixture task.</returns>
     [TestCase(false)]
     [TestCase(true)]
-    [Platform("Linux")]
+    [Platform("Linux,MacOsX")]
     public async Task NativeLinux_CoordinatorInstallChannelRepairUninstallAsync(bool missingArchive)
     {
         using var fixture = new NativeLinuxFixture("-coordinator");

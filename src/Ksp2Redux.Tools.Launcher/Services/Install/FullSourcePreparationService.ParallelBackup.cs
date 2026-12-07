@@ -2,6 +2,7 @@ using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -24,7 +25,7 @@ public partial class FullSourcePreparationService
         string archivePath = stage + ".zip";
         _paths.ValidateControlledPath(archivePath);
         var archive = new StockArchive(_fs, _zip, availableSpace: _space.GetAvailableFreeSpace, compressEntries: _os.IsWindows());
-        StockBaselineManifest archiveContract = _os.IsLinux()
+        StockBaselineManifest archiveContract = _os.IsNativeUnix()
             ? FullSourceInstallationService.ObserveLinuxStockPermissions(_fs, _paths, stock!.Stock, stock.SourceRoot, ct)
             : stock!.Stock;
         var targetTask = Task.Run(() => reconstruct(token), token);
@@ -68,7 +69,7 @@ public partial class FullSourcePreparationService
     private bool CanBuildBackupAlongsideTarget(string stage, long stageBytes, string recipeSource, bool hasPrepatchOverlay,
         FullSourceStockPreparation? stock)
     {
-        bool linux = _os.IsLinux();
+        bool linux = _os.IsNativeUnix();
         if ((!_os.IsWindows() && !linux) || _fs is not RealFileSystem ||
             stock is not { ExistingArchive: null, InstallationId: { } id, SourceRoot.Length: > 0 } ||
             stock.SourceRoot != InstallRoot(Entry(id)))
