@@ -114,6 +114,12 @@ public partial class HomeTabViewModel : ViewModelBase
 
     public bool IsOperationRunning => _cancelCurrentOperation is not null;
 
+    /// <summary>
+    /// Whether closing the window now would cut off work on the game's files. A launch stays the current
+    /// operation until the game exits, but once the game has started the launcher only waits for it.
+    /// </summary>
+    public bool BlocksClosing => IsOperationRunning && _gameSession is null;
+
     private bool _explainingClose;
 
     /// <summary>Tells the player the window stays open until the running operation ends. Shown once at a time.</summary>
