@@ -143,6 +143,112 @@ public partial class FullSourceInstallationServiceTest
     }
 
     /// <summary>
+    /// Repair can reinstall all Redux files while leaving stock-only files and directories on disk.
+    /// </summary>
+    /// <param name="keepBackup">Whether to restore missing stock files from the archive or a separate folder.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task MixedStock_UninstallAfterRepairPreservesOriginalsAndReleasesProfileAsync(bool keepBackup)
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync(keepBackup);
+        if (!keepBackup)
+            fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        Generation(fixture, await Apply(fixture, initial: false, repair: true));
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, "obsolete.bin"));
+        string original = At(fixture.Fs, fixture.Install, "retired/tree/owned.bin");
+        var timestamp = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        fixture.Fs.File.SetLastWriteTimeUtc(original, timestamp);
+        Put(fixture.Fs, fixture.Install, "retired/tree/user.txt", USER_BYTES);
+
+        var service = fixture.Service();
+        var stock = await service.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+
+        Assert.That(stock.Generation.ToJson(), Is.EqualTo(fixture.Stock.Stock.ToJson()));
+        Generation(fixture, stock);
+        Assert.That(fixture.Fs.File.GetLastWriteTimeUtc(original), Is.EqualTo(timestamp));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "retired/tree/user.txt")), Is.EqualTo(USER_BYTES));
+        Assert.That(service.HasCatalog(fixture.Install), Is.False);
+        var installs = Installs(fixture).Installs;
+        installs.RemoveInstall(fixture.Entry.Id);
+        Assert.That(installs.Entries, Is.Empty);
+    }
+
+    /// <summary>
+    /// A single modified file blocks uninstall without reporting or changing verified originals.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task MixedStock_ConflictsListOnlyFilesThatDifferFromStockAsync()
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync();
+        await Apply(fixture, initial: false, repair: true);
+        Put(fixture.Fs, fixture.Install, "obsolete.bin", "STOCK OBSOLETE BYTES");
+        var before = LiveUseSnapshot(fixture);
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+
+        Assert.That(failure!.Message, Does.Contain("obsolete.bin").And.Not.Contain("retired/tree"));
+        LiveUseUnchanged(fixture, before);
+    }
+
+    /// <summary>
+    /// The transaction checks the original files again after the initial collision scan.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task MixedStock_ChangedOriginalAfterVerificationStopsBeforeMutationAsync()
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync();
+        await Apply(fixture, initial: false, repair: true);
+        var service = fixture.Service((operation, after) =>
+        {
+            if (operation == "engine-apply" && !after)
+                Put(fixture.Fs, fixture.Install, "obsolete.bin", USER_BYTES);
+        });
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            service.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "obsolete.bin")), Is.EqualTo(USER_BYTES));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "added.bin")), Is.EqualTo("generation two addition"));
+        Assert.That(service.HasCatalog(fixture.Install), Is.True);
+    }
+
+    /// <summary>
+    /// Recovery must distinguish the stock files already on disk from the ones restored by the transaction.
+    /// </summary>
+    /// <param name="committed">Whether to interrupt publication before or after the engine commits.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task MixedStock_InterruptedUninstallKeepsPreexistingStockPathsAsync(bool committed)
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync();
+        await Apply(fixture, initial: false, repair: true);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, "obsolete.bin"));
+        var interrupted = fixture.Service((operation, after) =>
+        {
+            if (committed && operation == "engine-apply" && after)
+                throw new IOException("Simulated interruption after commit.");
+        }, (operation, after) =>
+        {
+            if (!committed && operation.StartsWith("install-", StringComparison.Ordinal) && after &&
+                fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "obsolete.bin")))
+                throw new IOException("Simulated interruption during publication.");
+        });
+        await Assert.ThrowsAsync<IOException>(() =>
+            interrupted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+
+        var service = fixture.Service();
+        var stock = await service.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+        Generation(fixture, stock);
+        Assert.That(service.HasCatalog(fixture.Install), Is.False);
+        Generation(fixture, await Apply(fixture, service));
+    }
+
+    /// <summary>
     /// Explicit uninstall releases an externally restored stock installation without a second stock source.
     /// </summary>
     /// <param name="keepBackup">Whether the original install requested an offline backup.</param>

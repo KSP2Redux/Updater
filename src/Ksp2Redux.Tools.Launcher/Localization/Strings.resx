@@ -2196,6 +2196,13 @@ Game folder: {1}
 To continue, move the listed items outside the game folder, or manually delete the listed files you no longer need. Then retry.</value>
     <comment>{0} explains which game version was expected. {1} is the install folder. {2} lists paths relative to that folder, one per line.</comment>
   </data>
+  <data name="Install.Restore.StockConflicts" xml:space="preserve">
+    <value>These items differ from the original game files. The launcher left them in place. Move the listed items outside the game folder, then retry Uninstall Redux.
+
+Game folder: {0}
+{1}</value>
+    <comment>{0} is the install folder. {1} lists conflicting paths relative to that folder, one per line.</comment>
+  </data>
   <data name="Install.Error.RetainedFileMismatch" xml:space="preserve">
     <value>Some files configured to be kept are missing or differ from the selected release. Restore the expected copies in the game folder and retry.
 

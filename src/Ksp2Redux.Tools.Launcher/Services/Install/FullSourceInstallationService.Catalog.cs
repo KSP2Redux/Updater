@@ -55,7 +55,8 @@ public partial class FullSourceInstallationService
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OwnedSourceStaging = false,
         // The release settings for a Redux target, or the original settings to restore for a stock target.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? BootConfigSettings = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool BackupOmitted = false)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool BackupOmitted = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ExistingStockPaths = null)
     {
         /// <summary>
         /// Gets whether the game already matched stock when uninstall started.
@@ -459,7 +460,18 @@ public partial class FullSourceInstallationService
         var directories = current.Directories.Concat(target.Directories).ToHashSet(StringComparer.Ordinal);
         IEnumerable<string> retained = catalog.RetainedFiles.Where(targetFiles.Contains);
         IEnumerable<string> unowned = catalog.UnownedDirectories.Where(directories.Contains);
-        if (operation.IsStockRepair)
+        if (operation.ExistingStockPaths is { } paths)
+        {
+            // Keep verified originals out of both replacement and rollback. Reuse the same paths
+            // after a restart, even if the transaction has since created more stock files.
+            var stockDirectories = target.Directories.Except(current.Directories, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+            if (operation.Release is not null || operation.IsRepair ||
+                paths.Any(path => !targetFiles.Contains(path) && !stockDirectories.Contains(path)))
+                throw new InvalidDataException("Only a stock restoration can retain existing stock paths.");
+            retained = retained.Concat(paths.Where(targetFiles.Contains));
+            unowned = unowned.Concat(paths.Where(stockDirectories.Contains));
+        }
+        else if (operation.IsStockRepair)
         {
             // The store recreated these paths. Require their exact stock contents without taking ownership
             // of them during the transaction. Rebuild the same exclusions on restart from the saved manifests.

@@ -593,6 +593,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         StockBaselineManifest stock = Manifest(catalog.Stock);
         StockBaselineManifest? restored = catalog.Release is null ? null : TryVerifyRestoredStock(catalog, current, stock, ct);
         string? externalStock = null;
+        string[]? existingStockPaths = null;
         if (restored is null)
         {
             if (!hasBackup)
@@ -601,7 +602,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 RetireCompletedPayloadsLocked(entry, ct);
             catalog = ReadCatalog(entry)!;
             VerifyTree(Root(entry), current, ct);
-            VerifyCollisions(catalog, current, stock, ct);
+            existingStockPaths = VerifyCollisions(catalog, current, stock, ct, restoringStock: true);
         }
         EnsureMutationAllowed(entry);
         if (hasBackup && catalog.Archive is null)
@@ -609,7 +610,10 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         var stockSettings = hasBackup ? ReadStockBootConfig(catalog.Archive!, stock, log, ct) : [];
         Operation operation = Begin(entry, catalog, restored ?? current, stock, null, log, repair: restored is not null,
             stockArchiveSource: restored is null && hasBackup && CanRetirePayloads,
-            bootConfigSettings: stockSettings) with { Archive = hasBackup ? catalog.Archive : null, BackupOmitted = !hasBackup };
+            bootConfigSettings: stockSettings, existingStockPaths: existingStockPaths) with
+        {
+            Archive = hasBackup ? catalog.Archive : null, BackupOmitted = !hasBackup
+        };
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-prepare");
         Catalog previousCatalog = catalog;
         catalog = catalog with { Pending = operation.TransactionId };
@@ -708,7 +712,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private Operation Begin(Ksp2InstallEntry entry, Catalog catalog, StockBaselineManifest current,
         StockBaselineManifest target, FullSourceReleaseIdentity? identity, Action<LogMessage> log, bool repair = false,
         bool stockArchiveSource = false, bool fullDirectorySource = false,
-        IReadOnlyDictionary<string, string>? bootConfigSettings = null, long archiveBytes = 0, bool stageOnDisk = false)
+        IReadOnlyDictionary<string, string>? bootConfigSettings = null, long archiveBytes = 0, bool stageOnDisk = false,
+        string[]? existingStockPaths = null)
     {
         Guid id = Guid.NewGuid();
         if (Exists(SourceRoot(entry, id)) || Exists(WorkRoot(entry, id)) || Exists(OperationPath(entry, id)) ||
@@ -732,6 +737,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             SparseSourceStaging: identity is not null && CanRetirePayloads && !fullDirectorySource, StockArchiveSource: stockArchiveSource,
             MovedFileUndo: CanRetirePayloads,
             OwnedSourceStaging: identity is not null && CanRetirePayloads && _fs is RealFileSystem,
+            ExistingStockPaths: existingStockPaths,
             // An empty record means the release has none, which differs from a catalog that never recorded them.
             BootConfigSettings: (bootConfigSettings ?? new Dictionary<string, string>())
                 .Where(setting => BootConfigFile.IsValidSetting(setting.Key, setting.Value))
@@ -1206,8 +1212,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             GetReleasedStockUnownedDirectories(entry, stock), ct, stock.CurrentOwned.BaselineIdentity == stock.Stock.BaselineIdentity, preflight: true);
     }
 
-    private void VerifyCollisions(Catalog catalog, StockBaselineManifest current, StockBaselineManifest target, CancellationToken ct,
-        bool fromStock = false)
+    private string[]? VerifyCollisions(Catalog catalog, StockBaselineManifest current, StockBaselineManifest target, CancellationToken ct,
+        bool fromStock = false, bool restoringStock = false)
     {
         if (_os.IsLinux())
         {
@@ -1217,11 +1223,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     throw new NotSupportedException("Existing Unix directory permission changes require a metadata transaction before preparation.");
             }
         }
-        VerifyPathCollisions(catalog.InstallRoot, current, target, catalog.RetainedFiles, catalog.UnownedDirectories, ct, fromStock);
+        return VerifyPathCollisions(catalog.InstallRoot, current, target, catalog.RetainedFiles, catalog.UnownedDirectories,
+            ct, fromStock, restoringStock: restoringStock);
     }
 
-    private void VerifyPathCollisions(string root, StockBaselineManifest current, StockBaselineManifest target,
-        IReadOnlyList<string> retainedFiles, IReadOnlyList<string> retainedDirectories, CancellationToken ct, bool fromStock, bool preflight = false)
+    private string[]? VerifyPathCollisions(string root, StockBaselineManifest current, StockBaselineManifest target,
+        IReadOnlyList<string> retainedFiles, IReadOnlyList<string> retainedDirectories, CancellationToken ct, bool fromStock,
+        bool preflight = false, bool restoringStock = false)
     {
         var conflicts = new List<string>();
         var retainedMismatches = new List<string>();
@@ -1275,10 +1283,14 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     conflicts.Add(file.Path);
             }
         }
+        string[]? existingStockPaths = restoringStock && conflicts.Count != 0
+            ? VerifyExistingStockPaths(root, target, conflicts, ct) : null;
         if (conflicts.Count != 0 || retainedMismatches.Count != 0)
         {
             var messages = new List<LogMessage>();
-            if (conflicts.Count != 0)
+            if (conflicts.Count != 0 && restoringStock)
+                messages.Add(Loc.Message("Install.Restore.StockConflicts", root, FormatPaths(conflicts)));
+            else if (conflicts.Count != 0)
             {
                 var reason = Loc.Message(fromStock ? "Install.Error.UnexpectedInStock" : "Install.Error.UnexpectedInInstall");
                 messages.Add(Loc.Message("Install.Error.UnownedPaths", reason, root, FormatPaths(conflicts)));
@@ -1291,6 +1303,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             failure.Data[UNOWNED_PATH_COLLISION] = true;
             throw failure;
         }
+        return existingStockPaths;
 
         static string FormatPaths(List<string> paths) => string.Join('\n', paths.Select(path => $"'{path}'"));
 

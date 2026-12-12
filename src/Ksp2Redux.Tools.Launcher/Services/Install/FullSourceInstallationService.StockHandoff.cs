@@ -1,9 +1,11 @@
 using System.IO.Abstractions;
 using System.Text;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
+using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
@@ -104,6 +106,36 @@ public partial class FullSourceInstallationService
         return new StockBaselineManifest(stock.BaselineIdentity, stock.Provenance, files, directories,
             stock.HasUnixMetadata ? directories.ToDictionary(path => path, path =>
                 stock.UnixDirectoryModes.GetValueOrDefault(path, owned.UnixDirectoryModes[path]), StringComparer.Ordinal) : null);
+    }
+
+    // Repair can restore the managed Redux files while leaving original game files alongside them.
+    // Keep those files in place only when they match the original manifest.
+    private string[] VerifyExistingStockPaths(string root, StockBaselineManifest stock, List<string> conflicts, CancellationToken ct)
+    {
+        var files = stock.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+        var listings = _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
+        var verified = new HashSet<string>(StringComparer.Ordinal);
+        using var progress = new FileWorkProgress(new InstallProgressMessage("Verifying files on disk", "Install.Progress.VerifyDiskFiles"),
+            conflicts.Count, conflicts.Sum(path => files.GetValueOrDefault(path)?.Length ?? 0));
+        foreach (string relative in conflicts)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var item = progress.BeginFile();
+            string path = At(root, relative);
+            if (files.TryGetValue(relative, out var file))
+            {
+                if (_fs.File.Exists(path) && ObserveFile(path, relative, ct, file.UnixMode, listings) == file)
+                    verified.Add(relative);
+            }
+            else if (_fs.Directory.Exists(path) && (!stock.HasUnixMetadata ||
+                StockArchive.UnixPermissionsMatch(_fs, path, stock.UnixDirectoryModes[relative])))
+            {
+                verified.Add(relative);
+            }
+            item.Complete(file?.Length ?? 0);
+        }
+        conflicts.RemoveAll(verified.Contains);
+        return verified.ToArray();
     }
 
     private static InvalidDataException ModifiedReduxFile(string path) =>
