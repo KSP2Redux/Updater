@@ -7,6 +7,78 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourceInstallationServiceTest
 {
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task UpdateWithoutPermanentBackupRecoversPreviousGeneration(bool interrupt)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        var installed = await Apply(fixture);
+        Assert.That(installed.ArchiveFailure, Is.Null);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        if (interrupt)
+        {
+            var service = fixture.Service(engineFault: (step, after) =>
+            {
+                if (step == "install-0" && after)
+                    throw new IOException("Interrupted after publishing a file.");
+            });
+            await Assert.ThrowsAsync<IOException>(async () => await Apply(fixture, service, fixture.Target3, initial: false));
+            fixture.Entry.KeepStockBackup = true;
+            var recovered = fixture.Service().Reconcile(fixture.Entry.Id)!;
+            Assert.That(recovered.Release, Is.EqualTo(fixture.Target2.Identity));
+            Assert.That(recovered.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
+            Assert.That(recovered.ArchiveFailure, Is.Null);
+            Generation(fixture, recovered);
+            fixture.Entry.KeepStockBackup = false;
+        }
+        var updated = await Apply(fixture, target: fixture.Target3, initial: false);
+        Assert.That(updated.Release, Is.EqualTo(fixture.Target3.Identity));
+        Generation(fixture, updated);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+    }
+
+    [Test]
+    public async Task MissingPinRepairCanRetryAfterArchivePublication()
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        fixture.Fs.File.Delete(fixture.Archive);
+        var missing = await Assert.ThrowsAsync<InvalidDataException>(() => Apply(fixture, initial: false, repair: true));
+        Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        var interrupted = fixture.Service((step, after) =>
+        {
+            if (step == "archive-create" && after)
+                throw new IOException("Stopped after publishing the replacement archive.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted, initial: false, repair: true));
+        Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)!.ArchiveFailure, Is.Null);
+        await Apply(fixture, initial: false, repair: true);
+        fixture.Fs.File.WriteAllText(fixture.Archive, "changed existing archive");
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, initial: false, repair: true));
+        Assert.That(fixture.Fs.File.ReadAllText(fixture.Archive), Is.EqualTo("changed existing archive"));
+    }
+
+    [Test]
+    public async Task OptOutRetiresExistingArchiveOnlyAfterSuccessfulUpdate()
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.True);
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture, target: fixture.Target3, initial: false);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)!.ArchiveFailure, Is.Null);
+        fixture.Entry.KeepStockBackup = true;
+        var needsStock = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await Apply(fixture, target: fixture.Target2, initial: false));
+        Assert.That(needsStock.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        await Apply(fixture, target: fixture.Target2, initial: false);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.True);
+    }
+
     /// <summary>
     /// Existing ready operations without the new storage field reconstruct the original complete-staging plan and recover.
     /// </summary>

@@ -6,6 +6,7 @@ using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Steam;
+using Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 using Ksp2Redux.Tools.Launcher.ViewModels.Steam;
 using Moq;
 using Testably.Abstractions.Testing;
@@ -100,6 +101,35 @@ public class LogMessageTest
     }
 
     [Test]
+    public void InstallProgress_LocalizesThePhaseAndCountsButKeepsEnglishEvents()
+    {
+        var service = German(new FakeStringSource()
+            .Add("de", "Install.Progress.VerifyingStockZipEntries", "Einträge der Original-ZIP prüfen")
+            .Add("de", "Install.Progress.Units.Files", "Dateien")
+            .Add("de", "Install.Progress.CaptionCountWithUnit", "{1}/{2} {3} · {0}")
+            .Add("de", "Install.Progress.Started", "Beginn: {0}")
+            .Add("de", "Install.Progress.Finished", "Fertig: {0}"));
+        var events = new List<LogMessage>();
+        var phases = new List<InstallPhaseProgress>();
+        using var clock = InstallProgressLocalization.CreateClock(events.Add, phases.Add, service,
+            new InstallProgressClockTest.ManualTime());
+        using var context = clock.Enter();
+        using var verification = new FileWorkProgress("Verifying stock ZIP entries", 1);
+        verification.BeginFile().Complete();
+
+        Assert.That(phases.Select(phase => phase.Caption), Is.EqualTo(new[]
+        {
+            "0/1 Dateien · Einträge der Original-ZIP prüfen",
+            "1/1 Dateien · Einträge der Original-ZIP prüfen"
+        }));
+        Assert.That(events, Is.EqualTo(new[]
+        {
+            new LogMessage("Verifying stock ZIP entries...", "Beginn: Einträge der Original-ZIP prüfen"),
+            new LogMessage("Finished verifying stock ZIP entries.", "Fertig: Einträge der Original-ZIP prüfen")
+        }));
+    }
+
+    [Test]
     public void Literal_GivesTheSameTextOnBothSides()
     {
         var message = LogMessage.Literal("process output");
@@ -173,7 +203,7 @@ public class LogMessageTest
 
         var neutral = new ResourceStringSource();
         string Expected(string key, int step) =>
-            string.Format(CultureInfo.CurrentCulture, neutral.GetString(key, CultureInfo.GetCultureInfo("en"))!, step);
+            string.Format(CultureInfo.CurrentCulture, neutral.GetString(key, CultureInfo.GetCultureInfo("en"))!, step, 2);
         // Prepatch() was added last, so it is step 1.
         Assert.That(captured.Select(line => line.English), Is.EqualTo(new[]
         {

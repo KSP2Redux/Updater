@@ -42,7 +42,7 @@ public class InstallPlanServiceDiskSpaceTest
     }
 
     [Test]
-    public void ApplyToFolder_NotEnoughFreeSpace_ThrowsBeforeTouchingAnyStep()
+    public async Task ApplyToFolder_NotEnoughFreeSpace_ThrowsBeforeTouchingAnyStep()
     {
         var (service, diskSpace, _) = MakeService();
         diskSpace.Setup(d => d.GetAvailableFreeSpace(InstallDir)).Returns(1024); // basically nothing
@@ -50,8 +50,11 @@ public class InstallPlanServiceDiskSpaceTest
         var plan = new InstallPlan();
         plan.ApplyPatchFile((_, _, _) => Task.FromResult("unused"), LogMessage.Literal("big patch"), downloadSize: 10L * 1024 * 1024 * 1024); // 10 GB
 
-        Assert.That(async () => await service.ApplyToFolder(plan, InstallDir, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None),
-            Throws.TypeOf<InsufficientDiskSpaceException>());
+        var messages = new List<LogMessage>();
+        var error = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(async () =>
+            await service.ApplyToFolder(plan, InstallDir, messages.Add, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+        Assert.That(error!.Message, Does.Contain("12.0 GiB").And.Contain("1.0 KiB"));
+        Assert.That(messages.Select(message => message.English), Has.Some.Contains("12.0 GiB free. 1.0 KiB is available."));
     }
 
     [Test]
@@ -65,11 +68,13 @@ public class InstallPlanServiceDiskSpaceTest
 
         // A missing/invalid patch file will fail later in Ksp2Patch.FromFile - that's fine, it means the
         // space check itself let it through.
+        var messages = new List<LogMessage>();
         Exception? thrown = null;
-        try { await service.ApplyToFolder(plan, InstallDir, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None); }
+        try { await service.ApplyToFolder(plan, InstallDir, messages.Add, (_, _) => { }, (_, _) => { }, CancellationToken.None); }
         catch (Exception ex) { thrown = ex; }
 
         Assert.That(thrown?.Message ?? "", Does.Not.Contain("disk space"));
+        Assert.That(messages.Select(message => message.English), Has.Some.Contains("100.0 GiB is available."));
     }
 
     [Test]

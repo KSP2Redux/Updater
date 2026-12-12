@@ -6,7 +6,7 @@ namespace Ksp2Redux.Tools.Launcher.Models;
 public class InstallPlan
 {
     /// <summary>Removes Redux by restoring the uninstall.zip snapshot.</summary>
-    public sealed record UninstallStep;
+    public sealed record UninstallStep(bool KeepConfig = false);
 
     /// <summary>Restores the uninstall.zip snapshot so the next patch starts from stock.</summary>
     public sealed record RevertToStockStep;
@@ -28,6 +28,10 @@ public class InstallPlan
         PatchDownloadRequest? DownloadRequest = null);
 
     public union Step(UninstallStep, RevertToStockStep, PrepatchStep, ApplyPatchStep);
+
+    internal bool RestoreManagedStock { get; set; }
+
+    internal GameVersion? TargetVersion { get; set; }
 
     public List<Step> Steps { get; init; } = [];
 
@@ -89,6 +93,10 @@ public class InstallPlan
     /// </summary>
     public bool IsFullSourceRepair { get; init; }
 
+    internal bool MatchesInstalledRelease(FullSourceReleaseIdentity? installed) =>
+        installed?.MatchesRelease(FullSourceReleaseId, FullSourceChannel, FullSourceVersion,
+            FullSourceManifestSha256, FullSourcePublishedManifestSha256) == true;
+
     internal void RequireFullSourceMatch(FullSourceReleaseIdentity identity)
     {
         if (identity.Version != FullSourceVersion || identity.Channel != FullSourceChannel ||
@@ -97,9 +105,9 @@ public class InstallPlan
             throw new InvalidDataException("The selected release changed in the configured feed. Refresh the release list and select it again.");
     }
 
-    public void Uninstall()
+    public void Uninstall(bool keepConfig = false)
     {
-        Steps.Insert(0, new UninstallStep());
+        Steps.Insert(0, new UninstallStep(keepConfig));
     }
 
     public void RevertToStock()

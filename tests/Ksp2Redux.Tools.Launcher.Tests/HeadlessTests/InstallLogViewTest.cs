@@ -4,6 +4,7 @@ using Avalonia.Headless;
 using Avalonia.Headless.NUnit;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CodeHollow.FeedReader;
@@ -57,6 +58,115 @@ public class InstallLogViewTest
         var lines = LogList(window).GetVisualDescendants().OfType<TextBlock>().Where(t => t.Classes.Contains("log-line")).ToList();
         Assert.That(lines.Single(t => t.Text == "Patch failed").Foreground, Is.SameAs(window.FindResource("ErrorBrush")));
         Assert.That(lines.Single(t => t.Text == "✓ Installed").Foreground, Is.SameAs(window.FindResource("SuccessHoverBrush")));
+    }
+
+    [AvaloniaTest]
+    public async Task PhaseFillMovesThroughIntermediateWidthsWhileTheCountIsAlreadyCurrent()
+    {
+        MainWindow.AnimationsSupported = true;
+        try
+        {
+            var (window, home) = Start();
+            home.IsProgressVisible = true;
+            home.InstallPhase = new("Checking files", 0, 10);
+            Pump();
+            var bar = window.GetVisualDescendants().OfType<ProgressBar>().Single(b => b.Name == "InstallPhaseBar");
+            var fill = bar.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "PART_Indicator");
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Pump();
+            home.InstallPhase = new("Checking files (10/10)", 10, 10);
+            var widths = new List<double>();
+            var elapsed = Stopwatch.StartNew();
+            while (elapsed.Elapsed < TimeSpan.FromSeconds(1))
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Pump();
+                widths.Add(fill.Bounds.Width);
+                await Task.Delay(20);
+            }
+            Assert.That(bar.Value, Is.EqualTo(10));
+            Assert.That(widths.Any(width => width > 0 && width < widths[^1] - 1), Is.True, string.Join(", ", widths));
+        }
+        finally
+        {
+            MainWindow.AnimationsSupported = false;
+        }
+    }
+
+    [AvaloniaTest]
+    public async Task StalledHighlightMovesInsideTheConfirmedFillAndStopsWhenWorkResumes()
+    {
+        MainWindow.AnimationsSupported = true;
+        try
+        {
+            var (window, home) = Start();
+            home.IsProgressVisible = true;
+            home.InstallPhase = new("Checking files (4/10)", 4, 10, IsStalled: true);
+            Pump();
+            var bar = window.GetVisualDescendants().OfType<ProgressBar>().Single(b => b.Name == "InstallPhaseBar");
+            var fill = bar.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "PART_Indicator");
+            var positions = new List<double>();
+            var elapsed = Stopwatch.StartNew();
+            while (elapsed.Elapsed < TimeSpan.FromMilliseconds(550))
+            {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                Pump();
+                if (fill.OpacityMask is ILinearGradientBrush highlight)
+                    positions.Add(highlight.StartPoint.Point.X);
+                await Task.Delay(20);
+            }
+
+            Assert.That(positions.Distinct().Count(), Is.GreaterThan(1), "The highlight should sweep across the fill.");
+            Assert.That(bar.Value, Is.EqualTo(4));
+            window.Classes.Remove("motion");
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Pump();
+            Assert.That(fill.OpacityMask, Is.Null);
+
+            window.Classes.Add("motion");
+            home.InstallPhase = new("Checking files (5/10)", 5, 10);
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            Pump();
+            Assert.That(bar.Value, Is.EqualTo(5));
+            Assert.That(fill.OpacityMask, Is.Null);
+        }
+        finally
+        {
+            MainWindow.AnimationsSupported = false;
+        }
+    }
+
+    [AvaloniaTest]
+    public void PhaseBarShowsCountsAndKeepsLongTaskNamesOnOneLine()
+    {
+        var (window, home) = Start();
+        home.IsProgressVisible = true;
+        var bar = window.GetVisualDescendants().OfType<ProgressBar>().Single(b => b.Name == "InstallPhaseBar");
+        var caption = window.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "InstallPhaseCaption");
+        home.InstallPhase = new("Reconstructing (2/3 files)", 2, 3, TimeSpan.FromSeconds(40));
+        Pump();
+        Assert.That(bar.Value, Is.EqualTo(2));
+        Assert.That(bar.Maximum, Is.EqualTo(3));
+        Assert.That(caption.Text, Does.Contain("2/3 files").And.Contain("40"));
+        home.InstallPhase = new("Checking ZIP");
+        Pump();
+        Assert.That(bar.IsIndeterminate, Is.True);
+        Assert.That(caption.Text, Is.EqualTo("Checking ZIP"));
+        double singleLineHeight = caption.Bounds.Height;
+        Assert.That(singleLineHeight, Is.Positive);
+        string longCaption = string.Join(" ", Enumerable.Repeat("Preparing local game files", 16));
+        home.InstallPhase = new(longCaption);
+        foreach (double width in new[] { window.Width, window.MinWidth })
+        {
+            window.Width = width;
+            Pump();
+            Assert.That(ToolTip.GetTip(caption), Is.EqualTo(longCaption));
+            Assert.That(caption.Bounds.Height, Is.EqualTo(singleLineHeight));
+            Assert.That(caption.Bounds.Width, Is.LessThanOrEqualTo(bar.Bounds.Width + 1));
+        }
+        home.InstallPhase = null;
+        Pump();
+        Assert.That(bar.IsVisible, Is.False);
     }
 
     [AvaloniaTest]

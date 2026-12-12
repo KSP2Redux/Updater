@@ -238,8 +238,14 @@
 						<CheckBox Grid.Column="1" HorizontalAlignment="Left"
 						          IsChecked="{Binding SelectedInstall.DisableGraphicsJobs, Mode=TwoWay}" />
 					</Grid>
+					<CheckBox IsVisible="{Binding HasSelectedInstall}" Content="{loc:T Settings.StockBackup.Label}"
+					          ToolTip.Tip="{loc:T Settings.StockBackup.Tooltip}" IsChecked="{Binding SelectedInstall.KeepStockBackup, Mode=TwoWay}" />
 
 					<Separator Margin="0" IsVisible="{Binding HasSelectedInstall}" />
+
+					<Button x:Name="RepairGameFilesButton" HorizontalAlignment="Left" Classes="tonal"
+					        Content="{loc:T Install.Repair.Button}" ToolTip.Tip="{loc:T Install.Repair.Tooltip}"
+					        Command="{Binding RepairGameFilesCommand}" IsVisible="{Binding InstallActions.IsRepairAvailable}" />
 
 					<Grid ColumnDefinitions="*,*,*" ColumnSpacing="10"
 					      IsVisible="{Binding HasSelectedInstall}">

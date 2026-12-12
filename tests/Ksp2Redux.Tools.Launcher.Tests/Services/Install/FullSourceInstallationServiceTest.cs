@@ -36,10 +36,10 @@ public partial class FullSourceInstallationServiceTest
         internal Mock<IGameProcessService> GameProcesses { get; } = new();
 
         internal FullSourceInstallationService Service(Action<string, bool>? fault = null,
-            Action<string, bool>? engineFault = null, IBootConfigSettingsService? bootConfig = null) => new(Fs, Configuration, new ZipFileService(Fs), Space,
+            Action<string, bool>? engineFault = null, IBootConfigSettingsService? bootConfig = null, InstallCleanupQueue? cleanup = null) => new(Fs, Configuration, new ZipFileService(Fs), Space,
                 Preparation.Object, Os, Mock.Of<ILogService>(), GameProcesses.Object, new InstallFileLockService(Fs, Os), fault,
                 new InstallTransactionEngine(Fs, Space.GetAvailableFreeSpace, engineFault,
-                    Fs is MockFileSystem ? _ => { } : null), bootConfig);
+                    Fs is MockFileSystem ? _ => { } : null), bootConfig, cleanup);
 
         internal string Head => Fs.Path.Combine(Storage, "full-source-v1", Entry.Id.ToString("N"), "installation.json");
         internal string Archive => Fs.Path.Combine(Install, "uninstall.zip");
@@ -61,6 +61,65 @@ public partial class FullSourceInstallationServiceTest
         await coordinator.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
         installs.RemoveInstall(fixture.Entry.Id);
         Assert.That(installs.Entries, Is.Empty);
+    }
+
+    /// <summary>
+    /// Removing a deleted game forgets its profile without reusing the identity or touching recovery data.
+    /// </summary>
+    /// <param name="empty">Whether the empty game folder was left in place.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task DeletedGame_RemovalPreservesEvidenceAndRetargetStaysBlockedAsync(bool empty)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        var installs = Installs(fixture).Installs;
+        fixture.Fs.File.Delete(fixture.Entry.ExePath);
+        Assert.Throws<IOException>(() => installs.RemoveInstall(fixture.Entry.Id));
+
+        fixture.Fs.Directory.Delete(fixture.Install, recursive: true);
+        if (empty)
+            fixture.Fs.Directory.CreateDirectory(fixture.Install);
+        var before = LiveUseSnapshot(fixture);
+        Assert.Throws<IOException>(() => installs.UpdateInstallExePath(fixture.Entry.Id, @"C:\Elsewhere\KSP2_x64.exe"));
+        installs.RemoveInstall(fixture.Entry.Id);
+        Assert.That(installs.Entries, Is.Empty);
+        Assert.That(LiveUseSnapshot(fixture), Is.EquivalentTo(before));
+        Assert.That(installs.AddInstall(fixture.Entry.ExePath).Id, Is.Not.EqualTo(fixture.Entry.Id));
+    }
+
+    /// <summary>
+    /// An absent directory cannot bypass pending recovery or make an offline drive look deleted.
+    /// </summary>
+    /// <param name="pending">Whether the deleted game has a pending installation.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task DeletedGame_RequiresOnlineStorageAndNoPendingTransactionAsync(bool pending)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        if (pending)
+        {
+            var interrupted = fixture.Service((operation, after) =>
+            {
+                if (operation == "catalog-pending:publish" && after)
+                    throw new IOException("Simulated interruption after publishing the pending catalog.");
+            });
+            await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted, fixture.Target3, initial: false));
+        }
+        else
+        {
+            string storage = fixture.Fs.Path.Combine(fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+            fixture.Fs.Directory.Move(storage, storage + "-offline");
+        }
+        fixture.Fs.Directory.Delete(fixture.Install, recursive: true);
+        var installs = Installs(fixture).Installs;
+        var before = LiveUseSnapshot(fixture);
+        Assert.Throws<IOException>(() => installs.RemoveInstall(fixture.Entry.Id));
+        Assert.That(installs.Entries, Does.Contain(fixture.Entry));
+        Assert.That(LiveUseSnapshot(fixture), Is.EquivalentTo(before));
     }
 
     [Test]
@@ -89,7 +148,7 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(coordinator.HasCatalog(fixture.Install), Is.True);
     }
 
-    private static Fixture Create(IFileSystem? fileSystem = null, string? root = null, bool bootBom = false)
+    private static Fixture Create(IFileSystem? fileSystem = null, string? root = null, bool bootBom = false, bool includeD3D12 = false)
     {
         IFileSystem fs = fileSystem ?? new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         root ??= @"C:\full-source-disposable";
@@ -110,6 +169,8 @@ public partial class FullSourceInstallationServiceTest
             [Ksp2Install.KSP2_EXE_NAME] = "full source generation two", [BOOT] = (bootBom ? "\uFEFF" : "") + STOCK_BOOT.Replace("stock=exact", "release=two"),
             [BUNDLE] = "full source streaming generation two", ["added.bin"] = "generation two addition", [RETAINED] = "explicit retained bytes"
         };
+        if (includeD3D12)
+            target2Files.Add("D3D12/runtime.dll", "Redux runtime");
         Dictionary<string, string> target3Files = new()
         {
             [Ksp2Install.KSP2_EXE_NAME] = "full source generation three", [BOOT] = (bootBom ? "\uFEFF" : "") + STOCK_BOOT.Replace("stock=exact", "release=three"),
@@ -143,7 +204,11 @@ public partial class FullSourceInstallationServiceTest
         var verifier = new Mock<IFullSourcePreparationService>(MockBehavior.Strict);
         verifier.Setup(service => service.VerifyTargetAsync(It.IsAny<FullSourcePreparedTarget>(), It.IsAny<CancellationToken>()))
             .Returns((FullSourcePreparedTarget candidate, CancellationToken _) =>
-                candidate == target2 || candidate == target3 ? Task.CompletedTask : Task.FromException(new InvalidDataException("Independent test authority rejects target.")));
+            {
+                var prepared = candidate with { MayConsumeSource = false };
+                return prepared == target2 || prepared == target3
+                    ? Task.CompletedTask : Task.FromException(new InvalidDataException("Independent test authority rejects target."));
+            });
         verifier.Setup(service => service.VerifyStockAsync(It.IsAny<FullSourceStockPreparation>(), It.IsAny<CancellationToken>()))
             .Returns((FullSourceStockPreparation candidate, CancellationToken _) =>
                 candidate == preparation ? Task.CompletedTask : Task.FromException(new InvalidDataException("Independent test authority rejects stock.")));
@@ -199,6 +264,54 @@ public partial class FullSourceInstallationServiceTest
         }
         Assert.That(status.Generation.Files.Any(file => file.Path is RETAINED or UNKNOWN), Is.False);
         Preserved(fixture);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task OmniSwitchReusesTheOwnedFilePreflight(bool downgrade)
+    {
+        Fixture fixture = Create();
+        var installed = downgrade ? fixture.Target3 : fixture.Target2;
+        var target = downgrade ? fixture.Target2 : fixture.Target3;
+        await Apply(fixture, target: installed);
+        var stats = ((MockFileSystem)fixture.Fs).Statistics.FileStream;
+        string bundle = At(fixture.Fs, fixture.Install, BUNDLE);
+        int Reads() => stats[bundle].Methods.Count(method => method.Name is "Read" or "ReadAsync");
+        int beforeEngine = -1;
+        int beforeStaging = -1;
+        var service = fixture.Service((name, after) =>
+        {
+            if (name == "engine-apply" && !after)
+                beforeEngine = Reads();
+        }, (name, after) =>
+        {
+            if (name == "create-work" && !after)
+                beforeStaging = Reads();
+        });
+
+        var switched = await Apply(fixture, service, target, initial: false);
+        Assert.That(beforeEngine, Is.Positive);
+        Assert.That(beforeStaging, Is.EqualTo(beforeEngine), "The engine reread the installed bundle before staging.");
+        Assert.That(switched.Release, Is.EqualTo(target.Identity));
+        Generation(fixture, switched);
+    }
+
+    [Test]
+    public async Task OmniSwitchRejectsChangesDuringStagingBeforeWritingGameFiles()
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        const string changed = "full source streaming generation TWO";
+        Assert.That(changed.Length, Is.EqualTo(fixture.Fs.FileInfo.New(At(fixture.Fs, fixture.Install, BUNDLE)).Length));
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await fixture.Service().ApplyAsync(fixture.Entry.Id, fixture.Target3, null, false, message =>
+            {
+                if (message.StartsWith("Transaction staging complete", StringComparison.Ordinal))
+                    Put(fixture.Fs, fixture.Install, BUNDLE, changed);
+            }, CancellationToken.None));
+        Assert.That(failure!.Message, Does.Contain("content.bundle"));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo(changed));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "added.bin")), Is.EqualTo("generation two addition"));
     }
 
     /// <summary>
@@ -291,7 +404,8 @@ public partial class FullSourceInstallationServiceTest
         byte[] archive = fixture.Fs.File.ReadAllBytes(fixture.Archive);
         Put(fixture.Fs, fixture.Install, BUNDLE, "changed owned bytes requiring undo");
         fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, "added.bin"));
-        await Assert.ThrowsAsync<InvalidDataException>(async () => await Apply(fixture, initial: false));
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await Apply(fixture, initial: false));
+        Assert.That(FullSourceInstallationService.IsManagedFileMismatch(failure!), Is.True);
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo("changed owned bytes requiring undo"));
         FullSourceInstallationStatus repaired = await Apply(fixture, initial: false, repair: true);
         Generation(fixture, repaired);
@@ -318,7 +432,7 @@ public partial class FullSourceInstallationServiceTest
                 throw new IOException("Repair process loss after mutation");
             }
         });
-        await Assert.ThrowsAsync<IOException>(async () => await Apply(fixture, service, fixture.Target3, false, true));
+        await Assert.ThrowsAsync<IOException>(async () => await Apply(fixture, service, fixture.Target2, false, true));
         FullSourceInstallationStatus status = fixture.Service().Reconcile(fixture.Entry.Id)!;
         Assert.That(status.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
         Assert.That(status.Release, Is.EqualTo(fixture.Target2.Identity));

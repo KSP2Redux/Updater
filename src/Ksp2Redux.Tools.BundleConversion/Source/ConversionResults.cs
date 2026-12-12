@@ -217,6 +217,9 @@ public sealed class BundleConversionOptions
     /// </summary>
     public IProgress<string>? Progress { get; set; }
 
+    /// <summary>Observe a phase's existing completion counter until its scope closes.</summary>
+    public Func<string, int, Func<int>, IDisposable?>? TrackBundles { get; set; }
+
     /// <summary>
     /// Gets or sets a folder to convert into instead of the game folder, or null to convert the install itself.
     /// </summary>

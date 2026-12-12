@@ -17,6 +17,16 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
     private readonly ILocalizationService _localization;
     private readonly Ksp2InstallEntry _entry;
 
+    [ObservableProperty]
+    public partial bool KeepStockBackup { get; set; }
+
+    partial void OnKeepStockBackupChanged(bool value)
+    {
+        if (_entry.KeepStockBackup == value) return;
+        _entry.KeepStockBackup = value;
+        _ksp2InstallService.NotifyInstallChanged(_entry.Id);
+    }
+
     public Guid Id => _entry.Id;
 
     [ObservableProperty]
@@ -57,6 +67,7 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
         _messageBoxService = messageBoxService;
         _localization = localization;
         _entry = entry;
+        KeepStockBackup = entry.KeepStockBackup;
         Name = entry.Name;
         ExePath = entry.ExePath;
         ReleaseChannel = entry.ReleaseChannel;
@@ -82,7 +93,7 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
         {
             if (ExePath != _entry.ExePath)
                 ExePath = _entry.ExePath;
-            ExePathError = ex.Message;
+            ExePathError = ex.UserMessage();
         }
     }
     partial void OnReleaseChannelChanged(string value)
