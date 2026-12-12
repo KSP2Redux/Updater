@@ -2092,8 +2092,8 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Preparation progress before converting files from the original KSP2 game. {0} is the file count.</comment>
   </data>
   <data name="Install.Profile.RestoreStockFirst" xml:space="preserve">
-    <value>Uninstall Redux to restore stock before removing this profile or changing its game folder.</value>
-    <comment>Error when attempting to change or remove a launcher profile that still has Redux installed. Stock means the original KSP2 game.</comment>
+    <value>In Settings, select Uninstall Redux before removing this profile or changing its game folder. If you already restored the original game, this checks the files and finishes the uninstall.</value>
+    <comment>Shown when the launcher still manages this profile. Uninstall Redux is the action name.</comment>
   </data>
   <data name="Install.Progress.CheckingOldReleaseFiles" xml:space="preserve">
     <value>Checking old prepared release files</value>
@@ -2138,6 +2138,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.Restore.BootSettingsFailed" xml:space="preserve">
     <value>Stock boot settings could not be restored. Retry Uninstall Redux to finish.</value>
     <comment>Error when restoring startup settings for the original KSP2 game. Uninstall Redux is the action name.</comment>
+  </data>
+  <data name="Install.Restore.ModifiedFile" xml:space="preserve">
+    <value>A file added by Redux has changed. Move it outside the game folder and retry Uninstall Redux. The file was preserved at {0}.</value>
+    <comment>Uninstall stopped to preserve a modified file. {0} is the full path.</comment>
+  </data>
+  <data name="Install.Restore.VerifiedStock" xml:space="preserve">
+    <value>Verified the original KSP2 files already in place. Finishing the Redux uninstall...</value>
+    <comment>Progress during uninstall after the store restored the original game.</comment>
   </data>
   <data name="Install.Restore.ReadyForLegacy" xml:space="preserve">
     <value>Stock KSP2 is ready. An older Redux build can now be installed normally.</value>

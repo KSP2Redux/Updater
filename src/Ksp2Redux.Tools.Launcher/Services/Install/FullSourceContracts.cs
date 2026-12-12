@@ -322,8 +322,13 @@ public interface IFullSourceInstallationService
     /// <returns>True if a controlled catalog exists, false otherwise.</returns>
     bool HasCatalog(string root);
 
-    /// <summary>Reserve a profile for removal or a folder change. A managed installation must return to stock first.</summary>
-    IDisposable? AcquireProfileChangeLease(Guid installationId);
+    /// <summary>
+    /// Reserve a profile for removal or a folder change.
+    /// </summary>
+    /// <param name="installationId">The configured installation identity.</param>
+    /// <param name="removing">True only when forgetting the profile without reusing its identity.</param>
+    /// <returns>The coordinator lease, or null for an unmanaged profile.</returns>
+    IDisposable? AcquireProfileChangeLease(Guid installationId, bool removing = false);
 
     /// <summary>
     /// Read the durable published release identity after reconciliation for installation display.

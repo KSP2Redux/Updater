@@ -55,7 +55,14 @@ public partial class FullSourceInstallationService
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool OwnedSourceStaging = false,
         // The release settings for a Redux target, or the original settings to restore for a stock target.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? BootConfigSettings = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool BackupOmitted = false);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool BackupOmitted = false)
+    {
+        /// <summary>
+        /// Gets whether the game already matched stock when uninstall started.
+        /// </summary>
+        [JsonIgnore]
+        public bool IsStockRepair => IsRepair && Release is null;
+    }
 
     private record Envelope(int FormatVersion, string Sha256, byte[] Payload);
 
@@ -147,7 +154,7 @@ public partial class FullSourceInstallationService
 
     private string WorkRoot(Ksp2InstallEntry entry, Guid id) => _fs.Path.Combine(StorageRoot(entry), $"{id:N}-work");
 
-    private Catalog? ReadCatalog(Ksp2InstallEntry entry)
+    private Catalog? ReadCatalog(Ksp2InstallEntry entry, bool persistMigration = true)
     {
         string path = HeadPath(entry);
         if (!Exists(path))
@@ -201,7 +208,7 @@ public partial class FullSourceInstallationService
             WorkRoot(entry, Guid.NewGuid()), owned, stock, stock,
             catalog.Archive ?? new StockBaselineFile(_fs.Path.Combine(catalog.InstallRoot, "uninstall.zip"), 1, new string('0', 64)));
         // Persist the migration only after every check above passed, so later reads find the canonical form.
-        if (ReferenceEquals(catalog, stored))
+        if (!persistMigration || ReferenceEquals(catalog, stored))
             return catalog;
         // The pending operation of an earlier build is bound to the bytes of the catalog it began from. It is rolled back
         // or refused by reconciliation, which publishes the canonical form. Until then the old bytes stay.
@@ -442,17 +449,26 @@ public partial class FullSourceInstallationService
         $"'{StorageRoot(entry)}' and '{CatalogRoot(entry)}'. Then install Redux again. Copy out any mods you want to " +
         "keep first. Your saves are not affected.", inner);
 
-    private InstallTransactionPlan BuildPlan(Ksp2InstallEntry entry, Catalog catalog, Operation operation)
+    private InstallTransactionPlan BuildPlan(Ksp2InstallEntry entry, Catalog catalog, Operation operation) =>
+        BuildPlan(entry, catalog, operation, Manifest(operation.Current), Manifest(operation.Target));
+
+    private InstallTransactionPlan BuildPlan(Ksp2InstallEntry entry, Catalog catalog, Operation operation,
+        StockBaselineManifest current, StockBaselineManifest target)
     {
-        StockBaselineManifest current = Manifest(operation.Current);
-        StockBaselineManifest target = Manifest(operation.Target);
         var targetFiles = target.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
         var directories = current.Directories.Concat(target.Directories).ToHashSet(StringComparer.Ordinal);
+        IEnumerable<string> retained = catalog.RetainedFiles.Where(targetFiles.Contains);
+        IEnumerable<string> unowned = catalog.UnownedDirectories.Where(directories.Contains);
+        if (operation.IsStockRepair)
+        {
+            // The store recreated these paths. Require their exact stock contents without taking ownership
+            // of them during the transaction. Rebuild the same exclusions on restart from the saved manifests.
+            retained = targetFiles.Except(current.Files.Select(file => file.Path), StringComparer.Ordinal);
+            unowned = unowned.Union(target.Directories.Except(current.Directories, StringComparer.Ordinal), StringComparer.Ordinal);
+        }
         return new InstallTransactionPlan(operation.TransactionId, Root(entry), SourceRoot(entry, operation.TransactionId),
             WorkRoot(entry, operation.TransactionId), current, target, Manifest(catalog.Stock),
-            operation.Archive,
-            catalog.RetainedFiles.Where(targetFiles.Contains),
-            catalog.UnownedDirectories.Where(directories.Contains),
+            operation.Archive, retained, unowned,
             operation.ProtectedRoots, operation.ChangedFileStaging, operation.StockArchiveSource, operation.MovedFileUndo,
             operation.OwnedSourceStaging, operation.BackupOmitted);
     }

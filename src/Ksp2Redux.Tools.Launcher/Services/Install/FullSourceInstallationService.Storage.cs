@@ -336,7 +336,7 @@ public partial class FullSourceInstallationService
     private static StockBaselineManifest SourceContract(Catalog catalog, Operation operation)
     {
         StockBaselineManifest target = Manifest(operation.Target);
-        if (operation.StockArchiveSource)
+        if (operation.StockArchiveSource || operation.IsStockRepair)
             return new StockBaselineManifest(target.BaselineIdentity, target.Provenance, []);
         if (!operation.SparseSourceStaging)
             return target;

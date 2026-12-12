@@ -158,7 +158,7 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         var entry = launcherConfigService.Config.Ksp2Installs.FirstOrDefault(e => e.Id == id);
         if (entry is null) return;
 
-        using var lease = fullSource?.AcquireProfileChangeLease(id);
+        using var lease = fullSource?.AcquireProfileChangeLease(id, removing: true);
         var wasActive = launcherConfigService.Config.ActiveKsp2InstallId == id;
         ChangeProfileRoots(() => launcherConfigService.Config.Ksp2Installs.Remove(entry));
 

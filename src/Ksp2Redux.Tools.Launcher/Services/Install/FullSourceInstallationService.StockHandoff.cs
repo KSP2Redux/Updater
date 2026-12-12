@@ -55,6 +55,60 @@ public partial class FullSourceInstallationService
         return FinishStockHandoffLocked(entry, catalog, log, ct);
     }
 
+    private StockBaselineManifest? TryVerifyRestoredStock(Catalog catalog, StockBaselineManifest owned,
+        StockBaselineManifest stock, CancellationToken ct)
+    {
+        string root = catalog.InstallRoot;
+        // Rule out an ordinary Redux install cheaply before prompting for a missing stock source.
+        // A matching file only warrants a full check. It cannot prove the game is stock.
+        var originals = stock.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+        var probe = owned.Files.Where(file => originals.TryGetValue(file.Path, out var original) && file != original)
+            .MinBy(file => file.Length);
+        if (probe is not null)
+        {
+            string path = At(root, probe.Path);
+            var original = originals[probe.Path];
+            if (!Exists(path) || ObserveFile(path, probe.Path, ct, original.UnixMode) != original)
+                return null;
+        }
+        try
+        {
+            VerifyTree(root, stock, ct, managedInstall: true);
+        }
+        catch (Exception failure) when (IsManagedFileMismatch(failure))
+        {
+            return null;
+        }
+
+        // Keep the repair observation within the previous ownership boundary. Shared files are now
+        // stock. Only unchanged Redux additions can enter the transaction for removal.
+        var files = new List<StockBaselineFile>();
+        foreach (StockBaselineFile file in owned.Files)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (originals.TryGetValue(file.Path, out var original))
+            {
+                files.Add(original);
+                continue;
+            }
+            string path = At(root, file.Path);
+            _engine.ValidateControlledPath(path);
+            if (!Exists(path))
+                continue;
+            if (ObserveFile(path, file.Path, ct, file.UnixMode) != file)
+                throw ModifiedReduxFile(path);
+            files.Add(file);
+        }
+
+        string[] directories = owned.Directories.Where(path => _fs.Directory.Exists(At(root, path))).ToArray();
+        return new StockBaselineManifest(stock.BaselineIdentity, stock.Provenance, files, directories,
+            stock.HasUnixMetadata ? directories.ToDictionary(path => path, path =>
+                stock.UnixDirectoryModes.GetValueOrDefault(path, owned.UnixDirectoryModes[path]), StringComparer.Ordinal) : null);
+    }
+
+    private static InvalidDataException ModifiedReduxFile(string path) =>
+        Loc.Message("Install.Restore.ModifiedFile", path).ToException(message => new InvalidDataException(message));
+
     private FullSourceInstallationStatus? ResumeStockHandoffLocked(Ksp2InstallEntry entry)
     {
         Catalog? catalog = ReadCatalog(entry);

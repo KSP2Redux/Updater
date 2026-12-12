@@ -124,6 +124,139 @@ public partial class FullSourceInstallationServiceTest
         }
     }
 
+    private static async Task<Fixture> RestoreStockOutsideLauncherAsync(bool keepBackup = true, bool clean = true)
+    {
+        Fixture fixture = Create(includeD3D12: true);
+        fixture.Entry.KeepStockBackup = keepBackup;
+        await Apply(fixture);
+        fixture.Fs.Directory.Delete(At(fixture.Fs, fixture.Install, "D3D12"), recursive: true);
+
+        // Store verification leaves Redux additions in place. A clean reinstall removes them.
+        if (clean)
+            fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, "added.bin"));
+        foreach (StockBaselineFile file in fixture.Stock.Stock.Files)
+        {
+            string original = At(fixture.Fs, fixture.Stock.SourceRoot, file.Path);
+            Put(fixture.Fs, fixture.Install, file.Path, fixture.Fs.File.ReadAllText(original));
+        }
+        return fixture;
+    }
+
+    /// <summary>
+    /// Explicit uninstall releases an externally restored stock installation without a second stock source.
+    /// </summary>
+    /// <param name="keepBackup">Whether the original install requested an offline backup.</param>
+    /// <param name="removeBackup">Whether the external reinstall also removed the archive.</param>
+    /// <param name="clean">Whether the store removed the extra file that Redux installed.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(true, false, true)]
+    [TestCase(true, true, true)]
+    [TestCase(false, false, true)]
+    [TestCase(false, false, false)]
+    public async Task ExternallyRestoredStock_UninstallReleasesProfileAsync(bool keepBackup, bool removeBackup, bool clean)
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync(keepBackup, clean);
+        if (removeBackup)
+            fixture.Fs.File.Delete(fixture.Archive);
+        byte[]? backup = keepBackup && !removeBackup ? fixture.Fs.File.ReadAllBytes(fixture.Archive) : null;
+
+        var installs = Installs(fixture).Installs;
+        installs.TryLoadKsp2Install();
+        Assert.That(installs.Ksp2?.ManagedRelease, Is.EqualTo(fixture.Target2.Identity));
+        Assert.Throws<IOException>(() => installs.RemoveInstall(fixture.Entry.Id));
+
+        var stock = await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+
+        Assert.That(stock.Release, Is.Null);
+        Assert.That(stock.Generation.ToJson(), Is.EqualTo(fixture.Stock.Stock.ToJson()));
+        Generation(fixture, stock);
+        Assert.That(fixture.Entry.LastInstalledVersion, Is.Null);
+        Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "added.bin")), Is.False);
+        Assert.That(fixture.Fs.File.Exists(fixture.Head), Is.False);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        if (backup is not null)
+        {
+            string retained = fixture.Fs.Directory.EnumerateFiles(fixture.Root, "*-released-stock.zip", SearchOption.AllDirectories).Single();
+            Assert.That(fixture.Fs.File.ReadAllBytes(retained), Is.EqualTo(backup));
+        }
+        installs.RemoveInstall(fixture.Entry.Id);
+        Assert.That(installs.Entries, Is.Empty);
+    }
+
+    /// <summary>
+    /// Uninstall preserves a modified bundle or a changed Redux addition even with the stock executable.
+    /// </summary>
+    /// <param name="file">The file changed after the store restored stock.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(BUNDLE)]
+    [TestCase("added.bin")]
+    public async Task ExternallyRestoredStock_ModifiedFilePreservesInstallationAsync(string file)
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync(clean: false);
+        string path = At(fixture.Fs, fixture.Install, file);
+        Put(fixture.Fs, fixture.Install, file, fixture.Fs.File.ReadAllText(path).ToUpperInvariant());
+        var before = LiveUseSnapshot(fixture);
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+
+        if (file == "added.bin")
+            Assert.That(failure!.Message, Does.Contain(file));
+        LiveUseUnchanged(fixture, before);
+        Assert.That(fixture.Service().GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target2.Identity));
+    }
+
+    /// <summary>
+    /// A restarted uninstall can recover the stock observation and release the profile after a rollback or commit.
+    /// </summary>
+    /// <param name="committed">Whether the engine committed before interruption.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ExternallyRestoredStock_InterruptedUninstallCanRetryAsync(bool committed)
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync(keepBackup: false, clean: false);
+        var interrupted = fixture.Service((operation, after) =>
+        {
+            if (operation == "engine-apply" && after == committed)
+                throw new IOException("Simulated interruption during uninstall.");
+        });
+        await Assert.ThrowsAsync<IOException>(() =>
+            interrupted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        Assert.Throws<IOException>(() => Installs(fixture).Installs.RemoveInstall(fixture.Entry.Id));
+
+        var service = fixture.Service();
+        var result = await service.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+        Generation(fixture, result);
+        Assert.That(service.HasCatalog(fixture.Install), Is.False);
+        Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "added.bin")), Is.False);
+        Generation(fixture, await Apply(fixture, service));
+    }
+
+    /// <summary>
+    /// A file added after verification cannot be silently dropped from the catalog or removed on retry.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task ExternallyRestoredStock_FileReappearsBeforeCommitAsync()
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync();
+        var service = fixture.Service((operation, after) =>
+        {
+            if (operation == "engine-apply" && !after)
+                Put(fixture.Fs, fixture.Install, "added.bin", USER_BYTES);
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            service.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        Assert.That(service.HasCatalog(fixture.Install), Is.True);
+        string added = At(fixture.Fs, fixture.Install, "added.bin");
+        Assert.That(fixture.Fs.File.ReadAllText(added), Is.EqualTo(USER_BYTES));
+        fixture.Fs.File.Move(added, At(fixture.Fs, fixture.Install, "saved.bin"));
+        var result = await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+        Generation(fixture, result);
+        Assert.That(service.HasCatalog(fixture.Install), Is.False);
+    }
+
     [Test]
     public async Task OmittedBackup_RejectsWrongStockAndRetriesInterruptedHandoff()
     {

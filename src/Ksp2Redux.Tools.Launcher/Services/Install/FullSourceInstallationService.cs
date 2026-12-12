@@ -81,7 +81,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     /// <inheritdoc />
-    public IDisposable? AcquireProfileChangeLease(Guid installationId)
+    public IDisposable? AcquireProfileChangeLease(Guid installationId, bool removing = false)
     {
         if (_cleanup?.ForInstallation(installationId).IsCompleted == false)
             throw Loc.Message("Install.Cleanup.ProfileBusy").ToException(message => new IOException(message));
@@ -93,7 +93,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         var lease = OpenCoordinatorLock(directory);
         try
         {
-            if (Exists(_fs.Path.Combine(directory, "installation.json")))
+            if (Exists(_fs.Path.Combine(directory, "installation.json")) &&
+                !(removing && CanForgetDeletedGame(installationId)))
                 throw Loc.Message("Install.Profile.RestoreStockFirst").ToException(message => new IOException(message));
             return lease;
         }
@@ -102,6 +103,21 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             lease.Dispose();
             throw;
         }
+    }
+
+    private bool CanForgetDeletedGame(Guid installationId)
+    {
+        Ksp2InstallEntry entry = Entry(installationId);
+        string root = Root(entry);
+        // A missing executable can also mean a damaged install. Any remaining entry, including
+        // an archive or transaction marker, keeps the profile under launcher control.
+        if (Exists(root) && (!_fs.Directory.Exists(root) || _fs.Directory.EnumerateFileSystemEntries(root).Any()))
+            return false;
+
+        // The profile's sibling storage distinguishes a deleted game from an offline drive.
+        // Leave the catalog and all recovery files intact. A new profile gets a new identity.
+        return ReadCatalog(entry, persistMigration: false) is { Pending: null, BackupToRemove: null } catalog &&
+            _fs.Directory.Exists(catalog.StorageRoot) && !_gameProcesses.IsRunning(root);
     }
 
     /// <inheritdoc />
@@ -573,19 +589,26 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         bool hasBackup = Exists(_fs.Path.Combine(Root(entry), "uninstall.zip"));
         if (hasBackup && status.ArchiveFailure is { } archiveFailure)
             throw Loc.Message("Install.Backup.RestoreRequiresVerified").ToException(message => new IOException(message, archiveFailure));
-        string? externalStock = hasBackup ? null : RequireStockFolder(entry, catalog, ct);
-        if (CanRetirePayloads && status.ArchiveFailure is null)
-            RetireCompletedPayloadsLocked(entry, ct);
-        catalog = ReadCatalog(entry)!;
         StockBaselineManifest current = Manifest(catalog.Ownership);
-        VerifyTree(Root(entry), current, ct);
         StockBaselineManifest stock = Manifest(catalog.Stock);
-        VerifyCollisions(catalog, current, stock, ct);
+        StockBaselineManifest? restored = catalog.Release is null ? null : TryVerifyRestoredStock(catalog, current, stock, ct);
+        string? externalStock = null;
+        if (restored is null)
+        {
+            if (!hasBackup)
+                externalStock = RequireStockFolder(entry, catalog, ct);
+            if (CanRetirePayloads && status.ArchiveFailure is null)
+                RetireCompletedPayloadsLocked(entry, ct);
+            catalog = ReadCatalog(entry)!;
+            VerifyTree(Root(entry), current, ct);
+            VerifyCollisions(catalog, current, stock, ct);
+        }
         EnsureMutationAllowed(entry);
         if (hasBackup && catalog.Archive is null)
             throw new InvalidDataException("The live backup has no matching stock archive record.");
         var stockSettings = hasBackup ? ReadStockBootConfig(catalog.Archive!, stock, log, ct) : [];
-        Operation operation = Begin(entry, catalog, current, stock, null, log, stockArchiveSource: hasBackup && CanRetirePayloads,
+        Operation operation = Begin(entry, catalog, restored ?? current, stock, null, log, repair: restored is not null,
+            stockArchiveSource: restored is null && hasBackup && CanRetirePayloads,
             bootConfigSettings: stockSettings) with { Archive = hasBackup ? catalog.Archive : null, BackupOmitted = !hasBackup };
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-prepare");
         Catalog previousCatalog = catalog;
@@ -600,9 +623,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 StockArchive.CreateDirectory(_fs, operation.SourceRoot);
                 CopyTree(externalStock, operation.SourceRoot, stock, ct);
             }
-            else if (operation.StockArchiveSource)
+            else if (operation.IsStockRepair || operation.StockArchiveSource)
             {
-                log(Loc.Message("Install.Restore.StagingBackupFiles"));
+                log(Loc.Message(operation.IsStockRepair ? "Install.Restore.VerifiedStock" : "Install.Restore.StagingBackupFiles"));
                 StockArchive.CreateDirectory(_fs, operation.SourceRoot);
             }
             else
@@ -625,7 +648,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         using (RecipePerformance.Measure("install-operation-source-verify"))
             VerifyTree(operation.SourceRoot, SourceContract(catalog, operation), ct,
                 new InstallProgressMessage("Verifying the transaction source files", "Install.Progress.VerifyTransactionSource"),
-                portableSource: operation.StockArchiveSource);
+                portableSource: operation.StockArchiveSource || operation.IsStockRepair);
         InstallTransactionPlan plan = BuildPlan(entry, catalog, operation);
         Operation preparing = ReadOperation(entry, catalog);
         // Archive creation and source staging can outlast the first use check.
@@ -702,8 +725,6 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             .Order(StringComparer.Ordinal).ToArray();
         if (protectedRoots.Length > 1024)
             throw new IOException("Retained operation storage needs reviewed retirement before another operation.");
-        var targetFiles = target.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
-        var directories = current.Directories.Concat(target.Directories).ToHashSet(StringComparer.Ordinal);
         var operation = new Operation(FORMAT_VERSION, id, entry.Id, Root(entry), SourceRoot(entry, id), WorkRoot(entry, id),
             Digest(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(catalog, JSON_OPTIONS)), current.ToJson(), target.ToJson(),
             target.ToJson(), identity, false, false, null, repair, protectedRoots,
@@ -715,11 +736,10 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             BootConfigSettings: (bootConfigSettings ?? new Dictionary<string, string>())
                 .Where(setting => BootConfigFile.IsValidSetting(setting.Key, setting.Value))
                 .ToDictionary(setting => setting.Key, setting => setting.Value, StringComparer.Ordinal));
-        var plan = new InstallTransactionPlan(id, Root(entry), operation.SourceRoot, operation.WorkRoot, current, target,
-            Manifest(catalog.Stock), catalog.Archive ?? new StockBaselineFile(_fs.Path.Combine(Root(entry), "uninstall.zip"),
-                1, new string('0', 64)), catalog.RetainedFiles.Where(targetFiles.Contains),
-                catalog.UnownedDirectories.Where(directories.Contains), protectedRoots, operation.ChangedFileStaging,
-                operation.StockArchiveSource, operation.MovedFileUndo, operation.OwnedSourceStaging);
+        // The archive may still be in preparation when estimating the plan.
+        var estimateArchive = catalog.Archive ?? new StockBaselineFile(_fs.Path.Combine(Root(entry), "uninstall.zip"),
+            1, new string('0', 64));
+        var plan = BuildPlan(entry, catalog, operation with { Archive = estimateArchive }, current, target);
         long sourceBytes = stageOnDisk || stockArchiveSource ? 0 : SourceContract(catalog, operation).TotalBytes;
         long required = checked(archiveBytes + sourceBytes + _engine.EstimateRequiredSpace(plan));
         DiskSpaceService.Check(_diskSpace, storage, required, "Install.Disk.Install", log);
@@ -846,6 +866,17 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         var retained = catalog.RetainedFiles.ToHashSet(StringComparer.Ordinal);
         if (result == InstallTransactionResult.Committed)
         {
+            if (operation.IsStockRepair)
+            {
+                // A file absent from the observation can reappear before the engine commits.
+                // Keep the pending journal so recovery can retry without deleting the new file.
+                var stockPaths = target.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+                foreach (StockBaselineFile file in Manifest(catalog.Ownership).Files)
+                {
+                    if (!stockPaths.Contains(file.Path) && Exists(At(catalog.InstallRoot, file.Path)))
+                        throw ModifiedReduxFile(At(catalog.InstallRoot, file.Path));
+                }
+            }
             ownership = new StockBaselineManifest(target.BaselineIdentity, target.Provenance,
                 target.Files.Where(file => !retained.Contains(file.Path)), target.Directories,
                 target.HasUnixMetadata ? target.UnixDirectoryModes : null).ToJson();
