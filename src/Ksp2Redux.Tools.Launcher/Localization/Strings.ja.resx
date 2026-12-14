@@ -1218,4 +1218,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
     <value>レガシーアップグレードの開始前に、インストール内容が変更されました。リリースリストを更新してから、再度試行してください。</value>
   </data>
+  <data name="Install.Progress.ManifestRetry" xml:space="preserve">
+    <value>マニフェストのダウンロードが中断されました。{2} 秒後に再試行します（{0}/{1} 回目）</value>
+  </data>
 </root>

@@ -1,7 +1,7 @@
 namespace Ksp2Redux.Tools.Common.Services;
 
 // The worker retains its English text for CLI callers and diagnostics.
-internal readonly record struct InstallProgressMessage(string English, string? ResourceKey = null);
+internal readonly record struct InstallProgressMessage(string English, string? ResourceKey = null, object[]? Arguments = null);
 
 internal static class InstallProgressMessages
 {

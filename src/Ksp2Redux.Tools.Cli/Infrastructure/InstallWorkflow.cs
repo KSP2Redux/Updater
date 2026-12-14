@@ -100,7 +100,8 @@ public static class InstallWorkflow
                     line => log(line.English),
                     download,
                     steps,
-                    cancellationToken),
+                    cancellationToken,
+                    plan.IsFullSource && context.Output.Capabilities.CanAnimate ? phase => log(phase.Caption) : null),
                 showPlainCounters: !plan.IsFullSource);
         }
         catch (OperationCanceledException)

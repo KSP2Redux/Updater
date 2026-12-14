@@ -1875,6 +1875,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Preparing the cleanup inventory...</value>
     <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
   </data>
+  <data name="Install.Progress.ManifestRetry" xml:space="preserve">
+    <value>Manifest download interrupted. Retry {0}/{1} in {2}s</value>
+    <comment>Install bar countdown. {0} is the next retry number, {1} the total retries, and {2} the remaining seconds.</comment>
+  </data>
   <data name="Install.Progress.PreparingInstall" xml:space="preserve">
     <value>Preparing the install</value>
     <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>

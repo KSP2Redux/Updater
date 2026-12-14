@@ -1219,4 +1219,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
     <value>在旧版升级开始之前，安装内容发生了变化。请刷新发布列表，然后重试。</value>
   </data>
+  <data name="Install.Progress.ManifestRetry" xml:space="preserve">
+    <value>清单下载中断。将在 {2} 秒后重试（第 {0}/{1} 次）</value>
+  </data>
 </root>

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Ksp2Redux.Tools.Common.Models;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 
@@ -44,7 +45,7 @@ public class ManifestReleasesFeedProviderService(
         ? new HttpClient { Timeout = TimeSpan.FromSeconds(30) }
         : new HttpClient(httpHandler) { Timeout = TimeSpan.FromSeconds(30) };
     private readonly IEnvironmentProvider _environmentProvider = environmentProvider ?? SystemEnvironmentProvider.Instance;
-    private const int MAX_MANIFEST_RETRIES = 4;
+    private static readonly int[] MANIFEST_RETRY_SECONDS = [1, 5, 10, 30, 60, 120];
     private const int ASSET_PAGE_SIZE = 100;
     private const int MAX_RELEASE_ASSETS = 1000;
     // The directory only resolves download URLs. Release authority and byte checks remain separate.
@@ -112,12 +113,19 @@ public class ManifestReleasesFeedProviderService(
                     throw new InvalidDataException("The configured metadata authority redirected outside HTTPS.");
                 return await ReadMetadataAsync(response, ct);
             }
-            catch (Exception failure) when (retry < MAX_MANIFEST_RETRIES && IsInterruptedRead(failure))
+            catch (Exception failure) when (retry < MANIFEST_RETRY_SECONDS.Length && IsInterruptedRead(failure))
             {
                 ct.ThrowIfCancellationRequested();
-                var delay = TimeSpan.FromSeconds(1 << retry);
-                log.Warn($"Release manifest transfer interrupted. Retry {retry + 1}/{MAX_MANIFEST_RETRIES} in {delay.TotalSeconds}s.");
-                await RetryDelayAsync(delay, ct);
+                int seconds = MANIFEST_RETRY_SECONDS[retry];
+                int attempt = retry + 1;
+                int total = MANIFEST_RETRY_SECONDS.Length;
+                InstallProgressMessage Message(int remaining) => new(
+                    $"Manifest download interrupted. Retry {attempt}/{total} in {remaining}s",
+                    "Install.Progress.ManifestRetry", [attempt, total, remaining]);
+
+                log.Warn(Message(seconds).English);
+                using var countdown = InstallProgressClock.Current?.ShowCountdown(seconds, Message);
+                await RetryDelayAsync(TimeSpan.FromSeconds(seconds), ct);
             }
         }
     }

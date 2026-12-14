@@ -18,6 +18,7 @@ public sealed class InstallProgressClock : IDisposable
     private readonly ITimer? _timer;
     private readonly object _gate = new();
     private readonly List<(Func<long, InstallPhaseProgress> Sample, bool Background)> _activities = new();
+    private readonly List<Func<long, string>> _countdowns = new();
     private string _phase;
     private Func<long, InstallPhaseProgress>? _lastActivity;
     private int _lastCount;
@@ -82,9 +83,34 @@ public sealed class InstallProgressClock : IDisposable
             if (Background.Value)
                 return;
             _phase = phase.Trim().TrimEnd('.', '…');
-            if (!_activities.Any(activity => !activity.Background))
+            if (_countdowns.Count == 0 && !_activities.Any(activity => !activity.Background))
                 _progress?.Invoke(new(_phase));
         }
+    }
+
+    // Overlay the active counter without replacing its phase or treating the wait as work.
+    internal IDisposable? ShowCountdown(int seconds, Func<int, InstallProgressMessage> message)
+    {
+        long started = Timestamp;
+        string Caption(long now) => FormatCaption(message((int)Math.Max(1, seconds - Seconds(started, now))));
+        lock (_gate)
+        {
+            if (_owners == 0)
+                return null;
+            var initial = message(seconds);
+            _writeEvent(initial, false, initial.English);
+            _countdowns.Add(Caption);
+            ReportProgress();
+        }
+        return new Scope(() =>
+        {
+            lock (_gate)
+            {
+                _countdowns.Remove(Caption);
+                if (_owners != 0)
+                    ReportProgress();
+            }
+        });
     }
 
     /// <summary>Describe a long operation that has no useful count, such as a single archive checksum.</summary>
@@ -188,7 +214,12 @@ public sealed class InstallProgressClock : IDisposable
             var activity = _activities.FirstOrDefault(activity => !activity.Background);
             var sample = activity.Sample ?? _activities.FirstOrDefault().Sample;
             var progress = sample is null ? new InstallPhaseProgress(_phase) : sample(now);
-            if (!ReferenceEquals(sample, _lastActivity) || progress.Completed != _lastCount)
+            if (_countdowns.Count > 0)
+            {
+                progress = progress with { Caption = _countdowns[^1](now), Remaining = null, IsStalled = false };
+                _lastActivity = null;
+            }
+            else if (!ReferenceEquals(sample, _lastActivity) || progress.Completed != _lastCount)
             {
                 _lastActivity = sample;
                 _lastCount = progress.Completed;

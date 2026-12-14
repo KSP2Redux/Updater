@@ -23,6 +23,8 @@ internal static class InstallProgressLocalization
     {
         if (phase.ResourceKey is null || loc.Culture.TwoLetterISOLanguageName == "en")
             return LogMessage.Literal(english);
+        if (phase.Arguments is not null)
+            return new LogMessage(english, Translate(loc, phase));
         string key = finished ? "Install.Progress.Finished" : "Install.Progress.Started";
         return new LogMessage(english, loc.Format(key, Translate(loc, phase)));
     }
@@ -38,6 +40,10 @@ internal static class InstallProgressLocalization
             : loc.Format("Install.Progress.CaptionCount", title, completed.Value, total.Value);
     }
 
-    private static string Translate(ILocalizationService loc, InstallProgressMessage message) =>
-        message.ResourceKey is { } key ? loc[key] : message.English;
+    private static string Translate(ILocalizationService loc, InstallProgressMessage message)
+    {
+        if (message.ResourceKey is not { } key)
+            return message.English;
+        return message.Arguments is { } args ? loc.Format(key, args) : loc[key];
+    }
 }

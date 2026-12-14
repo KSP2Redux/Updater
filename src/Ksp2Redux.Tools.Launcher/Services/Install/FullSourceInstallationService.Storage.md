@@ -32,7 +32,10 @@ rename checks before enabling this cache cleanup with the Omni pipeline.
 
 The authority recheck before apply holds the prepared stage lease. If the
 manifest transfer breaks, the launcher retries the GET on the same authority
-after 1, 2, 4 and 8 seconds. Each attempt discards the partial body. Cancellation
+after 1, 5, 10, 30, 60 and 120 seconds. The install bar shows the next retry
+number and seconds remaining, then restores the current phase and count.
+Plain CLI output writes one line per wait. Each retry discards the partial body.
+Cancellation
 interrupts the read or delay. A completed response still has to pass validation
 and identify the selected release. A successful retry reuses the live stage and
 backup without downloading the packs or rebuilding the files.
