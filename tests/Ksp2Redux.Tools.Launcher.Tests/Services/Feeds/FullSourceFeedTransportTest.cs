@@ -100,13 +100,99 @@ public partial class FullSourceFeedTransportTest
         }
     }
 
-    private static ManifestReleasesFeedProviderService Service(HttpMessageHandler handler)
+    private static ManifestReleasesFeedProviderService Service(HttpMessageHandler handler,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         var assembly = new Mock<IAssemblyService>();
         assembly.Setup(service => service.GetName()).Returns(new AssemblyName("Fixture") { Version = new Version(1, 0) });
         var configuration = new Mock<ILauncherConfigService>();
         configuration.SetupGet(service => service.Config).Returns(new LauncherConfig());
-        return new ManifestReleasesFeedProviderService(assembly.Object, configuration.Object, Mock.Of<ILogService>(), handler);
+        return new ManifestReleasesFeedProviderService(assembly.Object, configuration.Object, Mock.Of<ILogService>(), handler)
+        {
+            RetryDelayAsync = delay ?? Task.Delay
+        };
+    }
+
+    /// <summary>
+    /// Exhaust the retry budget even when a truncated response already contains a complete JSON object.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task TruncatedManifest_StopsAfterBoundedExponentialBackoff()
+    {
+        var delays = new List<TimeSpan>();
+        int attempts = 0;
+        var handler = new Handler();
+        var valid = handler.Respond;
+        handler.Respond = request =>
+        {
+            attempts++;
+            var response = valid(request);
+            response.Content.Headers.ContentLength += 1;
+            return response;
+        };
+        var provider = Service(handler, (delay, _) =>
+        {
+            delays.Add(delay);
+            return Task.CompletedTask;
+        });
+
+        var failure = await Assert.ThrowsAsync<HttpIOException>(() =>
+            provider.GetTrustedManifestAsync(LoopbackFeed(), CancellationToken.None));
+        Assert.That(failure!.HttpRequestError, Is.EqualTo(HttpRequestError.ResponseEnded));
+        Assert.That(attempts, Is.EqualTo(5));
+        Assert.That(delays.Select(delay => delay.TotalSeconds), Is.EqualTo(new[] { 1, 2, 4, 8 }));
+    }
+
+    /// <summary>
+    /// Cancellation while waiting for a retry must not issue another GET.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task InterruptedManifest_CancelDuringBackoff_StopsImmediately()
+    {
+        int attempts = 0;
+        using var cancellation = new CancellationTokenSource();
+        var handler = new Handler
+        {
+            Respond = _ =>
+            {
+                attempts++;
+                throw new HttpRequestException(HttpRequestError.ConnectionError);
+            }
+        };
+        var provider = Service(handler, (_, ct) =>
+        {
+            Assert.That(ct, Is.EqualTo(cancellation.Token));
+            cancellation.Cancel();
+            return Task.Delay(Timeout.Infinite, ct);
+        });
+        Assert.That(async () => await provider.GetTrustedManifestAsync(LoopbackFeed(), cancellation.Token),
+            Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(attempts, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// Never retry validation failures or downgrade to stale data after an interrupted request.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task InterruptedManifest_RejectsInvalidRetryWithoutFurtherRequests()
+    {
+        int attempts = 0;
+        var handler = new Handler
+        {
+            Respond = _ => ++attempts == 1
+                ? throw new HttpRequestException(HttpRequestError.ResponseEnded)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"schemaVersion":3,"schemaVersion":3}""")
+                }
+        };
+        var provider = Service(handler, (_, _) => Task.CompletedTask);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            provider.GetTrustedManifestAsync(LoopbackFeed(), CancellationToken.None));
+        Assert.That(attempts, Is.EqualTo(2));
     }
 
     /// <summary>

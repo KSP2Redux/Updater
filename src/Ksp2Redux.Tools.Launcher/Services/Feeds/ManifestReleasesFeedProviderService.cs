@@ -44,11 +44,14 @@ public class ManifestReleasesFeedProviderService(
         ? new HttpClient { Timeout = TimeSpan.FromSeconds(30) }
         : new HttpClient(httpHandler) { Timeout = TimeSpan.FromSeconds(30) };
     private readonly IEnvironmentProvider _environmentProvider = environmentProvider ?? SystemEnvironmentProvider.Instance;
+    private const int MAX_MANIFEST_RETRIES = 4;
     private const int ASSET_PAGE_SIZE = 100;
     private const int MAX_RELEASE_ASSETS = 1000;
     // The directory only resolves download URLs. Release authority and byte checks remain separate.
     private readonly SemaphoreSlim _assetDirectoryGate = new(1, 1);
     private AssetDirectory? _assetDirectory;
+
+    internal Func<TimeSpan, CancellationToken, Task> RetryDelayAsync { get; init; } = Task.Delay;
 
     private sealed record AssetDirectory(string TagUrl, string CredentialHash, DateTimeOffset Expires,
         Dictionary<string, string> Assets);
@@ -79,17 +82,7 @@ public class ManifestReleasesFeedProviderService(
         if (!Uri.TryCreate(url, UriKind.Absolute, out var authority) || authority.Scheme != "https" ||
             authority.UserInfo.Length != 0 || authority.Fragment.Length != 0)
             throw new InvalidDataException("Full-source metadata requires a configured HTTPS authority without embedded credentials.");
-        using var request = CreateRequest(HttpMethod.Get, url);
-        if (githubApi)
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", feed.Token);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github.raw+json"));
-        }
-        using var response = await _downloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        response.EnsureSuccessStatusCode();
-        if (response.RequestMessage?.RequestUri is { } final && final.Scheme != "https")
-            throw new InvalidDataException("The configured metadata authority redirected outside HTTPS.");
-        byte[] json = await ReadMetadataAsync(response, ct);
+        byte[] json = await DownloadManifestAsync(url, githubApi ? feed.Token : null, ct);
         var manifest = JsonSerializer.Deserialize<ReleaseManifest>(json)
             ?? throw new InvalidDataException("The online release feed is null.");
         ReleaseManifestValidator.Validate(manifest);
@@ -97,6 +90,45 @@ public class ManifestReleasesFeedProviderService(
         string evidence = $"online-https:{authority.GetLeftPart(UriPartial.Path)}";
         return new TrustedReleaseManifest(manifest, evidence);
     }
+
+    private async Task<byte[]> DownloadManifestAsync(string url, string? githubToken, CancellationToken ct)
+    {
+        // Keep the prepared stage leased during the authority recheck. Each attempt starts with a fresh request and body.
+        for (int retry = 0; ; retry++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var request = CreateRequest(HttpMethod.Get, url);
+                if (!string.IsNullOrWhiteSpace(githubToken))
+                {
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", githubToken);
+                    request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github.raw+json"));
+                }
+
+                using var response = await _downloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+                response.EnsureSuccessStatusCode();
+                if (response.RequestMessage?.RequestUri is { } final && final.Scheme != "https")
+                    throw new InvalidDataException("The configured metadata authority redirected outside HTTPS.");
+                return await ReadMetadataAsync(response, ct);
+            }
+            catch (Exception failure) when (retry < MAX_MANIFEST_RETRIES && IsInterruptedRead(failure))
+            {
+                ct.ThrowIfCancellationRequested();
+                var delay = TimeSpan.FromSeconds(1 << retry);
+                log.Warn($"Release manifest transfer interrupted. Retry {retry + 1}/{MAX_MANIFEST_RETRIES} in {delay.TotalSeconds}s.");
+                await RetryDelayAsync(delay, ct);
+            }
+        }
+    }
+
+    private static bool IsInterruptedRead(Exception failure) => failure is
+        HttpIOException { HttpRequestError: HttpRequestError.ResponseEnded } or
+        HttpRequestException
+        {
+            HttpRequestError: HttpRequestError.ResponseEnded or HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError
+        } or
+        OperationCanceledException { InnerException: TimeoutException };
 
     private static async Task<byte[]> ReadMetadataAsync(HttpResponseMessage response, CancellationToken ct)
     {
@@ -112,6 +144,8 @@ public class ManifestReleasesFeedProviderService(
                 throw new InvalidDataException("Release feed exceeds the 64 MiB metadata budget.");
             bytes.Write(buffer, 0, read);
         }
+        if (response.Content.Headers.ContentLength is { } expected && bytes.Length < expected)
+            throw new HttpIOException(HttpRequestError.ResponseEnded, "The metadata response ended before its declared length.");
         byte[] json = bytes.ToArray();
         using (var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 }))
         {
