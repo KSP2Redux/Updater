@@ -19,6 +19,63 @@ public partial class FullSourceFeedTransportTest
     };
 
     /// <summary>
+    /// Recover a truncated apply-time read by fetching the complete fresh manifest again.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task Delivery_LoopbackManifestRecheck_RetriesTruncatedBodyOnSameAuthority()
+    {
+        await using var server = new LoopbackReleaseServer();
+        byte[] initial = Encoding.UTF8.GetBytes("""{"schemaVersion":3,"channel":"beta","generatedAt":"2026-10-14T00:00:00Z","patches":[]}""");
+        byte[] updated = Encoding.UTF8.GetBytes("""{"schemaVersion":3,"channel":"internal","generatedAt":"2026-10-15T00:00:00Z","patches":[]}""");
+        int calls = 0;
+        server.Respond = (_, stream, ct) => Interlocked.Increment(ref calls) switch
+        {
+            1 => LoopbackReleaseServer.ReplyAsync(stream, initial, 200, ct),
+            2 => LoopbackReleaseServer.ReplyAsync(stream, updated[..24], 200, ct, declaredLength: updated.Length),
+            _ => LoopbackReleaseServer.ReplyAsync(stream, updated, 200, ct)
+        };
+        using var handler = server.Handler();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var provider = Service(handler);
+        var feed = LoopbackFeed();
+        var first = await provider.GetTrustedManifestAsync(feed, cancellation.Token);
+        var rechecked = await provider.GetTrustedManifestAsync(feed, cancellation.Token);
+
+        Assert.That(first.Manifest.Channel, Is.EqualTo("beta"));
+        Assert.That(rechecked.Manifest.Channel, Is.EqualTo("internal"));
+        Assert.That(rechecked.Authority, Is.EqualTo(first.Authority));
+        Assert.That(server.Requests.Count, Is.EqualTo(3));
+        Assert.That(server.Requests.Distinct().Count(), Is.EqualTo(1));
+        Assert.That(server.Requests.First().Authorized, Is.True);
+        Assert.That(server.Requests.First().Range, Is.Null);
+    }
+
+    /// <summary>
+    /// Cancelling the response body read stops the manifest request without another attempt.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task Delivery_LoopbackManifest_CancelWhileReading_DoesNotRetry()
+    {
+        await using var server = new LoopbackReleaseServer();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.Respond = async (_, stream, ct) =>
+        {
+            await LoopbackReleaseServer.ReplyAsync(stream, [123], 200, ct, declaredLength: 100);
+            started.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        };
+        using var handler = server.Handler();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var read = Service(handler).GetTrustedManifestAsync(LoopbackFeed(), cancellation.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cancellation.CancelAsync();
+        Assert.That(async () => await read, Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(server.Requests.Count, Is.EqualTo(1));
+    }
+
+    /// <summary>
     /// Authenticated asset discovery cannot supply another repository, duplicate metadata or a credential-bearing URL.
     /// </summary>
     /// <param name="claim">The malformed asset claim.</param>

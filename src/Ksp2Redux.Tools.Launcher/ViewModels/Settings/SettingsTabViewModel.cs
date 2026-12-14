@@ -672,7 +672,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Error.Title"], ex.Message,
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Error.Title"], ex.UserMessage(),
                 windowStartupLocation: WindowStartupLocation.CenterOwner);
         }
     }
@@ -902,6 +902,18 @@ public partial class SettingsTabViewModel : ViewModelBase
         _tabNavigatorService.GoToHome();
 
         await _homeTabViewModel.UninstallRedux();
+    }
+
+    /// <summary>Gets the installation actions and their current availability.</summary>
+    public HomeTabViewModel InstallActions => _homeTabViewModel;
+
+    [RelayCommand]
+    private async Task RepairGameFiles()
+    {
+        if (!_homeTabViewModel.IsRepairAvailable || await RefuseWhileBusyAsync())
+            return;
+        _tabNavigatorService.GoToHome();
+        await _homeTabViewModel.RepairReduxCommand.ExecuteAsync(null);
     }
 
     public async Task InstallFromPatchFile()

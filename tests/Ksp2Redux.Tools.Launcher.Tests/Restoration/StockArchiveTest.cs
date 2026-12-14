@@ -3,6 +3,7 @@ using System.IO.Abstractions;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using Ksp2Redux.Tools.BundleConversion.Tests;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Wrappers;
@@ -837,6 +838,121 @@ public class StockArchiveTest
             await service.VerifyAsync(destination, manifest);
             Assert.That(fs.File.ReadAllBytes(source), Is.EqualTo(USER_ARCHIVE_BYTES));
             Assert.That(fs.Directory.EnumerateFileSystemEntries(root, ".stock-*"), Is.Empty);
+        }
+        finally
+        {
+            fs.Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>Archive storage selection preserves both compressible and packed audio bytes.</summary>
+    [Test]
+    public async Task CompressedStockArchive_StoresPackedAudioAndCompressesOtherAudio()
+    {
+        var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
+        fs.Directory.CreateDirectory(SOURCE);
+        byte[] packed = new byte[128 * 1024];
+        new Random(177).NextBytes(packed);
+        byte[] silence = new byte[packed.Length];
+        fs.File.WriteAllBytes(fs.Path.Combine(SOURCE, "packed.wem"), packed);
+        fs.File.WriteAllBytes(fs.Path.Combine(SOURCE, "silence.bnk"), silence);
+        var manifest = new StockBaselineManifest("audio", "pinned audio fixture",
+            [new("packed.wem", packed.Length, Digest(packed)), new("silence.bnk", silence.Length, Digest(silence))]);
+        var service = new StockArchive(fs, new ZipFileService(fs), compressEntries: true);
+        var messages = new List<string>();
+        await service.CreateWithPinAsync(SOURCE, ARCHIVE, manifest, progress: messages.Add);
+        using (var archive = new ZipArchive(fs.File.OpenRead(ARCHIVE), ZipArchiveMode.Read))
+        {
+            Assert.That(archive.GetEntry("packed.wem")!.CompressedLength, Is.EqualTo(packed.Length));
+            Assert.That(archive.GetEntry("silence.bnk")!.CompressedLength, Is.LessThan(silence.Length / 8));
+        }
+        Assert.That(messages, Is.EqualTo(new[]
+        {
+            "Backup created. Checking its contents...",
+            "Backup contents verified. Checking zip integrity..."
+        }));
+        await service.RestoreToNewDirectoryAsync(ARCHIVE, manifest, RESTORED);
+        Assert.That(fs.File.ReadAllBytes(fs.Path.Combine(RESTORED, "packed.wem")), Is.EqualTo(packed));
+        Assert.That(fs.File.ReadAllBytes(fs.Path.Combine(RESTORED, "silence.bnk")), Is.EqualTo(silence));
+    }
+
+    [Test]
+    public async Task CompressedStockArchive_StoresBundlesWithAnyLz4HcDataBlock()
+    {
+        var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
+        fs.Directory.CreateDirectory(SOURCE);
+        byte[] payload = new byte[256 * 1024];
+        byte[] packed = SyntheticBundles.Bundle(true, ("resource", payload, false));
+        byte[] raw = SyntheticBundles.Bundle(false, ("resource", payload, false));
+        // The first block stays raw. The second block uses LZ4HC.
+        new Random(178).NextBytes(payload.AsSpan(0, 128 * 1024));
+        byte[] mixed = SyntheticBundles.Bundle(true, ("resource", payload, false));
+
+        var files = new Dictionary<string, byte[]>
+        {
+            ["packed.bundle"] = packed,
+            ["raw.bundle"] = raw,
+            ["mixed.BUNDLE"] = mixed,
+            ["opaque.bundle"] = new byte[128 * 1024]
+        };
+        foreach (var file in files)
+            fs.File.WriteAllBytes(fs.Path.Combine(SOURCE, file.Key), file.Value);
+        var manifest = new StockBaselineManifest("bundles", "pinned UnityFS fixture",
+            files.Select(file => new StockBaselineFile(file.Key, file.Value.Length, Digest(file.Value))));
+        var service = new StockArchive(fs, new ZipFileService(fs), compressEntries: true);
+
+        await service.CreateWithPinAsync(SOURCE, ARCHIVE, manifest);
+        using (var archive = new ZipArchive(fs.File.OpenRead(ARCHIVE), ZipArchiveMode.Read))
+        {
+            Assert.That(archive.GetEntry("packed.bundle")!.CompressionMethod, Is.EqualTo(ZipCompressionMethod.Stored));
+            Assert.That(archive.GetEntry("mixed.BUNDLE")!.CompressionMethod, Is.EqualTo(ZipCompressionMethod.Stored));
+            Assert.That(archive.GetEntry("raw.bundle")!.CompressionMethod, Is.EqualTo(ZipCompressionMethod.Deflate));
+            Assert.That(archive.GetEntry("opaque.bundle")!.CompressionMethod, Is.EqualTo(ZipCompressionMethod.Deflate));
+        }
+
+        await service.RestoreToNewDirectoryAsync(ARCHIVE, manifest, RESTORED);
+        foreach (var file in files)
+            Assert.That(fs.File.ReadAllBytes(fs.Path.Combine(RESTORED, file.Key)), Is.EqualTo(file.Value));
+    }
+
+    /// <summary>Large native backups retain exact entry checks and release all readers after a failure.</summary>
+    /// <returns>The test task.</returns>
+    [Test, Platform("Win,Linux")]
+    public async Task NativeLargeArchive_VerifiesPinAndRejectsChangedEntry()
+    {
+        var fs = new RealFileSystem();
+        string root = fs.Path.Combine(ResolvedTemporaryDirectory(fs), $"redux-archive-parallel-{Guid.NewGuid():N}");
+        fs.Directory.CreateDirectory(root);
+        try
+        {
+            const int length = 32 * 1024 * 1024;
+            byte[] bytes = new byte[length];
+            string digest = Digest(bytes);
+            var files = new[] { "first.bin", "second.bin", "third.bin", "fourth.bin" };
+            foreach (string name in files)
+            {
+                fs.File.WriteAllBytes(fs.Path.Combine(root, name), bytes);
+            }
+            var manifest = new StockBaselineManifest("native-parallel", "owned temporary tree",
+                files.Select(name => new StockBaselineFile(name, length, digest)));
+            string destination = fs.Path.Combine(root, "uninstall.zip");
+            var service = new StockArchive(fs, new ZipFileService(fs), compressEntries: true);
+            var pin = await service.CreateWithPinAsync(root, destination, manifest);
+            byte[] archiveBytes = fs.File.ReadAllBytes(destination);
+            Assert.That(pin.Length, Is.EqualTo(archiveBytes.LongLength));
+            Assert.That(pin.Sha256, Is.EqualTo(Digest(archiveBytes)));
+
+            using (FileSystemStream file = fs.FileStream.New(destination, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            using (var archive = new ZipArchive(file, ZipArchiveMode.Update))
+            using (Stream entry = archive.GetEntry("third.bin")!.Open())
+            {
+                entry.WriteByte(1);
+            }
+            InvalidDataException? failure = await Assert.ThrowsAsync<InvalidDataException>(
+                () => service.VerifyAndPinAsync(destination, manifest));
+            Assert.That(failure!.Message, Does.Contain("third.bin"));
+            using FileSystemStream exclusive = fs.FileStream.New(destination, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Assert.That(exclusive.Length, Is.GreaterThan(0));
         }
         finally
         {

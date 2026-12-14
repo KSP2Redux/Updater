@@ -17,6 +17,9 @@ public class Ksp2InstallEntry
     /// </summary>
     public List<string> FullSourceUnownedDirectories { get; set; } = [];
 
+    public bool KeepStockBackup { get; set; } = true;
+    public string? StockSourceFolder { get; set; }
+
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
     public string ExePath { get; set; } = "";

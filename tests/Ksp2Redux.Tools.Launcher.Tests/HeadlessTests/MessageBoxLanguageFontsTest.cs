@@ -17,6 +17,46 @@ namespace Ksp2Redux.Tools.Launcher.Tests.HeadlessTests;
 public class MessageBoxLanguageFontsTest
 {
     [AvaloniaTest]
+    [TestCase("Choisir un dossier", ButtonResult.Yes)]
+    [TestCase("Télécharger depuis Steam", ButtonResult.No)]
+    [TestCase("Annuler", ButtonResult.Cancel)]
+    public async Task StockSourceChoiceUsesTranslatedButtons(string selected, ButtonResult expected)
+    {
+        var localization = new Mock<ILocalizationService>();
+        localization.SetupGet(service => service.Culture).Returns(CultureInfo.GetCultureInfo("fr"));
+        localization.Setup(service => service["Install.StockSource.Title"]).Returns("Fichiers originaux requis");
+        localization.Setup(service => service["Install.StockSource.Choice"]).Returns("Choisissez une source.");
+        localization.Setup(service => service.Message("Install.StockSource.ChooseFolder"))
+            .Returns(new LogMessage("Choose Folder", "Choisir un dossier"));
+        localization.Setup(service => service.Message("Install.StockSource.Download"))
+            .Returns(new LogMessage("Download from Steam", "Télécharger depuis Steam"));
+        localization.Setup(service => service.Message("Common.Cancel"))
+            .Returns(new LogMessage("Cancel", "Annuler"));
+
+        Window? opened = null;
+        var owner = new Window();
+        owner.Show();
+        using var subscription = Window.WindowOpenedEvent.AddClassHandler<Window>((window, _) => opened = window);
+        try
+        {
+            var choice = new MessageBoxService(localization.Object).ShowStockSourceChoiceAsync(owner);
+            for (var i = 0; i < 5; i++) Dispatcher.UIThread.RunJobs();
+            if (choice.IsCompleted) await choice;
+
+            Assert.That(opened, Is.Not.Null);
+            var button = opened!.GetVisualDescendants().OfType<Button>().Single(candidate => Equals(candidate.Content, selected));
+            button.Command!.Execute(button.CommandParameter);
+
+            Assert.That(await choice.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(expected));
+        }
+        finally
+        {
+            opened?.Close();
+            owner.Close();
+        }
+    }
+
+    [AvaloniaTest]
     [TestCase("ja", "Noto Sans JP", "確認、続行します。\n次の行も確認します。", false)]
     [TestCase("zh-Hans", "Noto Sans SC", "确认、是否继续。\n下一行也需要确认。", true)]
     [TestCase("zh-Hant", "Noto Sans TC", "確認、是否繼續。\n下一行也需要確認。", false)]

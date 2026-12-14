@@ -8,6 +8,7 @@ using System.Text.Json;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
+using Moq;
 using Testably.Abstractions;
 using Testably.Abstractions.Testing;
 
@@ -25,6 +26,85 @@ public partial class InstallTransactionEngineTest
     private const string USER = "mods/user.bin";
     private static readonly byte[] USER_BYTES = [0, 255, 9, 17, 1];
     private static readonly byte[] ARCHIVE_BYTES = Encoding.UTF8.GetBytes("synthetic previously verified stock archive reference");
+
+    /// <summary>Indexed path checks reject case collisions and check live names on a cache miss.</summary>
+    [Test]
+    public void StablePathListings_CheckExactNamesAndLiveMisses()
+    {
+        var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Linux));
+        fs.Directory.CreateDirectory("/fixture");
+        fs.File.WriteAllText("/fixture/Game.exe", "canonical");
+        fs.File.WriteAllText("/fixture/Game.dat", "first match");
+        fs.File.WriteAllText("/fixture/game.dat", "second match");
+        var engine = Engine(fs);
+        var listings = new InstallTransactionEngine.StablePathListings();
+        engine.ValidateStableControlledPath("/fixture/Game.exe", listings);
+        Assert.Throws<InvalidDataException>(() => engine.ValidateStableControlledPath("/fixture/game.exe", listings));
+        Assert.Throws<InvalidDataException>(() => engine.ValidateStableControlledPath("/fixture/Game.dat", listings));
+        fs.File.WriteAllText("/fixture/Later.bin", "new entry");
+        Assert.Throws<InvalidDataException>(() => engine.ValidateStableControlledPath("/fixture/later.bin", listings));
+        engine.ValidateStableControlledPath("/fixture/Later.bin", listings);
+    }
+
+    /// <summary>Creating distinct files in a private manifest stage reuses its directory listing.</summary>
+    [Test]
+    public void NewManifestFiles_ReuseListingAndRejectExistingCaseAliases()
+    {
+        var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Linux));
+        const string STAGE = "/stage";
+        fs.Directory.CreateDirectory(STAGE);
+        fs.File.WriteAllText("/stage/Existing.bin", "existing entry");
+        var directories = new Mock<IDirectory>();
+        directories.Setup(directory => directory.Exists(It.IsAny<string>())).Returns((string path) => fs.Directory.Exists(path));
+        directories.Setup(directory => directory.EnumerateFileSystemEntries(It.IsAny<string>()))
+            .Returns((string path) => fs.Directory.EnumerateFileSystemEntries(path));
+        var observed = new Mock<IFileSystem>();
+        observed.SetupGet(filesystem => filesystem.Path).Returns(fs.Path);
+        observed.SetupGet(filesystem => filesystem.File).Returns(fs.File);
+        observed.SetupGet(filesystem => filesystem.Directory).Returns(directories.Object);
+        var engine = Engine(observed.Object);
+        var listings = new InstallTransactionEngine.StablePathListings();
+
+        Assert.Throws<InvalidDataException>(() => engine.ValidateNewManifestFilePath("/stage/existing.bin", listings));
+        foreach (string path in new[] { "/stage/first.bin", "/stage/second.bin", "/stage/third.bin" })
+        {
+            engine.ValidateNewManifestFilePath(path, listings);
+            fs.File.WriteAllText(path, path);
+        }
+        Assert.Throws<InvalidDataException>(() => engine.ValidateNewManifestFilePath("/stage/second.bin", listings));
+
+        directories.Verify(directory => directory.EnumerateFileSystemEntries(STAGE), Times.Once);
+        Assert.That(fs.File.ReadAllText("/stage/Existing.bin"), Is.EqualTo("existing entry"));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ApplyReportsTrackedPhasesOnce(bool withProgressClock)
+    {
+        var (fs, plan) = Fixture();
+        var events = new List<string>();
+        using var clock = withProgressClock ? new InstallProgressClock(events.Add) : null;
+        using var scope = clock?.Enter();
+
+        Engine(fs).Apply(plan, progress: events.Add);
+
+        Assert.That(events, Has.Exactly(1).EqualTo("Writing game files..."));
+        Assert.That(events, Has.Exactly(1).EqualTo("Checking zip integrity..."));
+        Assert.That(events, Has.Exactly(1).EqualTo("Preparing the new installation and rollback files..."));
+    }
+
+    [Test]
+    public void ArchiveFreeTransactionSkipsZipIntegrityProgress()
+    {
+        var (fs, original) = Fixture();
+        fs.File.Delete(fs.Path.Combine(INSTALL, "uninstall.zip"));
+        var plan = new InstallTransactionPlan(Guid.NewGuid(), INSTALL, SOURCE, WORK, original.Current,
+            original.Target, original.Stock, null, omitStockArchive: true);
+        var events = new List<string>();
+        Engine(fs).Apply(plan, progress: events.Add);
+        Assert.That(events, Does.Not.Contain("Checking zip integrity..."));
+        Assert.That(events, Does.Contain("Writing game files..."));
+    }
 
     private static (IFileSystem Fs, InstallTransactionPlan Plan) Fixture()
     {
@@ -63,12 +143,14 @@ public partial class InstallTransactionEngineTest
     }
 
     [Test, Platform("Linux,MacOsX")]
-    public void Retirement_NativeUnixRejectsBeforeUsingTheWindowsPlan()
+    public void Retirement_NativeUnixRejectsWindowsPlanPaths()
     {
         var (_, plan) = Fixture();
         var engine = new InstallTransactionEngine(new RealFileSystem());
         Assert.That(() => engine.RetireTerminalPayloads(plan, InstallTransactionResult.Committed,
-            plan.Target, new string('A', 64)), Throws.TypeOf<PlatformNotSupportedException>());
+            plan.Target, new string('A', 64)), OperatingSystem.IsLinux()
+            ? Throws.TypeOf<InvalidDataException>()
+            : Throws.TypeOf<PlatformNotSupportedException>());
     }
 
     private static StockBaselineManifest Manifest(string identity, Dictionary<string, string> files, string[]? directories = null)
@@ -521,6 +603,121 @@ public partial class InstallTransactionEngineTest
         return (fs, plan, root, original);
     }
 
+    [TestCase(false, null)]
+    [TestCase(true, null)]
+    [TestCase(false, "windows-candidate-1:inherit")]
+    [TestCase(false, "windows-candidate-1:release-probe")]
+    [TestCase(false, "install-1:publish")]
+    [Platform("Win")]
+    [SupportedOSPlatform("windows")]
+    public void WindowsOwnedNewFile_UsesDirectRenameOnlyWithMatchingInheritance(bool differentAcl, string? interruption)
+    {
+        var (fs, originalPlan, root, expectedSecurity) = WindowsSecurityFixture();
+        string active = fs.Path.Combine(originalPlan.InstallRoot, "new.bin");
+        string source = fs.Path.Combine(originalPlan.SourceRoot, "new.bin");
+        var plan = new InstallTransactionPlan(originalPlan.TransactionId, originalPlan.InstallRoot,
+            originalPlan.SourceRoot, fs.Path.Combine(root, "owned-work"), originalPlan.Current, originalPlan.Target,
+            originalPlan.Stock, originalPlan.Archive, useChangedFileStaging: true, useMovedFileUndo: true,
+            useOwnedSourceStaging: true);
+        try
+        {
+            if (differentAcl)
+            {
+                var security = FileSystemAclExtensions.GetAccessControl(new FileInfo(source));
+                security.SetAccessRuleProtection(true, true);
+                FileSystemAclExtensions.SetAccessControl(new FileInfo(source), security);
+            }
+            Assert.That(WindowsDescriptor(source).AsSpan().SequenceEqual(expectedSecurity), Is.EqualTo(!differentAcl));
+            bool wroteCopy = false;
+            var engine = new InstallTransactionEngine(fs, operationBoundary: (name, after) =>
+            {
+                if (name == "windows-candidate-1:write")
+                    wroteCopy = true;
+                if (after && name == interruption)
+                    throw new IOException("Restart during the owned new-file publication.");
+            });
+            if (interruption is null)
+            {
+                Assert.That(engine.Apply(plan), Is.EqualTo(InstallTransactionResult.Committed));
+                Assert.That(fs.File.ReadAllText(active), Is.EqualTo("added"));
+                Assert.That(WindowsDescriptor(active), Is.EqualTo(expectedSecurity));
+            }
+            else
+            {
+                Assert.Throws<IOException>(() => engine.Apply(plan));
+                Assert.That(new InstallTransactionEngine(fs).Recover(plan), Is.EqualTo(InstallTransactionResult.RolledBack));
+                Assert.That(fs.File.Exists(active), Is.False);
+            }
+            Assert.That(wroteCopy, Is.EqualTo(differentAcl));
+            Assert.That(fs.Directory.EnumerateFiles(plan.InstallRoot, $".redux-transaction-{plan.TransactionId:N}-*.tmp"), Is.Empty);
+        }
+        finally
+        {
+            Assert.That(root, Does.StartWith(LongWindowsPath(fs.Path.GetTempPath())));
+            fs.Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>Independent stock replacement slots stage concurrently and recover an interrupted undo copy.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    [Platform("Win")]
+    [SupportedOSPlatform("windows")]
+    public void WindowsParallelSlots_StageAndRecover(bool interrupted)
+    {
+        var (fs, fixture, root, security) = WindowsSecurityFixture();
+        try
+        {
+            var originals = new List<StockBaselineFile>(fixture.Current.Files);
+            var targets = new List<StockBaselineFile>(fixture.Target.Files);
+            for (int index = 0; index < 64; index++)
+            {
+                string path = $"slot-{index:D3}.bin";
+                byte[] oldBytes = Encoding.UTF8.GetBytes($"original-{index}");
+                byte[] newBytes = Encoding.UTF8.GetBytes($"replacement-{index}");
+                Put(fs, fixture.InstallRoot, path, oldBytes);
+                Put(fs, fixture.SourceRoot, path, newBytes);
+                originals.Add(new(path, oldBytes.Length, Digest(oldBytes)));
+                targets.Add(new(path, newBytes.Length, Digest(newBytes)));
+            }
+            var old = new StockBaselineManifest("old", "owned slot fixture", originals);
+            var target = new StockBaselineManifest("new", "owned slot fixture", targets);
+            var plan = new InstallTransactionPlan(fixture.TransactionId, fixture.InstallRoot, fixture.SourceRoot,
+                fs.Path.Combine(root, "slot-work"), old, target, old, fixture.Archive, useChangedFileStaging: true,
+                useOwnedSourceStaging: true, useMovedFileUndo: true);
+            using var rendezvous = new Barrier(2);
+            int stagingThreads = 0;
+            var engine = new InstallTransactionEngine(fs, operationBoundary: (name, after) =>
+            {
+                if (!after && name.StartsWith("stage-", StringComparison.Ordinal) &&
+                    name.EndsWith(":open", StringComparison.Ordinal) && Interlocked.Increment(ref stagingThreads) <= 2 &&
+                    !rendezvous.SignalAndWait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Two independent target slots did not stage concurrently.");
+                if (interrupted && after && name == "undo-0:flush")
+                    throw new IOException("Interrupted during parallel undo copy.");
+            });
+            if (interrupted)
+            {
+                Assert.That(() => engine.Apply(plan), Throws.TypeOf<IOException>().With.Message.EqualTo("Interrupted during parallel undo copy."));
+                Assert.That(new InstallTransactionEngine(fs).Recover(plan), Is.EqualTo(InstallTransactionResult.RolledBack));
+            }
+            else
+            {
+                Assert.That(engine.Apply(plan), Is.EqualTo(InstallTransactionResult.Committed));
+            }
+            Assert.That(stagingThreads, Is.GreaterThanOrEqualTo(2));
+            foreach (StockBaselineFile file in (interrupted ? old : target).Files)
+                Assert.That(Digest(fs.File.ReadAllBytes(fs.Path.Combine(plan.InstallRoot, file.Path))), Is.EqualTo(file.Sha256));
+            Assert.That(WindowsDescriptor(fs.Path.Combine(plan.InstallRoot, "game.exe")), Is.EqualTo(security));
+            Assert.That(fs.Directory.EnumerateFiles(plan.InstallRoot, $".redux-transaction-{plan.TransactionId:N}-*.tmp"), Is.Empty);
+        }
+        finally
+        {
+            Assert.That(root, Does.StartWith(LongWindowsPath(fs.Path.GetTempPath())));
+            fs.Directory.Delete(root, true);
+        }
+    }
+
     /// <summary>
     /// Reserve room for one destination candidate and release its stage before continuing.
     /// </summary>
@@ -540,7 +737,7 @@ public partial class InstallTransactionEngineTest
             var insufficient = new InstallTransactionEngine(fs, _ => stagingSpace - 1);
 
             Assert.That(() => insufficient.Apply(plan),
-                Throws.TypeOf<IOException>().With.Message.StartsWith("Insufficient or unknown transaction disk space."));
+                Throws.TypeOf<IOException>().With.Message.StartsWith("Insufficient or unknown transaction disk space"));
             Assert.That(fs.Directory.Exists(plan.TransactionRoot), Is.False);
             AssertGeneration(fs, plan, false);
 

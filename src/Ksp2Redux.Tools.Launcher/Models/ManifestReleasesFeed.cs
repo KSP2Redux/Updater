@@ -95,7 +95,7 @@ public class ManifestReleasesFeed(
     }
 
     //find the best path to use to get user to the correct game version from their game version
-    public InstallPlan GetPatchListToVersion(GameVersion fromGameVersion, GameVersion toGameVersion)
+    public InstallPlan GetPatchListToVersion(GameVersion fromGameVersion, GameVersion toGameVersion, bool fromManagedInstall = false)
     {
         if (_manifest?.Patches is null) return new InstallPlan();
 
@@ -118,6 +118,8 @@ public class ManifestReleasesFeed(
         HashSet<string> visiting = [with(StringComparer.OrdinalIgnoreCase)];
         if (GetPlan(startVersion, targetVersion, new InstallPlan()) is {} result)
         {
+            result.RestoreManagedStock = fromManagedInstall;
+            result.TargetVersion = toGameVersion;
             return result;
         }
 
@@ -147,7 +149,7 @@ public class ManifestReleasesFeed(
             {
                 foreach (var patch in patches)
                 {
-                    if (patch.Requires.Version == from)
+                    if (!fromManagedInstall && patch.Requires.Version == from)
                     {
                         bestPlan = new InstallPlan();
                         bestPlan.ApplyPatchFile(new PatchDownloadRequest(feed, patch, downloadStorageDir), LocalizationService.Default.Message("Plan.ApplyPatchFromVersion", to, from));

@@ -389,13 +389,14 @@ public sealed class CliContext
         {
             FullSourceReleaseIdentity? release = null;
             string root = _fileSystem.Path.GetDirectoryName(exePath)!;
-            if (FullSourceInstallationService?.HasCatalog(root) == true)
+            bool hasCatalog = FullSourceInstallationService?.HasCatalog(root) == true;
+            if (hasCatalog)
             {
-                FullSourceInstallationService.EnsureReady(root);
+                FullSourceInstallationService!.EnsureReady(root);
                 var entry = ConfigService.Config.Ksp2Installs.Single(item => item.ExePath == exePath);
                 release = FullSourceInstallationService.GetPublishedIdentity(entry.Id);
             }
-            return new Ksp2Install(_fileSystem, _moduleDefinitions, exePath, release);
+            return new Ksp2Install(_fileSystem, _moduleDefinitions, exePath, release, hasCatalog);
         }
         catch (Exception e)
         {

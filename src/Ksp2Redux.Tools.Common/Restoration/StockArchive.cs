@@ -1,3 +1,4 @@
+using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.Buffers.Binary;
 using System.IO.Abstractions;
 using System.IO.Compression;
@@ -26,6 +27,7 @@ public partial class StockArchive
     private readonly IFileSystem _fileSystem;
     private readonly IZipFileService _zipFileService;
     private readonly StockArchiveLimits _limits;
+    private readonly int _largeArchivePinBufferBytes;
     private readonly Func<string, long?> _availableSpace;
     private readonly bool _compressEntries;
 
@@ -45,6 +47,7 @@ public partial class StockArchive
         _fileSystem = fileSystem;
         _zipFileService = zipFileService;
         _limits = limits ?? new StockArchiveLimits();
+        _largeArchivePinBufferBytes = limits?.BufferBytes ?? 1024 * 1024;
         _availableSpace = availableSpace ?? GetAvailableSpace;
         _compressEntries = compressEntries;
         _recoveryPaths = fileSystem is RealFileSystem ? new InstallTransactionEngine(fileSystem, _availableSpace) : null;
@@ -77,7 +80,7 @@ public partial class StockArchive
     /// Thrown when cancellation is requested before publication.
     /// </exception>
     public Task CreateAsync(string sourceRoot, string archivePath, StockBaselineManifest expected,
-        CancellationToken ct = default) => CreateCoreAsync(sourceRoot, archivePath, expected, false, ct);
+        CancellationToken ct = default) => CreateCoreAsync(sourceRoot, archivePath, expected, false, ct, null, false);
 
     /// <summary>
     /// Creates a verified stock archive at an absent destination and returns the byte pin captured before publication.
@@ -86,14 +89,17 @@ public partial class StockArchive
     /// <param name="archivePath">The archive destination with an existing parent directory.</param>
     /// <param name="expected">The independently supplied baseline contract.</param>
     /// <param name="ct">The cancellation token.</param>
+    /// <param name="progress">The optional phase and file progress receiver.</param>
+    /// <param name="externalStock">Read a donor whose ordinary permissions can differ from the stock contract.</param>
     /// <returns>The verified archive length and hash, with the publication path.</returns>
     public async Task<StockBaselineFile> CreateWithPinAsync(string sourceRoot, string archivePath,
-        StockBaselineManifest expected, CancellationToken ct = default) =>
-        (await CreateCoreAsync(sourceRoot, archivePath, expected, true, ct).ConfigureAwait(false))!;
+        StockBaselineManifest expected, CancellationToken ct = default, Action<string>? progress = null, bool externalStock = false) =>
+        (await CreateCoreAsync(sourceRoot, archivePath, expected, true, ct, progress, externalStock).ConfigureAwait(false))!;
 
     private async Task<StockBaselineFile?> CreateCoreAsync(string sourceRoot, string archivePath,
-        StockBaselineManifest expected, bool capturePin, CancellationToken ct)
+        StockBaselineManifest expected, bool capturePin, CancellationToken ct, Action<string>? progress, bool externalStock)
     {
+        using var timing = RecipePerformance.Measure("install-archive-create-total");
         byte[] manifestBytes = ValidateContract(expected);
         ct.ThrowIfCancellationRequested();
         string root = DiskPath(sourceRoot);
@@ -126,56 +132,60 @@ public partial class StockArchive
         bool ownsStaging = false;
         try
         {
-            await using (FileSystemStream output = _fileSystem.FileStream.New(staging, FileMode.CreateNew,
-                             FileAccess.ReadWrite, FileShare.None, _limits.BufferBytes, FileOptions.Asynchronous))
+            using (RecipePerformance.Measure("install-archive-compress-write"))
             {
-                ownsStaging = true;
-                using (IZipArchive archive = _zipFileService.NewArchive(ArchiveOutput(output, parent), ZipArchiveMode.Create, true))
+                await using (FileSystemStream output = _fileSystem.FileStream.New(staging, FileMode.CreateNew,
+                                 FileAccess.ReadWrite, FileShare.None, _limits.BufferBytes, FileOptions.Asynchronous))
                 {
-                    foreach (string directory in expected.Directories)
+                    ownsStaging = true;
+                    using (IZipArchive archive = _zipFileService.NewArchive(ArchiveOutput(output, parent), ZipArchiveMode.Create, true))
                     {
-                        if (expected.HasUnixMetadata)
-                            RequireNativeUnixMode(ContainedPath(root, directory), expected.UnixDirectoryModes[directory]);
-                    }
-                    var snapshots = new Dictionary<string, (long Length, DateTime LastWrite)>();
-                    await WriteContentsAsync(archive, expected, manifestBytes, file =>
-                    {
-                        string path = ContainedPath(root, file.Path);
-                        EnsureSafePath(path, false);
-                        RequireNativeUnixMode(path, file.UnixMode);
-                        var before = _fileSystem.FileInfo.New(path);
-                        if (before.Length != file.Length)
-                            throw new InvalidDataException($"Source length differs from the baseline: '{file.Path}'.");
-                        snapshots.Add(file.Path, (before.Length, before.LastWriteTimeUtc));
-                        FileSystemStream stream = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read,
-                            FileShare.Read, _limits.BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                        try
+                        foreach (string directory in expected.Directories)
                         {
+                            if (expected.HasUnixMetadata)
+                                RequireNativeUnixMode(ContainedPath(root, directory), expected.UnixDirectoryModes[directory], externalStock);
+                        }
+                        var snapshots = new Dictionary<string, (long Length, DateTime LastWrite)>();
+                        await WriteContentsAsync(archive, expected, manifestBytes, file =>
+                        {
+                            string path = ContainedPath(root, file.Path);
                             EnsureSafePath(path, false);
-                            return stream;
-                        }
-                        catch
+                            RequireNativeUnixMode(path, file.UnixMode, externalStock);
+                            var before = _fileSystem.FileInfo.New(path);
+                            if (before.Length != file.Length)
+                                throw new InvalidDataException($"Source length differs from the baseline: '{file.Path}'.");
+                            snapshots.Add(file.Path, (before.Length, before.LastWriteTimeUtc));
+                            FileSystemStream stream = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read,
+                                FileShare.Read, _limits.BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                            try
+                            {
+                                EnsureSafePath(path, false);
+                                return stream;
+                            }
+                            catch
+                            {
+                                stream.Dispose();
+                                throw;
+                            }
+                        }, file =>
                         {
-                            stream.Dispose();
-                            throw;
-                        }
-                    }, file =>
-                    {
-                        string path = ContainedPath(root, file.Path);
-                        var after = _fileSystem.FileInfo.New(path);
-                        EnsureSafePath(path, false);
-                        if (after.Length != snapshots[file.Path].Length || after.LastWriteTimeUtc != snapshots[file.Path].LastWrite)
-                            throw new IOException($"Source changed while being archived: '{file.Path}'.");
-                    }, ct);
+                            string path = ContainedPath(root, file.Path);
+                            var after = _fileSystem.FileInfo.New(path);
+                            EnsureSafePath(path, false);
+                            if (after.Length != snapshots[file.Path].Length || after.LastWriteTimeUtc != snapshots[file.Path].LastWrite)
+                                throw new IOException($"Source changed while being archived: '{file.Path}'.");
+                        }, ct);
+                    }
+                    if (output.Length > _limits.MaxArchiveBytes)
+                        throw new InvalidDataException("Created ZIP exceeds the byte budget.");
+                    await output.FlushAsync(ct);
+                    output.Flush(true);
                 }
-                if (output.Length > _limits.MaxArchiveBytes)
-                    throw new InvalidDataException("Created ZIP exceeds the byte budget.");
-                await output.FlushAsync(ct);
-                output.Flush(true);
             }
+            progress?.Invoke(InstallProgressMessages.BackupCreated.English);
             StockBaselineFile? pin = null;
             if (capturePin)
-                pin = await VerifyAndPinAsync(staging, expected, ct);
+                pin = await VerifyAndPinAsync(staging, expected, ct, progress);
             else
                 await VerifyAsync(staging, expected, ct);
             EnsureSourceCaseUniqueness(root, expected, ct);
@@ -213,10 +223,9 @@ public partial class StockArchive
     {
         string path = DiskPath(archivePath);
         EnsureSafePath(path, false);
-        await using FileSystemStream input = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read,
-            FileShare.Read, _limits.BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using FileSystemStream input = OpenVerificationInput(path, expected, _limits.BufferBytes, out var handle);
         EnsureSafePath(path, false);
-        await VerifyAsync(input, expected, ct);
+        await VerifyFileAsync(input, handle, expected, ct);
     }
 
     /// <summary>
@@ -226,16 +235,23 @@ public partial class StockArchive
     /// <param name="expected">The independently supplied baseline contract.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>The path, length and hash of the verified archive.</returns>
-    public async Task<StockBaselineFile> VerifyAndPinAsync(string archivePath, StockBaselineManifest expected,
-        CancellationToken ct = default)
+    public Task<StockBaselineFile> VerifyAndPinAsync(string archivePath, StockBaselineManifest expected,
+        CancellationToken ct = default) => VerifyAndPinAsync(archivePath, expected, ct, null);
+
+    private async Task<StockBaselineFile> VerifyAndPinAsync(string archivePath, StockBaselineManifest expected,
+        CancellationToken ct, Action<string>? progress)
     {
         string path = DiskPath(archivePath);
         EnsureSafePath(path, false);
-        await using FileSystemStream input = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read,
-            FileShare.Read, _limits.BufferBytes, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        int bufferBytes = expected.TotalBytes >= LARGE_ARCHIVE_MIN_BYTES ? _largeArchivePinBufferBytes : _limits.BufferBytes;
+        await using FileSystemStream input = OpenVerificationInput(path, expected, bufferBytes, out var handle);
         EnsureSafePath(path, false);
-        await VerifyAsync(input, expected, ct).ConfigureAwait(false);
-        byte[] hash = await SHA256.HashDataAsync(input, ct).ConfigureAwait(false);
+        await VerifyFileAsync(input, handle, expected, ct).ConfigureAwait(false);
+        progress?.Invoke(InstallProgressMessages.BackupContentsVerified.English);
+        byte[] hash;
+        using (InstallProgressClock.TrackActivity(InstallProgressMessages.CheckingZipIntegrity))
+        using (RecipePerformance.Measure("install-archive-pin-hash"))
+            hash = await SHA256.HashDataAsync(input, ct).ConfigureAwait(false);
         return new StockBaselineFile(path, input.Length, Convert.ToHexString(hash));
     }
 
@@ -517,10 +533,13 @@ public partial class StockArchive
     {
         var entries = InspectCanonicalEntries(archive, expected, manifestBytes, ct, out _);
         var buffer = new byte[_limits.BufferBytes];
+        using var files = new FileWorkProgress(InstallProgressMessages.VerifyingStockZipEntries, expected.Files.Count);
         foreach (StockBaselineFile file in expected.Files)
         {
+            using var item = files.BeginFile();
             using Stream content = entries[file.Path].Open();
             await CopyVerifiedAsync(content, null, file, buffer, ct);
+            item.Complete();
         }
         return entries;
     }
@@ -755,9 +774,9 @@ public partial class StockArchive
             _ = LinuxIdentity(fullPath);
     }
 
-    private void RequireNativeUnixMode(string path, int? mode)
+    private void RequireNativeUnixMode(string path, int? mode, bool externalStock = false)
     {
-        if (mode is not null && !UnixPermissionsMatch(_fileSystem, path, mode.Value))
+        if (mode is not null && !UnixPermissionsMatch(_fileSystem, path, mode.Value, externalStock))
             throw new InvalidDataException($"Unix permissions differ from the expected archive source: '{path}'.");
     }
 
@@ -809,7 +828,8 @@ public partial class StockArchive
         long required = checked(bytes + _limits.DiskReserveBytes);
         long? available = _availableSpace(parent);
         if (available is null || available.Value < required)
-            throw new IOException($"Insufficient or unknown staging space at '{parent}'. Required {required} bytes, available {available?.ToString() ?? "unknown"}.");
+            throw new IOException($"Insufficient or unknown staging space at '{parent}'. Need {DiskCapacity.Format(required)} free. " +
+                (available is { } known ? $"{DiskCapacity.Format(known)} is available." : "Available space could not be read."));
     }
 
     private long? GetAvailableSpace(string path)

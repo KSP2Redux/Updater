@@ -1,3 +1,4 @@
+using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.Reflection;
 using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
@@ -213,7 +214,11 @@ public static class Program
             return ExitCode.USAGE_ERROR;
         }
 
-        return await app.RunAsync(normalized);
+        int result = await app.RunAsync(normalized);
+        var profile = RecipePerformance.Snapshot();
+        if (profile.Count != 0)
+            Console.Error.WriteLine($"Install I/O profile {System.Text.Json.JsonSerializer.Serialize(profile)}");
+        return result;
     }
 
     // CommandLineParser answered to a help verb, so it keeps working here rather than turning into

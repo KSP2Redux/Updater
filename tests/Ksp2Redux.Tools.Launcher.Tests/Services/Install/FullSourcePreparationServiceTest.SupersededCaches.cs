@@ -44,12 +44,49 @@ public class FullSourcePreparationServiceSupersededCachesTest
         configuration.Setup(service => service.GetLocalStorageDirectory()).Returns(STORAGE);
         var os = new Mock<IOperatingSystemService>();
         os.Setup(service => service.IsWindows()).Returns(true);
+        var diskSpace = new Mock<IDiskSpaceService>();
+        diskSpace.Setup(service => service.GetAvailableFreeSpace(It.IsAny<string>())).Returns(long.MaxValue);
         _service = new FullSourcePreparationService(_fs, configuration.Object, Mock.Of<IManifestReleasesFeedProviderService>(),
             Mock.Of<IPatchDownloadService>(), () => Mock.Of<ISteamDepotDownloader>(), new ZipFileService(_fs),
-            Mock.Of<IDiskSpaceService>(), os.Object, _ => { });
+            diskSpace.Object, os.Object, _ => { });
     }
 
     private static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+
+    /// <summary>
+    /// An empty prepatch cache copies only verified original bytes and never needs an intermediate archive.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ColdPrepatchWorkingCopyUsesVerifiedStockDirectly(bool stockChanged)
+    {
+        string stock = _fs.Path.Combine(CACHE, "original");
+        string stage = _fs.Path.Combine(CACHE, "prepatch-work");
+        _fs.Directory.CreateDirectory(stock);
+        byte[] expected = [1, 2, 3];
+        byte[] observed = stockChanged ? [1, 2, 4] : expected;
+        string stockFile = _fs.Path.Combine(stock, "game.bin");
+        string stagedFile = _fs.Path.Combine(stage, "game.bin");
+        _fs.File.WriteAllBytes(stockFile, observed);
+        var contract = new StockBaselineManifest("stock", "test",
+            [new StockBaselineFile("game.bin", expected.Length, Digest(expected))], ["empty"]);
+        var source = new FullSourcePreparationService.RecipeSource(contract, stock);
+
+        if (stockChanged)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(async () =>
+                await _service.PreparePrepatchWorkingCopyAsync(source, stage, CancellationToken.None));
+            Assert.That(_fs.File.Exists(stagedFile), Is.False);
+        }
+        else
+        {
+            Assert.That(await _service.PreparePrepatchWorkingCopyAsync(source, stage, CancellationToken.None), Is.Null);
+            Assert.That(_fs.File.ReadAllBytes(stagedFile), Is.EqualTo(expected));
+            Assert.That(_fs.Directory.Exists(_fs.Path.Combine(stage, "empty")), Is.True);
+        }
+        Assert.That(_fs.File.ReadAllBytes(stockFile), Is.EqualTo(observed));
+        Assert.That(_fs.Directory.Exists(_fs.Path.Combine(CACHE, "prepatch-backups")), Is.False);
+    }
 
     private string Tree(string name, byte[] bootConfig)
     {
@@ -193,7 +230,9 @@ public class FullSourcePreparationServiceSupersededCachesTest
         var (contract, twin) = CompleteTwin(corrupt: true);
         var definition = new FullSourceBaselineDefinition(contract.ToJson(), []);
 
-        await Assert.ThrowsAsync<IOException>(async () => await ServiceWithLittleSpace().SelectBaselineAsync([definition], CancellationToken.None));
+        var failure = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(async () =>
+            await ServiceWithLittleSpace().SelectBaselineAsync([definition], CancellationToken.None));
+        Assert.That(failure!.AvailableBytes, Is.EqualTo(1024));
 
         Assert.That(_fs.Directory.Exists(twin), Is.True);
         Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(twin, "KSP2_x64_Data", "StreamingAssets", "a.bin")), Is.EqualTo("corrupted asset!"));

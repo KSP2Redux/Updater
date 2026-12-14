@@ -2,6 +2,7 @@ using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -116,15 +117,8 @@ public partial class FullSourceInstallationServiceTest
     public async Task ProductionCliAndSharedPlan_ApplyRepairChannelSwitchAndLegacyUninstallEntry()
     {
         Fixture fixture = Create();
-        fixture.Preparation.Setup(service => service.FetchInitialInstallAsync("release-two", "beta", null, fixture.Entry.Id,
-                It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync((fixture.Target2, fixture.Stock));
-        fixture.Preparation.Setup(service => service.FetchTargetForInstalledReleaseAsync("release-three", "internal", null,
-                fixture.Entry.Id, fixture.Target2.Identity, It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync(fixture.Target3);
-        fixture.Preparation.Setup(service => service.FetchRepairTargetAsync("release-three", "internal", null,
-                fixture.Entry.Id, It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync(fixture.Target3);
+        ConfigureCliRelease(fixture, fixture.Target2, fixture.Stock);
+        ConfigureCliRelease(fixture, fixture.Target3);
         using var output = new StringWriter();
         CliContext context = Context(fixture, output, bootSettings: true);
         Assert.That(await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
@@ -153,6 +147,27 @@ public partial class FullSourceInstallationServiceTest
         Preserved(fixture);
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BOOT)), Is.EqualTo(STOCK_BOOT));
         Assert.That(fixture.Entry.BootConfigOriginals, Is.Empty);
+    }
+
+    private static void ConfigureCliRelease(Fixture fixture, FullSourcePreparedTarget target,
+        FullSourceStockPreparation? stock = null)
+    {
+        var identity = target.Identity;
+        fixture.Preparation.Setup(service => service.ResolveInstallPlanAsync(identity.ReleaseId, identity.Channel,
+                It.IsAny<CancellationToken>(), It.IsAny<bool>()))
+            .ReturnsAsync((string _, string _, CancellationToken _, bool repair) => new InstallPlan
+            {
+                FullSourceReleaseId = identity.ReleaseId,
+                FullSourceChannel = identity.Channel,
+                FullSourceVersion = identity.Version,
+                FullSourceManifestSha256 = identity.ManifestSha256,
+                IsFullSourceRepair = repair
+            });
+        fixture.Preparation.Setup(service => service.FetchSelectedPlanAsync(
+                It.Is<InstallPlan>(plan => plan.FullSourceReleaseId == identity.ReleaseId), fixture.Entry.Id,
+                stock == null, It.IsAny<FullSourceReleaseIdentity?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<Action<long, long>?>(), It.IsAny<Action<LogMessage>?>()))
+            .ReturnsAsync((target, stock));
     }
 
     /// <summary>

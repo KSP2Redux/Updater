@@ -3,6 +3,8 @@ using System.IO.Compression;
 using System.Text;
 using System.Runtime.InteropServices;
 using Ksp2Redux.Tools.BundleConversion;
+using Ksp2Redux.Tools.BundleConversion.Bundles;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Common.Wrappers;
 
@@ -106,7 +108,7 @@ public partial class StockArchive
     public IReadOnlyDictionary<string, long> GetCandidateFileLengths(string archivePath, CancellationToken ct = default)
     {
         string path = DiskPath(archivePath);
-        ValidateRecoveryPath(path);
+        ValidateRecoveryPath(path, allowLinux: true);
         EnsureSafePath(path, false);
         using FileSystemStream input = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length > _limits.MaxArchiveBytes)
@@ -131,7 +133,7 @@ public partial class StockArchive
     public byte[]? ReadEmbeddedManifest(string archivePath, CancellationToken ct = default)
     {
         string path = DiskPath(archivePath);
-        ValidateRecoveryPath(path);
+        ValidateRecoveryPath(path, allowLinux: true);
         EnsureSafePath(path, false);
         using FileSystemStream input = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length > _limits.MaxArchiveBytes)
@@ -430,12 +432,15 @@ public partial class StockArchive
                 entry.ExternalAttributes = ((0x4000 | expected.UnixDirectoryModes[directory]) << 16) | 0x10;
         }
         var buffer = new byte[_limits.BufferBytes];
-        var compression = _compressEntries ? CompressionLevel.Fastest : CompressionLevel.NoCompression;
+        using var fileProgress = new FileWorkProgress(InstallProgressMessages.WritingStockRecoveryZip, expected.Files.Count,
+            totalBytes: expected.TotalBytes);
         foreach (StockBaselineFile file in expected.Files)
         {
             ct.ThrowIfCancellationRequested();
+            using var item = fileProgress.BeginFile();
             using (Stream source = openSource(file))
             {
+                var compression = await SelectStockCompressionAsync(source, file, buffer, ct);
                 IZipArchiveEntry entry = archive.CreateEntry(file.Path, compression);
                 if (file.UnixMode is not null)
                     entry.ExternalAttributes = (0x8000 | file.UnixMode.Value) << 16;
@@ -443,17 +448,61 @@ public partial class StockArchive
                 await CopyVerifiedAsync(source, content, file, buffer, ct);
             }
             afterFile?.Invoke(file);
+            item.Complete(file.Length);
         }
     }
 
-    private void ValidateRecoveryPath(string path)
+    private async ValueTask<CompressionLevel> SelectStockCompressionAsync(Stream source, StockBaselineFile file,
+        byte[] buffer, CancellationToken ct)
+    {
+        if (!_compressEntries)
+            return CompressionLevel.NoCompression;
+        if (source.CanSeek && file.Path.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase) &&
+            BundleRecipe.HasLz4HcBlocks(source))
+            return CompressionLevel.NoCompression;
+        const int sampleBytes = 16 * 1024;
+        if (!source.CanSeek || file.Length < 4 * sampleBytes || buffer.Length < sampleBytes ||
+            !(file.Path.EndsWith(".wem", StringComparison.OrdinalIgnoreCase) ||
+              file.Path.EndsWith(".bnk", StringComparison.OrdinalIgnoreCase)))
+            return CompressionLevel.Fastest;
+
+        // Sample inside the payload so a small header does not decide how an audio bank is stored.
+        long start = source.Position;
+        try
+        {
+            using var compressed = new MemoryStream();
+            using (var deflate = new DeflateStream(compressed, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                source.Position = start + file.Length / 4;
+                await source.ReadExactlyAsync(buffer.AsMemory(0, sampleBytes), ct);
+                deflate.Write(buffer, 0, sampleBytes);
+                source.Position = start + file.Length * 3 / 4;
+                await source.ReadExactlyAsync(buffer.AsMemory(0, sampleBytes), ct);
+                deflate.Write(buffer, 0, sampleBytes);
+            }
+            return compressed.Length * 100 >= 2L * sampleBytes * 99
+                ? CompressionLevel.NoCompression : CompressionLevel.Fastest;
+        }
+        finally
+        {
+            source.Position = start;
+        }
+    }
+
+    private void ValidateRecoveryPath(string path, bool allowLinux = false)
     {
         if (_recoveryPaths is null)
             return;
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) &&
+            !(allowLinux && RuntimeInformation.IsOSPlatform(OSPlatform.Linux)))
             throw new PlatformNotSupportedException("Existing-backup recovery requires the Windows native path contract.");
         _recoveryPaths.ValidateControlledPath(path);
     }
+
+    /// <summary>Conservative additional space needed to create a recovery ZIP and reserve.</summary>
+    public long EstimateCreationSpace(StockBaselineManifest expected) =>
+        checked(EstimateArchiveBytes(expected, expected.ToJson()) + _limits.DiskReserveBytes +
+            (_compressEntries ? expected.TotalBytes + expected.TotalBytes / 8 : 0));
 
     private long EstimateArchiveBytes(StockBaselineManifest expected, byte[] manifest)
     {

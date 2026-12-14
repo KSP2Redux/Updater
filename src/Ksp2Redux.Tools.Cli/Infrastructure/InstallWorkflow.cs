@@ -100,13 +100,15 @@ public static class InstallWorkflow
                     line => log(line.English),
                     download,
                     steps,
-                    cancellationToken));
+                    cancellationToken,
+                    plan.IsFullSource && context.Output.Capabilities.CanAnimate ? phase => log(phase.Caption) : null),
+                showPlainCounters: !plan.IsFullSource);
         }
         catch (OperationCanceledException)
         {
             return context.Output.Fail(ExitCode.CANCELLED, "Install cancelled. The install may be in a partial state.");
         }
-        catch (Exception e) when (e is InstallFailedException or FilesInUseException or InsufficientDiskSpaceException)
+        catch (Exception e) when (e is InstallFailedException or FilesInUseException or InsufficientDiskSpaceException || e.Data["MissingStockSource"] is Guid)
         {
             return context.Output.Fail(ExitCode.INSTALL_FAILED, e.Message);
         }

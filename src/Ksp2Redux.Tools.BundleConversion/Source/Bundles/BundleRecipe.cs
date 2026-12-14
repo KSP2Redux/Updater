@@ -163,26 +163,27 @@ public partial class BundleRecipe
     /// Thrown when a source or payload read ends before the declared range ends.
     /// </exception>
     public void Reconstruct(IReadOnlyList<Stream?> sources, Stream payload, Stream output)
-        => ReconstructCore(sources, payload, output, null);
+        => ReconstructCore(sources, payload, output, null, null, verifyOutput: true);
 
     /// <summary>
-    /// Reconstruct using native source views authenticated for the complete release operation.
+    /// Reconstruct a private stage file using native source views authenticated for the release.
     /// </summary>
     /// <remarks>
     /// The release owner must exclude writers and reverify source identities before publishing the stage.
-    /// Target verification and all source metadata and range checks remain mandatory.
+    /// The caller must read back and hash every closed stage file against the authenticated target
+    /// before returning the stage. This operation checks the output length as it finishes writing.
     /// </remarks>
     /// <param name="sources">The stable source views in descriptor order.</param>
     /// <param name="payload">The verified literal payload.</param>
     /// <param name="output">An empty readable, writable and seekable output.</param>
     /// <param name="verifiedNativeSources">Native SHA-256 pins verified through these views before reconstruction.</param>
     /// <param name="decodedSources">The release-owned decoded coordinate views, or null for per-call readers.</param>
-    internal void ReconstructPinned(IReadOnlyList<Stream?> sources, Stream payload, Stream output,
+    internal void ReconstructForStage(IReadOnlyList<Stream?> sources, Stream payload, Stream output,
         IReadOnlyDictionary<Stream, string> verifiedNativeSources, IReadOnlyList<Stream>? decodedSources = null)
-        => ReconstructCore(sources, payload, output, verifiedNativeSources, decodedSources);
+        => ReconstructCore(sources, payload, output, verifiedNativeSources, decodedSources, verifyOutput: false);
 
     private void ReconstructCore(IReadOnlyList<Stream?> sources, Stream payload, Stream output,
-        IReadOnlyDictionary<Stream, string>? verifiedNativeSources, IReadOnlyList<Stream>? decodedSources = null)
+        IReadOnlyDictionary<Stream, string>? verifiedNativeSources, IReadOnlyList<Stream>? decodedSources, bool verifyOutput)
     {
         using var reconstructionTime = RecipePerformance.Measure("reconstruction-inclusive");
         if (sources is null)
@@ -268,7 +269,7 @@ public partial class BundleRecipe
 
             if (output.Length != TargetLength)
                 throw new InvalidDataException("The reconstructed target length does not match the recipe.");
-            if (!string.Equals(HashFile(output, TargetLength), TargetSha256, StringComparison.OrdinalIgnoreCase))
+            if (verifyOutput && !string.Equals(HashFile(output, TargetLength), TargetSha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The reconstructed target SHA-256 does not match the recipe.");
             output.Position = TargetLength;
         }

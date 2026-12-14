@@ -1,0 +1,155 @@
+using System.Diagnostics;
+using Avalonia.Controls;
+using Avalonia.Headless.NUnit;
+using Avalonia.Threading;
+using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Feeds;
+using Ksp2Redux.Tools.Launcher.Services.Game;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
+using Ksp2Redux.Tools.Launcher.Services.Install;
+using Ksp2Redux.Tools.Launcher.Services.Mac;
+using Ksp2Redux.Tools.Launcher.Services.Steam;
+using Ksp2Redux.Tools.Launcher.ViewModels.Home;
+using Ksp2Redux.Tools.Launcher.ViewModels.Settings;
+using Ksp2Redux.Tools.Launcher.Views.Home;
+using Ksp2Redux.Tools.Launcher.Views.Settings;
+using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using MsBox.Avalonia.Enums;
+
+namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
+
+public partial class FullSourcePreparationServiceTest
+{
+    private const string REPAIR_ALTERNATE_VERSION = "2.0.0.1.201";
+
+    [AvaloniaTest]
+    public async Task RepairControls_OfferSettingsActionAndSuggestRepairAfterManagedFileMismatch()
+    {
+        var (fixture, home, settings, navigation, messages, plans, processes) = await RepairControlsAsync(installedAvailable: true);
+        var homeView = new HomeTabView { DataContext = home };
+        var settingsView = new SettingsTabView { DataContext = settings };
+        Dispatcher.UIThread.RunJobs();
+        var suggestion = homeView.FindControl<Border>("RepairSuggestion")!;
+        Assert.That(suggestion.IsVisible, Is.False);
+        Assert.That(settingsView.FindControl<Button>("RepairGameFilesButton")!.IsVisible, Is.True);
+
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, BUNDLE));
+        await home.LaunchGame();
+        Dispatcher.UIThread.RunJobs();
+        Assert.That(suggestion.IsVisible, Is.True);
+        processes.Verify(service => service.Start(It.IsAny<ProcessStartInfo>()), Times.Never);
+
+        await settings.RepairGameFilesCommand.ExecuteAsync(null);
+        navigation.Verify(service => service.GoToHome(), Times.Once);
+        Assert.That(plans, Has.Count.EqualTo(1));
+        Assert.That(plans[0].IsFullSourceRepair, Is.True);
+        Assert.That(plans[0].FullSourceVersion, Is.EqualTo(VERSION));
+        messages.Verify(service => service.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
+            ButtonEnum.YesNo, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Never);
+    }
+
+    [AvaloniaTest]
+    public async Task RepairControls_ReportUnavailableInstalledReleaseWithoutApplyingSelectedVersion()
+    {
+        var (_, home, settings, _, messages, plans, _) = await RepairControlsAsync(installedAvailable: false);
+
+        Assert.That(home.IsRepairAvailable, Is.True);
+        await settings.RepairGameFilesCommand.ExecuteAsync(null);
+
+        Assert.That(plans, Is.Empty);
+        messages.Verify(service => service.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(),
+            It.Is<string>(body => body.Contains(VERSION) && body.Contains(ReleaseChannels.DisplayName(CHANNEL)) &&
+                body.Contains("unavailable") && !body.Contains(REPAIR_ALTERNATE_VERSION)),
+            ButtonEnum.Ok, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Once);
+    }
+
+    [AvaloniaTest]
+    public async Task RepairPromptsForStockAndRetriesSameInstall()
+    {
+        foreach (var choice in new[] { ButtonResult.Yes, ButtonResult.No, ButtonResult.Cancel })
+            foreach (bool legacyTarget in new[] { false, true })
+                await CheckStockPromptAsync(choice, legacyTarget);
+    }
+
+    private static async Task CheckStockPromptAsync(ButtonResult choice, bool legacyTarget)
+    {
+        var folders = new Mock<ISteamDialogService>();
+        bool download = choice == ButtonResult.No;
+        folders.Setup(dialog => dialog.PickStockSourceAsync(download)).ReturnsAsync("chosen-stock");
+        var (fixture, home, _, _, messages, plans, _) = await RepairControlsAsync(true, folders.Object, legacyTarget);
+        messages.Setup(service => service.ShowStockSourceChoiceAsOwnedAsync()).ReturnsAsync(choice);
+        if (legacyTarget)
+            await home.UpdateRedux();
+        else
+            await home.RepairReduxCommand.ExecuteAsync(null);
+        if (choice == ButtonResult.Cancel)
+        {
+            folders.VerifyNoOtherCalls();
+            Assert.That(fixture.Entry.StockSourceFolder, Is.Null);
+            Assert.That(plans.Count, Is.EqualTo(1));
+            return;
+        }
+        folders.Verify(dialog => dialog.PickStockSourceAsync(download), Times.Once);
+        Assert.That(fixture.Entry.StockSourceFolder, Is.EqualTo("chosen-stock"));
+        Assert.That(plans.Count, Is.EqualTo(2));
+        Assert.That(plans[0], Is.SameAs(plans[1]));
+        Assert.That(plans[0].RestoreManagedStock, Is.EqualTo(legacyTarget));
+        Assert.That(plans[0].IsFullSourceRepair, Is.EqualTo(!legacyTarget));
+    }
+
+    private static async Task<(Fixture Fixture, HomeTabViewModel Home, SettingsTabViewModel Settings,
+        Mock<ITabNavigatorService> Navigator, Mock<IMessageBoxService> Messages, List<InstallPlan> Plans,
+        Mock<IGameProcessService> Processes)> RepairControlsAsync(bool installedAvailable, ISteamDialogService? stockDialog = null, bool legacyTarget = false)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = stockDialog is null;
+        var target = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+        var stock = await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, CancellationToken.None);
+        var coordinator = fixture.Coordinator();
+        await coordinator.ApplyAsync(fixture.Entry.Id, target, stock, false, _ => { }, CancellationToken.None);
+
+        var alternate = fixture.Patch with
+        {
+            Version = REPAIR_ALTERNATE_VERSION,
+            FullSource = legacyTarget ? null : fixture.Patch.FullSource! with { Version = REPAIR_ALTERNATE_VERSION, ReleaseId = "repair-alternate" }
+        };
+        fixture.SuppliedFeed = fixture.Feed() with
+        {
+            Patches = installedAvailable ? [fixture.Patch, alternate] : [alternate]
+        };
+        IServiceProvider services = Services(fixture);
+        var installs = services.GetRequiredService<IKsp2InstallService>();
+        installs.TryLoadKsp2Install();
+        var feed = new ManifestReleasesFeed(fixture.Transport.Object, Mock.Of<ILogService>(), fixture.Storage, fixture.Config.Feeds[0]);
+        Assert.That(await feed.UpdateManifest(), Is.True);
+        var feeds = services.GetRequiredService<IReleasesFeedService>();
+        feeds.Add(feed);
+        var planService = new Mock<IInstallPlanService>();
+        var applied = new List<InstallPlan>();
+        planService.Setup(service => service.ApplyToFolder(It.IsAny<InstallPlan>(), fixture.Install, It.IsAny<Action<LogMessage>>(),
+                It.IsAny<Action<long, long>>(), It.IsAny<Action<int, int>>(), It.IsAny<CancellationToken>(), It.IsAny<Action<InstallPhaseProgress>?>()))
+            .Callback((InstallPlan plan, string _, Action<LogMessage> _, Action<long, long> _, Action<int, int> _, CancellationToken _, Action<InstallPhaseProgress>? _) =>
+                applied.Add(plan))
+            .Returns(() => stockDialog is not null && applied.Count == 1
+                ? Task.FromException(FullSourcePreparationService.MissingStockSource(fixture.Entry.Id)) : Task.CompletedTask);
+        var messages = new Mock<IMessageBoxService>();
+        var processes = new Mock<IGameProcessService>();
+        var navigation = new Mock<ITabNavigatorService>();
+        IInstallationStateService state = services.GetRequiredService<IInstallationStateService>();
+        var home = new HomeTabViewModel(installs, fixture.Configuration.Object, feeds, planService.Object,
+            Mock.Of<IUpdateService>(), fixture.Os.Object, messages.Object, services.GetRequiredService<IEnvironmentProvider>(),
+            fixture.Fs, Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), processes.Object, state, steamDialogs: stockDialog);
+        home.SelectedVersion = new GameVersionViewModel(feed.GetAllVersions().Single(version => version.BuildNumber == "201"));
+        home.RefreshMainButtonState();
+        var settings = new SettingsTabViewModel(fixture.Fs, fixture.Configuration.Object, installs, navigation.Object, home,
+            Mock.Of<IAssemblyService>(), messages.Object, services.GetRequiredService<IEnvironmentProvider>(), Mock.Of<ILogService>(),
+            Mock.Of<IGameDataFolderService>(), Mock.Of<ISteamSessionService>(), Mock.Of<ISteamDialogService>(), fixture.Os.Object,
+            Mock.Of<IKsp2GameUninstallService>(), state, LocalizationService.Default, feeds, Mock.Of<IWineRuntimeService>(),
+            Mock.Of<IDiskSpaceService>(), Mock.Of<ISaveBackupService>(service => service.List() == Array.Empty<SaveBackup>()),
+            processes.Object, Mock.Of<ITranslationUpdateService>(), coordinator);
+        return (fixture, home, settings, navigation, messages, applied, processes);
+    }
+}

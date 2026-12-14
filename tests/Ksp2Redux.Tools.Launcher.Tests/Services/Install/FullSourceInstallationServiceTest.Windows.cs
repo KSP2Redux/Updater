@@ -43,7 +43,10 @@ public partial class FullSourceInstallationServiceTest
         Put(fixture.Fs, fixture.Install, BUNDLE, "native independently observed damage");
         fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, "added.bin"));
         await Assert.ThrowsAsync<InvalidDataException>(async () => await Apply(fixture, initial: false));
-        Generation(fixture, await Apply(fixture, initial: false, repair: true));
+        FullSourceInstallationStatus repaired = await Apply(fixture, target: fixture.Target3, initial: false, repair: true);
+        Generation(fixture, repaired);
+        Assert.That(repaired.Release, Is.EqualTo(fixture.Target3.Identity));
+        Generation(fixture, await Apply(fixture, target: fixture.Target2, initial: false));
         Assert.That(fixture.Entry.ReleaseChannel, Is.EqualTo("beta"));
         Generation(fixture, await fixture.Service().UninstallAsync(fixture.Entry.Id, _ => { }, CancellationToken.None));
         Assert.That(fixture.Entry.LastInstalledVersion, Is.Null);

@@ -183,10 +183,13 @@ public static class ReleaseManifestValidator
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(descriptor.TargetManifest)) !=
             descriptor.TargetManifestSha256.ToUpperInvariant())
             throw new InvalidDataException("The full-source target contract or digest is not canonical.");
+        var prepatch = GetPrepatchBaseline(descriptor);
+        // Embedded prepatch recipes distribute Windows game bytes. Linux binds local permissions when it installs them.
+        bool requirePublishedModes = requireUnixMetadata && prepatch is null;
+        if (prepatch is not null && target.HasUnixMetadata)
+            throw new InvalidDataException("Embedded prepatch recipes require a byte-only Windows target contract.");
         if (hosted)
-            ValidateHostedGameContract(target, requireUnixMetadata);
-        if (GetPrepatchBaseline(descriptor) is not null && requireUnixMetadata)
-            throw new InvalidDataException("Embedded prepatch normalization is a Windows release input.");
+            ValidateHostedGameContract(target, requirePublishedModes);
         var identities = new HashSet<string>(StringComparer.Ordinal);
         var sourceDigests = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var baseline in descriptor.Baselines)
@@ -197,8 +200,10 @@ public static class ReleaseManifestValidator
                 baseline.SteamDepots.Any(depot => depot.DepotId == 0 || depot.ManifestId == 0) ||
                 baseline.SteamDepots.Select(depot => depot.DepotId).Distinct().Count() != baseline.SteamDepots.Count)
                 throw new InvalidDataException("Invalid or duplicate full-source stock definition.");
+            if (prepatch is not null && stock.HasUnixMetadata)
+                throw new InvalidDataException("Embedded prepatch recipes require byte-only Windows stock contracts.");
             if (hosted)
-                ValidateHostedGameContract(stock, requireUnixMetadata);
+                ValidateHostedGameContract(stock, requirePublishedModes);
             sourceDigests.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(baseline.Manifest)));
 
         }

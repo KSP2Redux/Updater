@@ -73,7 +73,7 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
     public async Task<bool> WaitForStartAsync(string installRoot, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var waited = Stopwatch.StartNew();
-        while (!IsRunning(installRoot))
+        while (!await Task.Run(() => IsRunning(installRoot), cancellationToken))
         {
             if (waited.Elapsed >= timeout)
                 return false;
@@ -148,6 +148,7 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
     private IReadOnlyList<int> FindGame(bool requireReliableInspection = false)
     {
         if (operatingSystem.IsMacOS()) return GameProcessFinder.FindUnderWine();
+        if (operatingSystem.IsLinux()) return GameProcessFinder.FindUnderProton(fileSystem);
 
         var exeName = Ksp2Install.KSP2_EXE_NAME;
         var processName = exeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? exeName[..^4] : exeName;

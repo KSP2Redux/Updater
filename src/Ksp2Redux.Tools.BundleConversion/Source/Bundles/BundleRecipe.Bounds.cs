@@ -27,7 +27,25 @@ public partial class BundleRecipe
     /// <exception cref="InvalidDataException">
     /// Thrown when the container is malformed or exceeds this profile's supported bounds.
     /// </exception>
-    public static void ValidateReleaseInputBounds(Stream input)
+    public static void ValidateReleaseInputBounds(Stream input) => _ = InspectReleaseInputBounds(input);
+
+    /// <summary>
+    /// Check for an LZ4HC data block without decoding file contents. Unknown or invalid metadata
+    /// leaves the caller's default compression policy in effect.
+    /// </summary>
+    internal static bool HasLz4HcBlocks(Stream input)
+    {
+        try
+        {
+            return InspectReleaseInputBounds(input);
+        }
+        catch (Exception failure) when (failure is InvalidDataException or EndOfStreamException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool InspectReleaseInputBounds(Stream input)
     {
         RequireInput(input, nameof(input));
         long position = input.Position;
@@ -70,6 +88,7 @@ public partial class BundleRecipe
                 throw new InvalidDataException("UnityFS block count exceeds its bounded metadata.");
             long total = 0;
             long storedTotal = 0;
+            bool hasLz4Hc = false;
             for (uint index = 0; index < blocks; index++)
             {
                 uint length = info.ReadUInt32();
@@ -84,6 +103,7 @@ public partial class BundleRecipe
                     throw new InvalidDataException("UnityFS storage block exceeds release preparation bounds.");
                 total += length;
                 storedTotal += compressed;
+                hasLz4Hc |= blockCompression == 3;
             }
             if (total > 8L * 1024 * 1024 * 1024)
                 throw new InvalidDataException("UnityFS data exceeds the eight GiB preparation bound.");
@@ -103,6 +123,7 @@ public partial class BundleRecipe
             }
             if (bytes.Position != bytes.Length)
                 throw new InvalidDataException("Unexpected UnityFS block metadata tail.");
+            return hasLz4Hc;
         }
         finally
         {

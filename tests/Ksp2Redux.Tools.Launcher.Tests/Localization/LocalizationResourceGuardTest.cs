@@ -152,7 +152,8 @@ public partial class LocalizationResourceGuardTest
     private static IEnumerable<string> SourceFiles() =>
         Directory.EnumerateFiles(LauncherDirectory, "*.*", SearchOption.AllDirectories)
             .Where(file => file.EndsWith(".cs") || file.EndsWith(".axaml"))
-            .Where(file => !file.Split(Path.DirectorySeparatorChar).Any(part => part is "obj" or "bin"));
+            .Where(file => !file.Split(Path.DirectorySeparatorChar).Any(part => part is "obj" or "bin"))
+            .Append(Path.Combine(Path.GetDirectoryName(LauncherDirectory)!, "Ksp2Redux.Tools.Common", "Services", "InstallProgressMessages.cs"));
 
     private static string FindLauncherDirectory()
     {

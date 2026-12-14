@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Platform.Storage;
+using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
@@ -25,6 +26,8 @@ public interface ISteamDialogService
     /// </summary>
     /// <returns>The new install's exe path, or null when the player cancelled.</returns>
     Task<string?> DownloadGameAsync();
+
+    Task<string?> PickStockSourceAsync(bool download);
 }
 
 /// <summary>
@@ -50,7 +53,24 @@ public class SteamDialogService(
         return await window.ShowDialog<bool>(owner);
     }
 
-    public async Task<string?> DownloadGameAsync()
+    public Task<string?> DownloadGameAsync() => DownloadGameAsync(registerInstall: true);
+
+    public async Task<string?> PickStockSourceAsync(bool download)
+    {
+        if (OwnerWindow is not { } owner) return null;
+        if (download)
+        {
+            string? exe = await DownloadGameAsync(registerInstall: false);
+            return exe is null ? null : fileSystem.Path.GetDirectoryName(exe);
+        }
+        var folders = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = localization["Install.StockSource.Folder"], AllowMultiple = false
+        });
+        return folders.FirstOrDefault()?.TryGetLocalPath();
+    }
+
+    private async Task<string?> DownloadGameAsync(bool registerInstall)
     {
         if (OwnerWindow is not { } owner) return null;
 
@@ -62,7 +82,17 @@ public class SteamDialogService(
         var target = await PickTargetFolderAsync(owner);
         if (target is null) return null;
 
-        var window = new SteamDownloadWindow(new SteamDownloadViewModel(target, downloader, installService, fileSystem, log, localization));
+        if (!registerInstall)
+        {
+            // A stock download must never replace files in a live game installation.
+            var paths = new InstallTransactionEngine(fileSystem);
+            paths.ValidateControlledPath(target);
+            if (installService.Entries.Any(entry => fileSystem.Path.IsPathFullyQualified(entry.ExePath) &&
+                fileSystem.Path.GetDirectoryName(entry.ExePath) is { } root && paths.PathsOverlap(root, target)) ||
+                (fileSystem.Directory.Exists(target) && fileSystem.Directory.EnumerateFileSystemEntries(target).Any()))
+                throw new IOException(localization["Install.StockSource.Empty"]);
+        }
+        var window = new SteamDownloadWindow(new SteamDownloadViewModel(target, downloader, installService, fileSystem, log, localization, registerInstall));
         return await window.ShowDialog<string?>(owner);
     }
 

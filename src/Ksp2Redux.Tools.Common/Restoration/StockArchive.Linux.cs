@@ -1,7 +1,9 @@
+using System.Buffers;
 using System.ComponentModel;
 using System.IO.Abstractions;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Common.Restoration;
@@ -40,6 +42,27 @@ public partial class StockArchive
             current = next;
         }
     }
+
+    /// <summary>
+    /// Check whether two admitted Linux paths are on the same mount for an atomic rename.
+    /// </summary>
+    public static bool CanRenameOnLinux(string source, string destinationParent)
+    {
+        var first = LinuxIdentity(source);
+        var second = LinuxIdentity(destinationParent);
+        return first.Mount == second.Mount && first.DeviceMajor == second.DeviceMajor && first.DeviceMinor == second.DeviceMinor;
+    }
+
+    /// <summary>
+    /// Relocate an admitted private Linux directory without copying, then flush both parents.
+    /// </summary>
+    public static void PublishLinuxDirectory(IFileSystem fileSystem, string source, string destination)
+    {
+        if (fileSystem is not RealFileSystem || !RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            throw new PlatformNotSupportedException("Native Linux directory publication requires a Linux filesystem.");
+        PublishLinuxFile(fileSystem, source, destination, false);
+    }
+
     /// <summary>
     /// Read the supported current-user Unix permission contract on a native host.
     /// </summary>
@@ -64,13 +87,20 @@ public partial class StockArchive
     /// <param name="fileSystem">The canonical filesystem.</param>
     /// <param name="path">The exclusively controlled path with checked ancestors.</param>
     /// <param name="mode">The expected ordinary permission bits.</param>
+    /// <param name="externalStock">Accept the ordinary permissions of a read-only stock donor.</param>
     /// <returns>True if native metadata matches or the filesystem has no native Unix contract, false otherwise.</returns>
-    public static bool UnixPermissionsMatch(IFileSystem fileSystem, string path, int mode)
+    public static bool UnixPermissionsMatch(IFileSystem fileSystem, string path, int mode, bool externalStock = false)
     {
         if (fileSystem is not RealFileSystem || RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             return true;
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             throw new PlatformNotSupportedException("Unix permission metadata requires a verified host adapter.");
+        if (externalStock)
+        {
+            // A donor supplies bytes. Validate its native metadata but restore the catalog's ordinary permission bits.
+            ReadUnixPermissions(fileSystem, path);
+            return true;
+        }
         return LinuxModeMatches(path, mode);
     }
 
@@ -160,10 +190,18 @@ public partial class StockArchive
             ValidateLinuxStatus(status, path);
             if (status.Inode != before.Inode || status.Mount != before.Mount || status.DeviceMajor != before.DeviceMajor || status.DeviceMinor != before.DeviceMinor)
                 throw new InvalidDataException($"Linux path identity changed while opening '{path}'.");
-            var buffer = new byte[32768];
-            nint length = LinuxReadLink($"/proc/self/fd/{descriptor}", buffer, (nuint)buffer.Length);
-            if (length <= 0 || length >= buffer.Length || Encoding.UTF8.GetString(buffer, 0, (int)length) != path)
-                throw new InvalidDataException($"Linux path does not resolve to its canonical declared identity: '{path}'.");
+            const int pathCapacity = 32768;
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(pathCapacity);
+            try
+            {
+                nint length = LinuxReadLink($"/proc/self/fd/{descriptor}", buffer, pathCapacity);
+                if (length <= 0 || length >= pathCapacity || Encoding.UTF8.GetString(buffer, 0, (int)length) != path)
+                    throw new InvalidDataException($"Linux path does not resolve to its canonical declared identity: '{path}'.");
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
             return status;
         }
         finally { _ = LinuxClose(descriptor); }
@@ -253,6 +291,71 @@ public partial class StockArchive
         finally { _ = LinuxClose(descriptor); }
     }
 
+    /// <summary>Flush the filesystem once before a private prepared tree can enter a transaction.</summary>
+    public static void FlushPreparedLinuxTree(IFileSystem fileSystem, string path)
+    {
+        if (fileSystem is not RealFileSystem || !RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            return;
+        _ = LinuxIdentity(path);
+        int descriptor = LinuxOpen(path, 0xB0000);
+        if (descriptor < 0)
+            throw LinuxFailure("open prepared tree for flush", path);
+        try
+        {
+            if (LinuxSyncFileSystem(descriptor) != 0)
+                throw LinuxFailure("flush prepared tree", path);
+        }
+        finally { _ = LinuxClose(descriptor); }
+    }
+
+    /// <summary>Decline an old private stage directory while a Linux advisory lock is held.</summary>
+    /// <param name="path">The validated directory path.</param>
+    internal static void RequireLinuxStageDirectoryUnlocked(string path)
+    {
+        const int openDirectoryWithoutFollowingLinks = 0xB0800;
+        int descriptor = LinuxOpen(path, openDirectoryWithoutFollowingLinks);
+        if (descriptor < 0)
+            throw LinuxFailure("open directory for stage cleanup", path);
+        try { RequireLinuxStageLock(descriptor, path); }
+        finally { _ = LinuxClose(descriptor); }
+    }
+
+    /// <summary>Require the Linux advisory lock on an already admitted file until its handle closes.</summary>
+    /// <param name="handle">The exclusive read handle owned by the caller.</param>
+    /// <param name="path">The validated path for diagnostics.</param>
+    internal static void RequireLinuxStageFileUnlocked(SafeFileHandle handle, string path)
+    {
+        int descriptor = handle.DangerousGetHandle().ToInt32();
+        RequireLinuxStageLock(descriptor, path);
+        // Linux flock and fcntl record locks are independent. Query for a conflict anywhere in the file.
+        // An open-file-description query also detects traditional record locks held by the current process.
+        const int getOpenFileDescriptionLock = 36;
+        const short writeLock = 1;
+        const short unlocked = 2;
+        var region = new LinuxLockRegion { Type = writeLock };
+        if (LinuxFcntl(descriptor, getOpenFileDescriptionLock, ref region) != 0)
+            throw LinuxFailure("inspect old stage record locks", path);
+        if (region.Type != unlocked)
+            throw new IOException($"An old stage file is locked: '{path}'.");
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LinuxLockRegion
+    {
+        internal short Type;
+        internal short Whence;
+        internal long Start;
+        internal long Length;
+        internal int ProcessId;
+    }
+
+    private static void RequireLinuxStageLock(int descriptor, string path)
+    {
+        const int lockExclusiveWithoutWaiting = 2 | 4;
+        if (LinuxFlock(descriptor, lockExclusiveWithoutWaiting) != 0)
+            throw LinuxFailure("acquire old stage lock", path);
+    }
+
     private static IOException LinuxFailure(string operation, string path) =>
         new($"Linux {operation} failed at '{path}'.", new Win32Exception(Marshal.GetLastWin32Error()));
 
@@ -279,6 +382,10 @@ public partial class StockArchive
     private static safe extern int LinuxOpen([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
     [DllImport("libc", EntryPoint = "close", SetLastError = true)]
     private static safe extern int LinuxClose(int descriptor);
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+    private static safe extern int LinuxFlock(int descriptor, int operation);
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static safe extern int LinuxFcntl(int descriptor, int command, ref LinuxLockRegion region);
     [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
     private static safe extern int LinuxStatx(int descriptor, [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
         int flags, uint mask, out LinuxStatus result);
@@ -290,6 +397,8 @@ public partial class StockArchive
     private static safe extern int LinuxChmod(int descriptor, uint mode);
     [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
     private static safe extern int LinuxSync(int descriptor);
+    [DllImport("libc", EntryPoint = "syncfs", SetLastError = true)]
+    private static safe extern int LinuxSyncFileSystem(int descriptor);
     [DllImport("libc", EntryPoint = "geteuid")]
     private static safe extern uint LinuxUser();
     [DllImport("libc", EntryPoint = "getegid")]

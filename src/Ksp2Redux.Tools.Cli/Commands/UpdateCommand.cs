@@ -78,7 +78,7 @@ public sealed class UpdateCommand : ReduxCommand<UpdateSettings>
             return ExitCode.SUCCESS;
         }
 
-        plan ??= feed.GetPatchListToVersion(install.GameVersion, newest);
+        plan ??= feed.GetPatchListToVersion(install.GameVersion, newest, install.HasManagedCatalog);
 
         if (settings.IsDryRun)
         {

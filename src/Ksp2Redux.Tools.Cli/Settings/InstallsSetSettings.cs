@@ -49,4 +49,12 @@ public sealed class InstallsSetSettings : InstallsTargetSettings
     [CommandOption("--steam-app-id <ID>")]
     [Description("Steam app id for --steam-launch, for a non-Steam game shortcut. Normally 954850.")]
     public string? SteamAppId { get; init; }
+
+    [CommandOption("--keep-stock-backup <ON_OR_OFF>")]
+    [Description("Keep a verified stock backup for offline restoration. Defaults to on.")]
+    public string? KeepStockBackup { get; init; }
+
+    [CommandOption("--stock-source <FOLDER>")]
+    [Description("Folder containing original KSP2 files for Omni repair or updates.")]
+    public string? StockSource { get; init; }
 }

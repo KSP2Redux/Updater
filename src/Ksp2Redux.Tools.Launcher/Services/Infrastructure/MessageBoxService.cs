@@ -5,6 +5,7 @@ using MsBox.Avalonia;
 using MsBox.Avalonia.Base;
 using MsBox.Avalonia.Dto;
 using MsBox.Avalonia.Enums;
+using MsBox.Avalonia.Models;
 
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Views;
@@ -27,6 +28,12 @@ public interface IMessageBoxService
         double maxHeight,
         ButtonEnum @enum = ButtonEnum.Ok,
         WindowStartupLocation windowStartupLocation = WindowStartupLocation.CenterScreen);
+
+    /// <summary>
+    /// Asks how to obtain the original game files. Yes chooses a folder, No downloads from Steam,
+    /// and Cancel leaves the install alone.
+    /// </summary>
+    Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync();
 
     /// <summary>
     /// Confirms something that already happened with a short message at the bottom of the main window,
@@ -60,7 +67,7 @@ public class MessageBoxService(ILocalizationService localization) : IMessageBoxS
             Context = context,
             WindowStartupLocation = windowStartupLocation
         });
-        return await ShowAsOwnedAsync(box);
+        return await ShowAsOwnedAsync(box, OwnerWindow);
     }
 
     public async Task<ButtonResult> ShowScrollableMessageBoxAsOwnedAsync(
@@ -72,7 +79,49 @@ public class MessageBoxService(ILocalizationService localization) : IMessageBoxS
     {
         var box = CreateMessageBox(
             ScrollableParams(title, text, maxHeight, @enum, windowStartupLocation));
-        return await ShowAsOwnedAsync(box);
+        return await ShowAsOwnedAsync(box, OwnerWindow);
+    }
+
+    public Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync() => ShowStockSourceChoiceAsync(OwnerWindow);
+
+    internal async Task<ButtonResult> ShowStockSourceChoiceAsync(Window? owner)
+    {
+        LogMessage[] labels =
+        [
+            localization.Message("Install.StockSource.ChooseFolder"),
+            localization.Message("Install.StockSource.Download"),
+            localization.Message("Common.Cancel")
+        ];
+        var buttonNames = labels.Select(label => label.Localized).ToArray();
+        // The message box also uses the labels as result values, so every button needs a distinct name.
+        if (buttonNames.Any(string.IsNullOrWhiteSpace) ||
+            buttonNames.Distinct(StringComparer.Ordinal).Count() != labels.Length)
+        {
+            buttonNames = labels.Select(label => label.English).ToArray();
+        }
+
+        var parameters = new MessageBoxCustomParams
+        {
+            ContentTitle = localization["Install.StockSource.Title"],
+            ContentMessage = localization["Install.StockSource.Choice"],
+            ButtonDefinitions =
+            [
+                new ButtonDefinition { Name = buttonNames[0], IsDefault = true },
+                new ButtonDefinition { Name = buttonNames[1] },
+                new ButtonDefinition { Name = buttonNames[2], IsCancel = true }
+            ],
+            Icon = Icon.Question,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        if (LanguageFonts.BodyFontFor(localization.Culture.Name) is { } fontFamily)
+        {
+            parameters.FontFamily = fontFamily;
+        }
+
+        string result = await ShowAsOwnedAsync(MessageBoxManager.GetMessageBoxCustom(parameters), owner);
+        if (result == buttonNames[0]) return ButtonResult.Yes;
+        if (result == buttonNames[1]) return ButtonResult.No;
+        return ButtonResult.Cancel;
     }
 
     internal static MessageBoxStandardParams ScrollableParams(
@@ -99,10 +148,8 @@ public class MessageBoxService(ILocalizationService localization) : IMessageBoxS
         return MessageBoxManager.GetMessageBoxStandard(parameters);
     }
 
-    private async Task<T> ShowAsOwnedAsync<T>(IMsBox<T> box)
+    private static async Task<T> ShowAsOwnedAsync<T>(IMsBox<T> box, Window? owner)
     {
-        var owner = OwnerWindow;
-
         return owner is not null
             ? await box.ShowWindowDialogAsync(owner)
             : await box.ShowAsync();

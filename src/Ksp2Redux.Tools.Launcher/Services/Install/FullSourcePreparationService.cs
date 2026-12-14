@@ -1,3 +1,4 @@
+using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.Collections.Frozen;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
@@ -7,6 +8,7 @@ using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -21,10 +23,11 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 /// <remarks>
 /// Release and baseline definitions come from fresh configured authority metadata. Local paths, archives
 /// and digests never supply authority. Recovery uses the coordinator's persisted evidence independently.
-/// One cross-process cache lease excludes concurrent preparation writers. Native preparation requires Windows.
+/// One cross-process cache lease excludes concurrent preparation writers.
 /// </remarks>
 public partial class FullSourcePreparationService : IFullSourcePreparationService
 {
+    private static LocalizationService Loc => LocalizationService.Default;
     private readonly IFileSystem _fs;
     private readonly ILauncherConfigService _configuration;
     private readonly IManifestReleasesFeedProviderService _feeds;
@@ -41,12 +44,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     private record AuthorityRelease(FeedInfo Feed, ReleasePatch Patch, string Authority)
     {
         internal FullSourceReleaseDescriptor Descriptor => Patch.FullSource!;
+        internal IReadOnlyList<byte[]> TrustedStageManifests { get; init; } = [];
     }
 
     private record RecipeArtifact(string Url, string Marker, string Sha256, string PackPrefix, ReleaseRecipeManifest Manifest);
     internal record RecipeSource(StockBaselineManifest Contract, string Root, Guid? InstalledId = null, bool Projected = false)
     {
         internal string? PublishedSourceSha256 { get; init; }
+        internal ReleaseRecipeSourceOverlay? Overlay { get; init; }
     }
 
     /// <summary>
@@ -129,7 +134,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     /// <inheritdoc />
-    public async Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct)
+    public async Task<InstallPlan> ResolveInstallPlanAsync(string releaseId, string channel, CancellationToken ct, bool repair = false)
     {
         EnsureSupported();
         var release = await ResolveAsync(releaseId, channel, ct);
@@ -137,6 +142,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             FullSourceReleaseId = releaseId, FullSourceChannel = channel,
             FullSourceVersion = release.Descriptor.Version,
+            IsFullSourceRepair = repair,
             FullSourceManifestSha256 = release.Descriptor.GetNormalizedTargetManifestSha256(),
             FullSourcePublishedManifestSha256 = release.Descriptor.TargetManifestSha256,
             FullSourceFeed = release.Feed.SnapshotAuthority()
@@ -144,37 +150,82 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     /// <inheritdoc />
-    public async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanAsync(
+    public Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanAsync(
         InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
-        CancellationToken ct, Action<long, long>? downloadProgress = null)
+        CancellationToken ct, Action<long, long>? downloadProgress = null, Action<LogMessage>? reportPreparation = null) =>
+        FetchSelectedPlanCoreAsync(plan, installationId, hasCatalog, installedRelease, ct, downloadProgress, reportPreparation, false);
+
+    internal Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanWithBackupAsync(
+        InstallPlan plan, Guid installationId, CancellationToken ct, Action<long, long> downloadProgress, Action<LogMessage> reportPreparation,
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null) =>
+        FetchSelectedPlanCoreAsync(plan, installationId, false, null, ct, downloadProgress, reportPreparation, true, preflight);
+
+    internal Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchOwnedSelectedPlanAsync(
+        InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
+        CancellationToken ct, Action<long, long> downloadProgress, Action<LogMessage> reportPreparation,
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool prepareBackup = false) =>
+        FetchSelectedPlanCoreAsync(plan, installationId, hasCatalog, installedRelease, ct, downloadProgress,
+            reportPreparation, prepareBackup, preflight, ownStage: true);
+
+    internal async Task VerifySelectedPlanAsync(InstallPlan plan, CancellationToken ct)
+    {
+        var release = await ResolveSelectedPlanAsync(plan, ct);
+        if (ReleaseManifestValidator.GetPrepatchBaseline(release.Descriptor) is null)
+            return;
+        foreach (string distribution in release.Descriptor.PrepatchResources!.Keys)
+        {
+            using var resource = OpenVerifiedPrepatch(release.Descriptor, distribution);
+        }
+    }
+
+    private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanCoreAsync(
+        InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
+        CancellationToken ct, Action<long, long>? downloadProgress, Action<LogMessage>? reportPreparation, bool prepareBackup,
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool ownStage = false)
+    {
+        AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
+        if (!hasCatalog)
+            return await PrepareInitialInstallAsync(release, installationId, ct, downloadProgress, reportPreparation, prepareBackup, preflight, ownStage);
+        if (plan.IsFullSourceRepair)
+            return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, repair: true, reportPreparation: reportPreparation, ownStage: ownStage), null);
+        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, installedRelease, reportPreparation: reportPreparation, ownStage: ownStage), null);
+    }
+
+    private async Task<AuthorityRelease> ResolveSelectedPlanAsync(InstallPlan plan, CancellationToken ct)
     {
         EnsureSupported();
         string releaseId = plan.FullSourceReleaseId ?? throw new InvalidDataException("The plan has no release selector.");
         string channel = plan.FullSourceChannel ?? throw new InvalidDataException("The plan has no release channel.");
         AuthorityRelease release = await ResolveAsync(releaseId, channel, ct, plan.FullSourceFeed);
         plan.RequireFullSourceMatch(Identity(release));
-        if (!hasCatalog)
-            return await PrepareInitialInstallAsync(release, installationId, ct, downloadProgress);
-        if (plan.IsFullSourceRepair)
-            return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, repair: true), null);
-        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, installedRelease), null);
+        return release;
     }
 
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation Stock)> PrepareInitialInstallAsync(
-        AuthorityRelease release, Guid installationId, CancellationToken ct, Action<long, long>? downloadProgress)
+        AuthorityRelease release, Guid installationId, CancellationToken ct, Action<long, long>? downloadProgress,
+        Action<LogMessage>? reportPreparation = null, bool prepareBackup = false,
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool ownStage = false)
     {
-        var stock = await PrepareStockAsync(installationId, [release], ct);
-        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId), stock);
+        await SweepLegacyStagesBeforeStockAsync(release, ct);
+        reportPreparation?.Invoke(Loc.Message("Install.Preparation.CheckingStock"));
+        FullSourceStockPreparation stock;
+        using (RecipePerformance.Measure("install-stock-admission"))
+            stock = await PrepareStockAsync(installationId, [release], ct);
+        preflight?.Invoke(stock, StockBaselineManifest.FromJson(release.Descriptor.TargetManifest));
+        return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, stockPreparation: stock,
+            reportPreparation: reportPreparation, prepareBackup: prepareBackup, ownStage: ownStage), stock);
     }
 
     private async Task<FullSourcePreparedTarget> PrepareTargetAsync(AuthorityRelease release, CancellationToken ct,
         Action<long, long>? downloadProgress,
-        Guid? installationId = null, FullSourceReleaseIdentity? installedRelease = null, bool repair = false)
+        Guid? installationId = null, FullSourceReleaseIdentity? installedRelease = null, bool repair = false,
+        FullSourceStockPreparation? stockPreparation = null, Action<LogMessage>? reportPreparation = null, bool prepareBackup = false,
+        bool ownStage = false)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            using FileSystemStream lease = Lease();
+            using FileSystemStream lease = await Task.Run(() => Lease(stockPreparation is null ? release : null, ct), ct);
             FullSourceReleaseDescriptor descriptor = release.Descriptor;
             var update = descriptor.UpdateArtifacts?.FirstOrDefault(candidate =>
                 installedRelease?.MatchesManifestDigest(candidate.SourceDigest) == true);
@@ -187,7 +238,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 ReleaseRecipePipeline.ValidateUpdateFeedArtifact(artifact.Manifest, descriptor.TargetManifest, update);
                 var installed = ReleaseRecipePipeline.GetSourceContract(artifact.Manifest, update.SourceDigest);
                 if (await VerifyInstalledRecipeSourceAsync(id, installed, installedRelease, update.SourceDigest, ct) is { } installedSource)
-                    return await PrepareArtifactAsync(release, artifact, installedSource, markerBytes, downloadProgress, ct, installationId);
+                    return await PrepareArtifactAsync(release, artifact, installedSource, markerBytes, downloadProgress, ct,
+                        installationId, reportPreparation: reportPreparation, ownStage: ownStage);
             }
 
             var stock = await InspectArtifactAsync(release, ArtifactUrl(descriptor.R2ArtifactUrl, descriptor.GitHubArtifactUrl),
@@ -199,9 +251,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             {
                 var contract = ReleaseRecipePipeline.GetSourceContract(stock.Manifest, sourceDigest);
                 if (await VerifyInstalledRecipeSourceAsync(inlineId, contract, installedRelease, sourceDigest, ct) is { } installedSource)
-                    return await PrepareArtifactAsync(release, stock, installedSource, markerBytes, downloadProgress, ct, installationId);
+                    return await PrepareArtifactAsync(release, stock, installedSource, markerBytes, downloadProgress, ct,
+                        installationId, reportPreparation: reportPreparation, ownStage: ownStage);
             }
 
+            reportPreparation?.Invoke(Loc.Message("Install.Preparation.PreparingStock"));
             // Without a verified direct source, the stock recipe can skip target files the installation already supplies.
             FullSourceTargetRetention? retention = null;
             if ((repair || installedRelease is not null) && installationId is { } retainingId && _os.IsWindows())
@@ -216,9 +270,19 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 retention = new FullSourceTargetRetention(retainingId, paths.ToFrozenSet(StringComparer.Ordinal), installedRelease?.ManifestSha256);
             }
             var source = ReleaseManifestValidator.GetPrepatchBaseline(descriptor) is { } prepatch
-                ? await PreparePrepatchSourceAsync(descriptor, prepatch, ct)
-                : await SelectBaselineAsync(descriptor.Baselines, ct, stock.Manifest, retention?.Paths);
-            return await PrepareArtifactAsync(release, stock, source, markerBytes, downloadProgress, ct, installationId, retention);
+                ? await PreparePrepatchSourceAsync(descriptor, prepatch,
+                    ReleaseRecipePipeline.GetRecipeInputContract(stock.Manifest, prepatch, retention?.Paths), stockPreparation, ct, reportPreparation, installationId)
+                : await SelectBaselineAsync(descriptor.Baselines, ct, stock.Manifest, retention?.Paths, reportPreparation, installationId);
+            try
+            {
+                return await PrepareArtifactAsync(release, stock, source, markerBytes, downloadProgress, ct,
+                    installationId, retention, reportPreparation, stockPreparation, prepareBackup, ownStage);
+            }
+            finally
+            {
+                if (source.Overlay is { } overlay)
+                    DeleteTrash(overlay.Root);
+            }
         }
         finally
         {
@@ -230,6 +294,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         long size, string checksum, string packPrefix, long previousMarkerBytes, long declaredBytes,
         Action<long, long>? downloadProgress, CancellationToken ct)
     {
+        using var timing = RecipePerformance.Measure("install-recipe-marker");
         var request = Request(release.Feed, url, size, checksum, release.Descriptor.Version);
         var downloads = _downloads.EnqueueAll([request], _configuration.Config.PatchDownloadSource,
             _configuration.Config.MaxConcurrentChunkDownloads, _ => { },
@@ -241,12 +306,28 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private async Task<FullSourcePreparedTarget> PrepareArtifactAsync(AuthorityRelease release, RecipeArtifact artifact,
         RecipeSource selection, long markerBytes, Action<long, long>? downloadProgress,
-        CancellationToken ct, Guid? installationId, FullSourceTargetRetention? retention = null)
+        CancellationToken ct, Guid? installationId, FullSourceTargetRetention? retention = null,
+        Action<LogMessage>? reportPreparation = null, FullSourceStockPreparation? recoveryStock = null, bool prepareBackup = false,
+        bool ownStage = false)
     {
         FullSourceReleaseDescriptor descriptor = release.Descriptor;
         var (contract, source, installedId, projected) = selection;
         ReleaseRecipeManifest manifest = artifact.Manifest;
         var targetContract = StockBaselineManifest.FromJson(descriptor.TargetManifest);
+        var installed = installedId is { } id
+            ? new FullSourceInstalledBaseline(id, contract) { PublishedSourceSha256 = selection.PublishedSourceSha256 }
+            : null;
+        var staged = installed is not null ? ReleaseRecipePipeline.UpdateStageContract(targetContract, contract)
+            : retention is null ? targetContract : ReleaseRecipePipeline.RetainedStageContract(targetContract, retention.Paths);
+        IReadOnlySet<string>? retainedPaths = retention?.Paths;
+        if (installed is not null)
+        {
+            // Installed recipe selection already authenticated the complete tree. Only reopen inputs
+            // needed to build the stage. Apply checks the entire installed generation under its lock.
+            var changedPaths = staged.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+            retainedPaths = targetContract.Files.Select(file => file.Path)
+                .Where(path => !changedPaths.Contains(path)).ToHashSet(StringComparer.Ordinal);
+        }
         var historicalBoot = descriptor.BootConfigSettings is null ? targetContract.DroppedBootConfig : null;
         byte[]? bootBytes = null;
         RecipeArtifact bootArtifact = artifact;
@@ -281,7 +362,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             }
         }
 
-        int[] requiredPacks = ReleaseRecipePipeline.GetRequiredPackIndices(manifest, contract, retention?.Paths);
+        string stages = At(CacheRoot(), "stages");
+        CreateDirectory(stages);
+        int[] requiredPacks = ReleaseRecipePipeline.GetRequiredPackIndices(manifest, contract, retainedPaths);
         bool separateBootArtifact = !ReferenceEquals(bootArtifact, artifact);
         if (bootPacks is not null && !separateBootArtifact)
             requiredPacks = requiredPacks.Union(bootPacks).Order().ToArray();
@@ -290,24 +373,26 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         var bootOnlyPacks = extraPacks.Select(index => bootArtifact.Manifest.Packs[index]).ToArray();
         long mainBytes = markerBytes + mainPacks.Sum(pack => (long)pack.Length);
         long totalBytes = mainBytes + bootOnlyPacks.Sum(pack => (long)pack.Length);
-        string stages = At(CacheRoot(), "stages");
-        CreateDirectory(stages);
-        var installed = installedId is { } id && _os.IsWindows()
-            ? new FullSourceInstalledBaseline(id, contract) { PublishedSourceSha256 = selection.PublishedSourceSha256 }
-            : null;
-        var staged = installed is not null ? ReleaseRecipePipeline.UpdateStageContract(targetContract, contract)
-            : retention is null ? targetContract : ReleaseRecipePipeline.RetainedStageContract(targetContract, retention.Paths);
-        // Windows preparation keeps its stages and pack cache under the same controlled root.
-        long cacheGrowth = _os.IsWindows() ? EstimatePackCacheGrowth(mainPacks.Concat(bootOnlyPacks), ct) : 0;
-        EnsureSpace(stages, checked(staged.TotalBytes + cacheGrowth));
+        long cacheGrowth = EstimatePackCacheGrowth(mainPacks.Concat(bootOnlyPacks), ct);
+        bool buildRecovery = CheckPreparationSpace(stages, staged, targetContract, cacheGrowth, recoveryStock, installed, reportPreparation, ct);
 
-        string?[] downloadedPacks = await DownloadPacksAsync(release, artifact, requiredPacks, markerBytes, totalBytes, downloadProgress, ct);
-        if (bootPacks is not null)
+        int packCount = requiredPacks.Length + extraPacks.Length;
+        if (packCount != 0)
+            reportPreparation?.Invoke(Loc.Message("Install.Preparation.ReleasePacks"));
+        string?[] downloadedPacks;
+        string?[]? bootEvidencePacks = null;
+        using (var packs = new FileWorkProgress(
+                   new InstallProgressMessage("Preparing release packs", "Install.Progress.PreparingReleasePacks"),
+                   packCount, InstallProgressMessages.Packs))
         {
-            var evidencePacks = separateBootArtifact
-                ? await DownloadPacksAsync(release, bootArtifact, extraPacks, mainBytes, totalBytes, downloadProgress, ct)
-                : downloadedPacks;
-            bootBytes = _pipeline.ReadHistoricalBootConfig(bootArtifact.Manifest, evidencePacks, ct);
+            downloadedPacks = await DownloadPacksAsync(release, artifact, requiredPacks, markerBytes, totalBytes, downloadProgress, packs, ct);
+            if (bootPacks is not null)
+            {
+                bootEvidencePacks = separateBootArtifact
+                    ? await DownloadPacksAsync(release, bootArtifact, extraPacks, mainBytes, totalBytes, downloadProgress, packs, ct)
+                    : downloadedPacks;
+                bootBytes = _pipeline.ReadHistoricalBootConfig(bootArtifact.Manifest, bootEvidencePacks, ct);
+            }
         }
         var bootSettings = historicalBoot is null ? descriptor.BootConfigSettings
             : ReadHistoricalBootSettings(historicalBoot, bootBytes);
@@ -315,28 +400,63 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         if (requiredPacks.Length != 0 || extraPacks.Length != 0)
             EnsureSpace(stages, staged.TotalBytes);
         string stage = At(stages, Guid.NewGuid().ToString("N"));
-        StockBaselineManifest target = await Task.Run(() =>
+
+        Action<string>? detail = reportPreparation is null
+            ? null : text => reportPreparation(InstallProgressLocalization.KnownMessage(text));
+        StockBaselineManifest Reconstruct(CancellationToken token)
         {
-            if (installed is not null)
-                return _pipeline.PrepareDownloadedUpdate(artifact.Marker, artifact.Sha256,
-                    descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, ct);
-            if (projected)
+            if (installed is not null || projected)
                 return _pipeline.PrepareDownloadedFromRecipeInputs(artifact.Marker, artifact.Sha256,
-                    descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, ct, retention?.Paths);
+                    descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail,
+                    selection.Overlay);
             return _pipeline.PrepareDownloaded(artifact.Marker, artifact.Sha256,
-                descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, ct, retention?.Paths);
-        }, ct);
+                descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail);
+        }
+        FullSourceStockPreparation? backupStock = prepareBackup && buildRecovery ? recoveryStock : null;
+        FileSystemStream? stageLease = ownStage && CanRetirePreparationStages
+            ? OpenStageLease(stage, staged, _os.IsWindows() ? backupStock?.Stock : null)
+            : null;
+        StockBaselineManifest target;
+        PreparedStockArchive? preparedArchive;
+        try
+        {
+            (target, preparedArchive) = await ReconstructWithBackupAsync(
+                stage, staged.TotalBytes, source, selection.Overlay is not null,
+                backupStock, Reconstruct,
+                overlap => reportPreparation?.Invoke(packCount != 0
+                    ? Loc.Message(overlap ? "Install.Preparation.PacksReadyWithBackup" : "Install.Preparation.PacksReady", packCount)
+                    : Loc.Message(overlap ? "Install.Preparation.ReconstructingWithBackup" : "Install.Preparation.Reconstructing")),
+                reportPreparation, ct);
+        }
+        catch
+        {
+            if (stageLease is not null)
+            {
+                stageLease.Dispose();
+                await Task.Run(() => TryRetireTrackedStage(stage));
+            }
+            throw;
+        }
+        if (_os.IsLinux())
+        {
+            if (ReleaseManifestValidator.GetPrepatchBaseline(descriptor) is { } prepatch && source == BaselineRoot(prepatch))
+                TryDiscardPreparationTree(source, "baselines", prepatch);
+            DiscardUsedDownloads(downloadedPacks, artifact);
+            if (separateBootArtifact && bootEvidencePacks is not null)
+                DiscardUsedDownloads(bootEvidencePacks, bootArtifact);
+        }
         return new FullSourcePreparedTarget(Identity(release), target, stage, release.Feed.SnapshotAuthority())
         {
             InstalledBaseline = installed, TargetRetention = retention,
             BootConfigSettings = bootSettings?.ToFrozenDictionary(StringComparer.Ordinal),
-            HistoricalBootConfig = bootBytes
+            HistoricalBootConfig = bootBytes, PreparedArchive = preparedArchive, StageLease = stageLease
         };
     }
 
     private async Task<string?[]> DownloadPacksAsync(AuthorityRelease release, RecipeArtifact artifact, int[] requiredPacks,
-        long completedBytes, long totalBytes, Action<long, long>? downloadProgress, CancellationToken ct)
+        long completedBytes, long totalBytes, Action<long, long>? downloadProgress, FileWorkProgress packs, CancellationToken ct)
     {
+        using var timing = RecipePerformance.Measure("install-pack-cache-or-download");
         // Keep pending transport tasks bounded as well as active transfer buffers.
         int batchSize = Math.Clamp(_configuration.Config.MaxConcurrentChunkDownloads, 1, 8);
         var manifest = artifact.Manifest;
@@ -356,7 +476,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             long batchStart = completedBytes;
             IReadOnlyList<Task<string>> tasks = _downloads.EnqueueAll(requests, _configuration.Config.PatchDownloadSource,
                 batchSize, _ => { }, (bytes, _) => downloadProgress?.Invoke(batchStart + bytes, totalBytes), ct);
-            string[] paths = await Task.WhenAll(tasks);
+            string[] paths = await Task.WhenAll(tasks.Select(CountPackAsync));
             completedBytes += requests.Sum(request => request.Patch.Size);
             downloadProgress?.Invoke(completedBytes, totalBytes);
             for (int offset = 0; offset < count; offset++)
@@ -365,6 +485,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             }
         }
         return downloadedPacks;
+
+        async Task<string> CountPackAsync(Task<string> download)
+        {
+            using var item = packs.BeginFile();
+            string path = await download;
+            item.Complete();
+            return path;
+        }
     }
 
     private byte[]? TryReadHistoricalBootFromSource(string source, StockBaselineFile expected, CancellationToken ct)
@@ -427,11 +555,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         FullSourceReleaseIdentity installedRelease, string sourceDigest, CancellationToken ct)
     {
         string normalized = Digest(contract.ToJson());
-        if (!normalized.Equals(installedRelease.ManifestSha256, StringComparison.OrdinalIgnoreCase))
+        if (!installedRelease.MatchesManifestDigest(normalized))
         {
             // If catalog migration could only retain the older published digest, this installed-source recipe
             // cannot bind to its normalized identity. The stock path can still verify the live owned tree.
-            if (contract.DroppedBootConfig is not null && sourceDigest.Equals(installedRelease.ManifestSha256, StringComparison.OrdinalIgnoreCase))
+            if (contract.DroppedBootConfig is not null && installedRelease.MatchesManifestDigest(sourceDigest))
                 return null;
             throw new InvalidDataException("The update recipe source differs from the installed release contract.");
         }
@@ -444,7 +572,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
         // A normal Windows update must verify the old owned files before it can publish a new generation.
         if (_os.IsWindows())
-            throw new InvalidDataException("Installed Redux files differ from the update baseline. Repair the installation before updating.");
+            throw FullSourceInstallationService.ManagedFileMismatch("Installed Redux files differ from the update baseline. Repair the installation before updating.");
         return null;
     }
 
@@ -529,7 +657,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 entry.FullSourceRetainedUnownedFiles.ToArray(), entry.FullSourceUnownedDirectories.ToArray(), entry.Id,
                 Identity(authority!), authority!.Feed.SnapshotAuthority(), pin);
         }
-        if (_os.IsWindows() && (selectedOwnership!.ToJson().AsSpan().SequenceEqual(selectedStock.ToJson()) ||
+        if (CanUseInstalledStock(selectedStock) && (selectedOwnership!.ToJson().AsSpan().SequenceEqual(selectedStock.ToJson()) ||
             await TreeMatchesAsync(root, selectedStock, ct)))
         {
             return new FullSourceStockPreparation(selectedStock, root, selectedOwnership!,
@@ -539,8 +667,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         await _gate.WaitAsync(ct);
         try
         {
-            using FileSystemStream lease = Lease();
-            var prepared = await SelectBaselineAsync([selected], ct);
+            using FileSystemStream lease = await Task.Run(Lease, ct);
+            var prepared = await SelectBaselineAsync([selected], ct, installationId: installationId);
             return new FullSourceStockPreparation(prepared.Contract, prepared.Root, Ownership(prepared.Contract, entry),
                 entry.FullSourceRetainedUnownedFiles.ToArray(), entry.FullSourceUnownedDirectories.ToArray(), entry.Id,
                 Identity(authority!), authority!.Feed.SnapshotAuthority());
@@ -573,7 +701,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             string digest = installed.PublishedSourceSha256 ?? Digest(installed.Manifest.ToJson());
             bool matchingSource = release.Descriptor.UpdateSourceDigests?.Contains(digest, StringComparer.OrdinalIgnoreCase) == true ||
                 release.Descriptor.UpdateArtifacts?.Any(artifact => artifact.SourceDigest.Equals(digest, StringComparison.OrdinalIgnoreCase)) == true;
-            if (!_os.IsWindows() || !matchingSource)
+            if (!matchingSource)
                 throw new InvalidDataException("The changed-file stage has no matching authenticated installed baseline.");
             _ = Entry(installed.InstallationId);
             staged = ReleaseRecipePipeline.UpdateStageContract(target.Manifest, installed.Manifest);
@@ -617,13 +745,16 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         if (!preparation.CurrentOwned.ToJson().AsSpan().SequenceEqual(Ownership(preparation.Stock, entry).ToJson()))
             throw new InvalidDataException("Initial stock ownership differs from its trusted contract.");
         string install = InstallRoot(entry);
-        bool installedSource = _os.IsWindows() && preparation.SourceRoot == install;
-        if (!installedSource && preparation.SourceRoot != BaselineRoot(preparation.Stock))
+        bool installedSource = CanUseInstalledStock(preparation.Stock) && preparation.SourceRoot == install;
+        if (!installedSource && preparation.SourceRoot != BaselineRoot(preparation.Stock) && preparation.SourceRoot != entry.StockSourceFolder)
             throw new InvalidDataException("Stock source is outside its controlled baseline cache.");
         if (!await TreeMatchesAsync(preparation.SourceRoot, preparation.Stock, ct) ||
             (!installedSource && !await TreeMatchesAsync(install, preparation.CurrentOwned, ct)))
             throw new InvalidDataException("Stock or initially owned bytes differ from the independently expected baseline.");
     }
+
+    private bool CanUseInstalledStock(StockBaselineManifest stock) =>
+        _os.IsWindows() || (_os.IsLinux() && !stock.HasUnixMetadata);
 
     private async Task<AuthorityRelease> ResolvePreparedAsync(FullSourcePreparedTarget target, CancellationToken ct)
     {
@@ -662,9 +793,15 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         }
         AuthorityRelease[] matches = releases.Where(release => release.Descriptor.ReleaseId == releaseId &&
             release.Descriptor.Channel == channel).ToArray();
+        if (matches.Length == 0)
+            throw Loc.Message("Install.Release.Unavailable", releaseId, ReleaseChannels.DisplayName(channel))
+                .ToException(message => new InvalidDataException(message));
         if (matches.Length != 1)
             throw new InvalidDataException("The requested release and channel do not identify one fresh configured-authority entry.");
-        return matches[0];
+        return matches[0] with
+        {
+            TrustedStageManifests = releases.Select(release => release.Descriptor.TargetManifest).ToArray()
+        };
     }
 
     private async Task<List<AuthorityRelease>> ReleasesAsync(CancellationToken ct)
@@ -703,9 +840,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     internal async Task<RecipeSource> SelectBaselineAsync(IReadOnlyList<FullSourceBaselineDefinition> definitions,
-        CancellationToken ct, ReleaseRecipeManifest? recipe = null, IReadOnlySet<string>? retainedTargetPaths = null)
+        CancellationToken ct, ReleaseRecipeManifest? recipe = null, IReadOnlySet<string>? retainedTargetPaths = null,
+        Action<LogMessage>? reportPreparation = null, Guid? installationId = null)
     {
-        RecipeSource source = await SelectVerifiedBaselineAsync(definitions, ct, recipe, retainedTargetPaths);
+        RecipeSource source = await SelectVerifiedBaselineAsync(definitions, ct, recipe, retainedTargetPaths, reportPreparation, installationId);
         // A complete cached tree proves the contract, so the tree an earlier build kept for it is no longer needed.
         if (!source.Projected && source.Root == BaselineRoot(source.Contract))
             PruneSupersededBaselines(source.Contract);
@@ -713,8 +851,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     private async Task<RecipeSource> SelectVerifiedBaselineAsync(IReadOnlyList<FullSourceBaselineDefinition> definitions,
-        CancellationToken ct, ReleaseRecipeManifest? recipe, IReadOnlySet<string>? retainedTargetPaths)
+        CancellationToken ct, ReleaseRecipeManifest? recipe, IReadOnlySet<string>? retainedTargetPaths, Action<LogMessage>? reportPreparation, Guid? installationId)
     {
+        var profile = installationId is { } id ? Entry(id) : null;
         InvalidDataException? archiveCoverageFailure = null;
         bool windows = _os.IsWindows();
         ReleaseRecipeManifest? stockRecipe = windows ? recipe : null;
@@ -724,6 +863,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             // Patch staging needs only the recipe inputs. Stock ownership and backup preparation still use the full tree.
             var inputs = stockRecipe is null ? stock : ReleaseRecipePipeline.GetRecipeInputContract(stockRecipe, stock, retainedTargetPaths);
             bool projected = stockRecipe is not null;
+            if (profile?.StockSourceFolder is { } chosen && _fs.Path.IsPathFullyQualified(chosen))
+            {
+                _paths.ValidateControlledPath(chosen);
+                if (await TreeMatchesAsync(chosen, inputs, ct, externalStock: true))
+                    return new RecipeSource(stock, chosen, Projected: projected);
+            }
             string root = BaselineRoot(stock);
             // A tree an earlier build kept for this contract moves into place before anything needs the space to copy it.
             if (await AdoptSupersededBaselineAsync(stock, inputs, root, ct))
@@ -787,11 +932,19 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             CreateDirectory(root);
             EnsureSpace(root, filesToCopy.Sum(file => file.Length));
             CreateBaselineDirectories(root, inputs);
+            if (filesToCopy.Count != 0)
+                reportPreparation?.Invoke(Loc.Message("Install.Preparation.PopulatingStockCache", filesToCopy.Count));
+            using var cacheProgress = new FileWorkProgress(
+                new InstallProgressMessage("Preparing the stock cache", "Install.Progress.PreparingStockCache"), filesToCopy.Count);
             foreach (var file in filesToCopy)
             {
+                using var item = cacheProgress.BeginFile();
                 string destination = At(root, file.Path);
                 if (!windows && await MatchesAsync(destination, file, ct))
+                {
+                    item.Complete();
                     continue;
+                }
                 foreach (var entry in _configuration.Config.Ksp2Installs.Where(IsSourceProfile))
                 {
                     string candidate = At(InstallRoot(entry), file.Path);
@@ -800,7 +953,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                     await CopyFileAsync(candidate, destination, file, ct);
                     break;
                 }
+                item.Complete();
             }
+            cacheProgress.Dispose();
             if (await TreeMatchesAsync(root, inputs, ct))
                 return new RecipeSource(stock, root, Projected: projected);
             if (projected)
@@ -825,25 +980,32 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 }
                 else
                 {
+                    string restored = At(CacheRoot(), $"restore-{Guid.NewGuid():N}");
                     try
                     {
-                        await _archive.VerifyAsync(archive, stock, ct);
+                        var archiveStock = StockArchiveContract(archive, stock, ct);
+                        await _archive.RestoreToNewDirectoryAsync(archive, archiveStock, restored, ct);
                     }
                     catch (InvalidDataException)
                     {
                         continue;
                     }
-                    string restored = At(CacheRoot(), $"restore-{Guid.NewGuid():N}");
-                    await _archive.RestoreToNewDirectoryAsync(archive, stock, restored, ct);
-                    foreach (StockBaselineFile file in stock.Files)
+                    try
                     {
-                        await CopyFileAsync(At(restored, file.Path), At(root, file.Path), file, ct);
+                        foreach (StockBaselineFile file in stock.Files)
+                            await CopyFileAsync(At(restored, file.Path), At(root, file.Path), file, ct);
+                    }
+                    finally
+                    {
+                        DeleteTrash(restored);
                     }
                 }
                 if (await TreeMatchesAsync(root, stock, ct))
                     return new RecipeSource(stock, root);
             }
         }
+        if (profile is { KeepStockBackup: false } || profile?.StockSourceFolder is not null)
+            throw MissingStockSource(profile.Id);
         if (archiveCoverageFailure is not null)
             ExceptionDispatchInfo.Capture(archiveCoverageFailure).Throw();
         // Exhaust reusable bytes before invoking a signed-in storefront download.
@@ -858,7 +1020,28 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 throw new InvalidDataException("Steam download differs from the publisher-pinned complete stock contract.");
             return new RecipeSource(stock, root);
         }
+        if (profile is not null)
+            throw MissingStockSource(profile.Id);
         throw new InvalidDataException("No supported complete baseline is available from verified local files, a full archive or configured Steam depot selectors.");
+    }
+
+    internal static InvalidDataException MissingStockSource(Guid id)
+    {
+        var error = Loc.Message("Install.StockSource.Required").ToException(message => new InvalidDataException(message));
+        error.Data["MissingStockSource"] = id;
+        return error;
+    }
+
+    private StockBaselineManifest StockArchiveContract(string archive, StockBaselineManifest expected, CancellationToken ct)
+    {
+        if (!_os.IsLinux() || expected.HasUnixMetadata || _archive.ReadEmbeddedManifest(archive, ct) is not { } bytes)
+            return expected;
+        var stored = StockBaselineManifest.FromJson(bytes);
+        // The archive supplies only local permission metadata. The publisher still supplies every expected byte.
+        if (!stored.Directories.SequenceEqual(expected.Directories) ||
+            !stored.Files.Select(file => file with { UnixMode = null }).SequenceEqual(expected.Files))
+            throw new InvalidDataException("The archive does not contain the published stock file contract.");
+        return stored;
     }
 
     private async Task<IReadOnlyList<StockBaselineFile>> FindMissingCacheInputsAsync(string root,
@@ -941,20 +1124,44 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             stock.HasUnixMetadata ? stock.UnixDirectoryModes : null);
     }
 
-    private async Task<bool> TreeMatchesAsync(string root, StockBaselineManifest manifest, CancellationToken ct)
+    private async Task<bool> TreeMatchesAsync(string root, StockBaselineManifest manifest, CancellationToken ct, bool externalStock = false)
     {
-        if (!TreeDirectoriesMatch(root, manifest, ct))
+        if (!TreeDirectoriesMatch(root, manifest, ct, externalStock))
             return false;
+
+        using var files = new FileWorkProgress(
+            new InstallProgressMessage("Verifying local game files", "Install.Progress.VerifyingLocalGameFiles"), manifest.Files.Count);
+        if (_fs is RealFileSystem && manifest.Files.Count >= 64)
+        {
+            int mismatch = 0;
+            var listings = new InstallTransactionEngine.StablePathListings();
+            await Parallel.ForEachAsync(manifest.Files, new ParallelOptions
+            {
+                MaxDegreeOfParallelism = 4,
+                CancellationToken = ct
+            }, async (file, token) =>
+            {
+                if (Volatile.Read(ref mismatch) != 0)
+                    return;
+                using var item = files.BeginFile();
+                if (!await MatchesAsync(At(root, file.Path), file, token, listings, externalStock))
+                    Volatile.Write(ref mismatch, 1);
+                item.Complete();
+            });
+            return mismatch == 0;
+        }
 
         foreach (var file in manifest.Files)
         {
-            if (!await MatchesAsync(At(root, file.Path), file, ct))
+            using var item = files.BeginFile();
+            if (!await MatchesAsync(At(root, file.Path), file, ct, externalStock: externalStock))
                 return false;
+            item.Complete();
         }
         return true;
     }
 
-    private bool TreeDirectoriesMatch(string root, StockBaselineManifest manifest, CancellationToken ct)
+    private bool TreeDirectoriesMatch(string root, StockBaselineManifest manifest, CancellationToken ct, bool externalStock = false)
     {
         _paths.ValidateControlledPath(root);
         if (!_fs.Directory.Exists(root))
@@ -966,21 +1173,25 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             _paths.ValidateControlledPath(path);
             if (!_fs.Directory.Exists(path))
                 return false;
-            if (manifest.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fs, path, manifest.UnixDirectoryModes[directory]))
+            if (manifest.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fs, path, manifest.UnixDirectoryModes[directory], externalStock))
                 return false;
         }
         return true;
     }
 
-    private async Task<bool> MatchesAsync(string path, StockBaselineFile expected, CancellationToken ct)
+    private async Task<bool> MatchesAsync(string path, StockBaselineFile expected, CancellationToken ct,
+        InstallTransactionEngine.StablePathListings? listings = null, bool externalStock = false)
     {
         ct.ThrowIfCancellationRequested();
-        _paths.ValidateControlledPath(path);
+        if (listings is null)
+            _paths.ValidateControlledPath(path);
+        else
+            _paths.ValidateStableControlledPath(path, listings);
         if (!_fs.File.Exists(path) || _fs.FileInfo.New(path).Length != expected.Length)
             return false;
         await using var input = _fs.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, true);
         return Convert.ToHexString(await SHA256.HashDataAsync(input, ct)).Equals(expected.Sha256, StringComparison.OrdinalIgnoreCase) &&
-            (expected.UnixMode is null || StockArchive.UnixPermissionsMatch(_fs, path, expected.UnixMode.Value));
+            (expected.UnixMode is null || StockArchive.UnixPermissionsMatch(_fs, path, expected.UnixMode.Value, externalStock));
     }
 
     private async Task CopyFileAsync(string source, string destination, StockBaselineFile expected, CancellationToken ct)
@@ -1076,16 +1287,34 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         return root;
     }
 
-    private FileSystemStream Lease()
+    private bool CanRetirePreparationStages => _os.IsWindows() || _os.IsLinux();
+
+    private FileSystemStream Lease() => Lease(null, CancellationToken.None);
+
+    private FileSystemStream Lease(AuthorityRelease? release, CancellationToken ct)
     {
         string root = CacheRoot();
         CreateDirectory(root);
         string path = At(root, ".preparation.lock");
         _paths.ValidateControlledPath(path);
         FileSystemStream lease = _fs.FileStream.New(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        // Under the lease, so no other preparation is using what an earlier run left in the trash folder.
-        SweepTrash();
-        return lease;
+        try
+        {
+            // Under the lease, so no other preparation is using what an earlier run left in the trash folder.
+            SweepTrash();
+            if (CanRetirePreparationStages)
+            {
+                SweepTrackedStages(root, ct);
+                if (release is not null)
+                    SweepLegacyStages(root, release.TrustedStageManifests, ct);
+            }
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
     }
 
     private void RequireCacheChild(string path, string folder)
@@ -1118,9 +1347,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private void EnsureSpace(string path, long bytes)
     {
-        long? available = _space.GetAvailableFreeSpace(path);
-        if (available is null || available < checked(bytes + 512L * 1024 * 1024))
-            throw new IOException($"Insufficient or unknown preparation space. Required {bytes} bytes plus reserve.");
+        DiskSpaceService.Check(_space, path, checked(bytes + PREPARATION_RESERVE_BYTES), "Install.Disk.Download");
     }
 
     private void EnsureSupported()

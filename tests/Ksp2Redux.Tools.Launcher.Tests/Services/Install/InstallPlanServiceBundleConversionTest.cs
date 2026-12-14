@@ -101,6 +101,19 @@ public class InstallPlanServiceBundleConversionTest
     }
 
     [Test]
+    public async Task MissingLegacySnapshotStopsBeforeRevertingBundles()
+    {
+        var (service, _, _, calls, fs) = MakeService();
+        fs.File.Delete(fs.Path.Combine(InstallDir, "uninstall.zip"));
+        var plan = new InstallPlan();
+        plan.Uninstall();
+
+        await Assert.ThrowsAsync<CacheRestoreException>(() =>
+            service.ApplyToFolder(plan, InstallDir, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+        Assert.That(calls, Is.Empty);
+    }
+
+    [Test]
     public async Task UninstallStopsBeforeTheRestoreWhenABundleCannotBePutBack()
     {
         var (service, _, conversion, calls, _) = MakeService();

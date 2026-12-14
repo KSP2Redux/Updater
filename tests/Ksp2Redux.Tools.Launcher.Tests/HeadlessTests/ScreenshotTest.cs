@@ -82,7 +82,7 @@ public class ScreenshotTest
                 {
                     done.Log(LogMessage.Literal("Applying patch 2 of 3"));
                     done.Log(LogMessage.Literal("Applying patch 3 of 3"));
-                    done.LogOutcome(LogMessage.Literal("KSP2 Redux Successfully Installed"), InstallLogKind.Success);
+                    done.LogOutcome(LogMessage.Literal("KSP2 Redux installed successfully."), InstallLogKind.Success);
                 }
                 else
                 {
