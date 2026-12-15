@@ -1,3 +1,4 @@
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Moq;
 
@@ -60,5 +61,29 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fixture.Fs.File.Exists(fixture.Head), Is.False);
         Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo("unrestored legacy edit"));
+    }
+
+    [Test]
+    public async Task LegacyUpgrade_OutOfSpaceAfterTheUninstall_IsNotReportedAsAnUntouchedInstall()
+    {
+        Fixture fixture = Create();
+        bool uninstalled = false;
+        var outOfSpace = new LogMessage("Not enough space.", "Ikke nok plass.")
+            .ToException(message => new InsufficientDiskSpaceException(message, fixture.Install, 2, 1));
+
+        var error = await Assert.ThrowsAsync<IOException>(async () =>
+            await fixture.Service().UpgradeLegacyAsync(fixture.Entry.Id,
+                () =>
+                {
+                    uninstalled = true;
+                    return Task.CompletedTask;
+                },
+                () => Task.FromException<(FullSourcePreparedTarget, FullSourceStockPreparation?)>(outOfSpace),
+                _ => { }, CancellationToken.None, fixture.Install));
+
+        Assert.That(uninstalled, Is.True);
+        Assert.That(error!.Message, Is.EqualTo("Not enough space."));
+        Assert.That(error.UserMessage(), Is.EqualTo("Ikke nok plass."));
+        Assert.That(error.InnerException, Is.SameAs(outOfSpace));
     }
 }

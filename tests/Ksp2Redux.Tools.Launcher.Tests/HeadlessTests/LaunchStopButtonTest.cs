@@ -217,6 +217,24 @@ public class LaunchStopButtonTest
     }
 
     [AvaloniaTest]
+    public async Task ClosingTheWindow_WhileTheGameRuns_ClosesIt()
+    {
+        var home = Start();
+        var launching = home.LaunchGameCommand.ExecuteAsync(null);
+        await Pump();
+
+        _window.Close();
+        await Pump();
+
+        Assert.That(_window.IsVisible, Is.False);
+        TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync("Still working", It.IsAny<string>(),
+            It.IsAny<ButtonEnum>(), It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Never);
+
+        _gameExited.SetResult();
+        await launching;
+    }
+
+    [AvaloniaTest]
     public async Task GameNeverAppears_ButtonGoesBackToLaunch()
     {
         var home = Start(gameAppears: false);

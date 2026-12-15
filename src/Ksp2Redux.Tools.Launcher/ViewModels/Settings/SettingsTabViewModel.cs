@@ -28,6 +28,7 @@ namespace Ksp2Redux.Tools.Launcher.ViewModels.Settings;
 public partial class SettingsTabViewModel : ViewModelBase
 {
     private readonly ILocalizationService _localization;
+    private readonly ITranslationUpdateService _translationUpdates;
     private readonly IFileSystem _fileSystem;
     private readonly ILauncherConfigService _launcherConfigService;
     private readonly IKsp2InstallService _ksp2InstallService;
@@ -76,6 +77,9 @@ public partial class SettingsTabViewModel : ViewModelBase
 
     [ObservableProperty]
     public partial bool ParallaxMotion { get; set; }
+
+    [ObservableProperty]
+    public partial bool DownloadTranslationUpdates { get; set; }
 
     [ObservableProperty]
     public partial PatchDownloadSource PatchDownloadSource { get; set; }
@@ -139,7 +143,7 @@ public partial class SettingsTabViewModel : ViewModelBase
 
     public string LauncherVersionText => _localization.Format("Settings.LauncherVersion", LauncherVersion);
 
-    // English alone is no choice at all, so the picker stays hidden until a translation is in the build.
+    // English alone is no choice at all, so the picker stays hidden until a translation is in the build or downloaded.
     public bool ShowLanguagePicker => _localization.AvailableLanguages.Count > 1;
 
     public ObservableCollection<LanguageOption> LanguageChoices { get; } = [];
@@ -239,11 +243,12 @@ public partial class SettingsTabViewModel : ViewModelBase
         IInstallationStateService installationStateService,
         ILocalizationService localization, IReleasesFeedService releasesFeedService, IWineRuntimeService wineRuntimeService,
         IDiskSpaceService diskSpaceService, ISaveBackupService saveBackups, IGameProcessService gameProcessService,
-        IFullSourceInstallationService? fullSource = null)
+        ITranslationUpdateService translationUpdates, IFullSourceInstallationService? fullSource = null)
     {
         _fullSource = fullSource;
         _installationStateService = installationStateService;
         _localization = localization;
+        _translationUpdates = translationUpdates;
         _releasesFeedService = releasesFeedService;
         _wineRuntimeService = wineRuntimeService;
         _diskSpaceService = diskSpaceService;
@@ -282,6 +287,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         {
             VerboseLogging = _launcherConfigService.Config.VerboseLogging;
             ParallaxMotion = _launcherConfigService.Config.ParallaxMotion;
+            DownloadTranslationUpdates = _launcherConfigService.Config.DownloadTranslationUpdates;
             PatchDownloadSource = _launcherConfigService.Config.PatchDownloadSource;
             MaxConcurrentChunkDownloads = _launcherConfigService.Config.MaxConcurrentChunkDownloads;
         }
@@ -293,6 +299,39 @@ public partial class SettingsTabViewModel : ViewModelBase
 
         RebuildLanguageChoices();
         _localization.LanguageChanged += (_, _) => OnLanguageChanged();
+        _localization.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(ILocalizationService.AvailableLanguages)) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                RebuildLanguageChoices();
+                OnPropertyChanged(nameof(ShowLanguagePicker));
+            });
+        };
+    }
+
+    partial void OnDownloadTranslationUpdatesChanged(bool value)
+    {
+        if (_suppressSettingsSave) return;
+        _launcherConfigService.Config.DownloadTranslationUpdates = value;
+        _launcherConfigService.Save();
+
+        // Off drops the downloaded texts at once. On fetches them now rather than at the next start.
+        _translationUpdates.ApplyCached();
+        _localization.SetLanguage(_launcherConfigService.Config.Language);
+        if (value) _ = UpdateTranslationsAsync();
+    }
+
+    private async Task UpdateTranslationsAsync()
+    {
+        try
+        {
+            await Task.Run(() => _translationUpdates.UpdateAsync());
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Updating the translations failed.", ex);
+        }
     }
 
     private void SyncDownloadSettings()
@@ -622,7 +661,20 @@ public partial class SettingsTabViewModel : ViewModelBase
             ButtonEnum.YesNo, windowStartupLocation: WindowStartupLocation.CenterOwner);
         if (result != ButtonResult.Yes) return;
 
-        _ksp2InstallService.RemoveInstall(row.Id);
+        await RemoveProfileAsync(row.Id);
+    }
+
+    private async Task RemoveProfileAsync(Guid id)
+    {
+        try
+        {
+            _ksp2InstallService.RemoveInstall(id);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Error.Title"], ex.Message,
+                windowStartupLocation: WindowStartupLocation.CenterOwner);
+        }
     }
 
     [RelayCommand]
@@ -741,7 +793,7 @@ public partial class SettingsTabViewModel : ViewModelBase
                 if (await ConfirmAsync(_localization["Settings.UninstallKsp2.Missing.Title"],
                         _localization.Format("Settings.UninstallKsp2.Missing.Message", row.Name)))
                 {
-                    _ksp2InstallService.RemoveInstall(row.Id);
+                    await RemoveProfileAsync(row.Id);
                 }
                 return;
 
@@ -763,7 +815,7 @@ public partial class SettingsTabViewModel : ViewModelBase
                         _localization.Format("Settings.UninstallKsp2.SteamFailed", ex.Message), windowStartupLocation: WindowStartupLocation.CenterOwner);
                     return;
                 }
-                _ksp2InstallService.RemoveInstall(row.Id);
+                await RemoveProfileAsync(row.Id);
                 return;
         }
 

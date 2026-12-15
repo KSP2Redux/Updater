@@ -84,7 +84,7 @@ public partial class MainWindow : Window
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         SaveWindowPlacement();
-        if (e.CloseReason == WindowCloseReason.OSShutdown || DataContext is not MainWindowViewModel { HomeTab.IsOperationRunning: true } viewModel) return;
+        if (e.CloseReason == WindowCloseReason.OSShutdown || DataContext is not MainWindowViewModel { HomeTab.BlocksClosing: true } viewModel) return;
         e.Cancel = true;
         _ = viewModel.HomeTab.ExplainCloseWhileBusyAsync();
     }
