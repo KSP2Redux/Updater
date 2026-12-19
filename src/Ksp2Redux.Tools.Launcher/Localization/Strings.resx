@@ -84,8 +84,8 @@ https://ksp2redux.org</value>
     <comment>Shown in the about box in place of the version number when it cannot be read.</comment>
   </data>
   <data name="App.AlreadyRunning" xml:space="preserve">
-    <value>KSP2 Redux is already running. Switch to its window, or close it before starting it again.</value>
-    <comment>Shown when the launcher is started while another copy of it is still open, before its window appears.</comment>
+    <value>KSP2 Redux is already running. Switch to the open launcher or wait for the command-line operation to finish, then try again.</value>
+    <comment>Shown before opening a second launcher while the GUI or a command-line writer is active.</comment>
   </data>
   <!-- Main window -->
   <data name="Tab.Home" xml:space="preserve">

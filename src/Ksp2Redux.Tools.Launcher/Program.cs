@@ -40,7 +40,6 @@ sealed class Program
     /// </summary>
     public static string RenderingFlags => GetRenderingFlags(_softwareRendering, _noComposition);
 
-    private static bool _isUpdateStep;
     private static bool _softwareRendering;
     private static bool _noComposition;
 
@@ -72,9 +71,8 @@ sealed class Program
             if (e.IsTerminating && e.ExceptionObject is Exception ex) ReportCrash(ex);
         };
 
-        Parser.Default.ParseArguments<Options>(args).WithParsed(options =>
+        static void ApplyOptions(Options options)
         {
-            _isUpdateStep = options.ParentProcessId is not null;
             _softwareRendering = options.SoftwareRendering;
             _noComposition = options.NoComposition;
             if (options.Executable is not null || options.PreviousExecutablePath is not null)
@@ -143,15 +141,21 @@ sealed class Program
                     PartialUpdate = true;
                 }
             }
-        });
+        }
+
         try
         {
-            // A launcher started by a self-update replaces the one that started it, which may not have exited yet.
-            if (!LauncherInstance.MarkRunning() && !_isUpdateStep)
+            var parsed = Parser.Default.ParseArguments<Options>(args);
+            var options = (parsed as Parsed<Options>)?.Value;
+            // Retain the original launcher's marker before the update step can terminate its parent.
+            using var reservation = LauncherInstance.TryReserve(options?.ParentProcessId,
+                options?.Executable ?? options?.PreviousExecutablePath);
+            if (reservation is null)
             {
                 ReportAlreadyRunning();
                 return;
             }
+            parsed.WithParsed(ApplyOptions);
             var builder = BuildAvaloniaApp();
             if (CreateWin32Options(_softwareRendering, _noComposition) is { } win32Options)
             {
