@@ -327,6 +327,47 @@ public class LegacyInstallationBoundaryTest
         AssertUnchanged(fileSystem, before);
     }
 
+    [TestCase("KSP2 Redux.app", true)]
+    [TestCase("KSP2 Redux.app", false)]
+    [TestCase("Renamed.APP", false)]
+    public async Task BundledMacCliCannotChangeMembersOfTheSignedLauncher(string app, bool update)
+    {
+        var harness = new CliCommandHarness();
+        harness.OperatingSystem.Setup(os => os.IsMacOS()).Returns(true);
+        string folder = $@"C:\Applications\{app}\Contents\MacOS";
+        harness.FileSystem.Directory.CreateDirectory(folder);
+        string executable = harness.FileSystem.Path.Combine(folder, "redux-launcher-cli");
+        string previous = executable + SelfUpdateCommand.SUPERSEDED_SUFFIX;
+        harness.Environment.ProcessPath = executable;
+        harness.FileSystem.File.WriteAllText(executable, "bundled CLI");
+        harness.FileSystem.File.WriteAllText(previous, "unrelated sibling");
+        // A refusal must happen before trying to construct a network release client.
+        harness.Context.ConfigService.Config.LauncherRepo = "invalid";
+
+        int exit = update
+            ? await new SelfUpdateCommand().RunWithContextAsync(harness.Context, new SelfUpdateSettings { AssumeYes = true })
+            : await new SelfUninstallCommand().RunWithContextAsync(harness.Context, new SelfUninstallSettings { AssumeYes = true });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.SELF_UPDATE_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("KSP2 Redux.app"));
+        Assert.That(harness.FileSystem.File.ReadAllText(executable), Is.EqualTo("bundled CLI"));
+        Assert.That(harness.FileSystem.File.ReadAllText(previous), Is.EqualTo("unrelated sibling"));
+    }
+
+    [Test]
+    public async Task StandaloneMacCliCanRemoveItsOwnBinary()
+    {
+        var harness = new CliCommandHarness();
+        harness.OperatingSystem.Setup(os => os.IsMacOS()).Returns(true);
+        string executable = @"C:\Tools\redux-launcher-cli";
+        harness.Environment.ProcessPath = executable;
+        harness.FileSystem.Directory.CreateDirectory(@"C:\Tools");
+        harness.FileSystem.File.WriteAllText(executable, "CLI");
+        int exit = await new SelfUninstallCommand().RunWithContextAsync(harness.Context, new SelfUninstallSettings { AssumeYes = true });
+        Assert.That(exit, Is.EqualTo(ExitCode.SUCCESS));
+        Assert.That(harness.FileSystem.File.Exists(executable), Is.False);
+    }
+
     /// <summary>
     /// Self-update checks every configured identity while preserving superseded binaries.
     /// </summary>

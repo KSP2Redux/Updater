@@ -30,6 +30,10 @@ public sealed class SelfUninstallCommand : ReduxCommand<SelfUninstallSettings>
                 "Could not work out which file is running, so there is nothing to remove."));
         }
 
+        if (context.IsBundledMacCli)
+            return Task.FromResult(context.Output.Fail(ExitCode.SELF_UPDATE_FAILED,
+                "This CLI is part of KSP2 Redux.app. Removing it separately would invalidate the app signature."));
+
         var directory = context.FileSystem.Path.GetDirectoryName(executable) ?? "";
 
         var answer = CliConfirm.Ask(
