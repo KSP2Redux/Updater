@@ -329,8 +329,8 @@ https://ksp2redux.org</value>
     <comment>Label of a check box, shown only on Apple Silicon Macs. When ticked, the native Mac version of the game starts instead of the Windows version through Wine.</comment>
   </data>
   <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
-    <value>Start the native Mac app (KSP2.app) in the install folder instead of running KSP2_x64.exe through Wine. Saves are kept apart: the native app stores them in your Library folder, Wine in its own prefix.</value>
-    <comment>Tooltip of the Launch natively label. KSP2.app and KSP2_x64.exe are file names, Wine and Library are names.</comment>
+    <value>Start KSP2.app on this Mac. Turn this off to use Wine. The native game and Wine use separate saves and backups. Switching leaves both folders intact.</value>
+    <comment>Tooltip of the Launch natively label. KSP2.app is a file name and Wine is a product name.</comment>
   </data>
   <data name="Settings.LaunchViaSteam.Tooltip" xml:space="preserve">
     <value>Start KSP2 through the Steam client instead of running KSP2_x64.exe directly.</value>
@@ -349,7 +349,7 @@ https://ksp2redux.org</value>
     <comment>Label of the text box with extra command line arguments for the game.</comment>
   </data>
   <data name="Settings.LaunchArguments.Tooltip" xml:space="preserve">
-    <value>Arguments passed to KSP2_x64.exe on launch. Ignored when 'Launch via Steam' is enabled.</value>
+    <value>Arguments passed to the game on launch. Ignored when 'Launch via Steam' is enabled.</value>
     <comment>Tooltip of the Launch arguments label. 'Launch via Steam' is the label of another setting on the same page, use the same wording.</comment>
   </data>
   <data name="Settings.DisableGfxJobs.Label" xml:space="preserve">
@@ -425,8 +425,8 @@ https://ksp2redux.org</value>
     <comment>Button that opens the folder where KSP2 keeps its saves and settings.</comment>
   </data>
   <data name="Settings.OpenGameDataFolder.Tooltip" xml:space="preserve">
-    <value>Open the folder KSP2 keeps its saves, settings and its own Player.log in.</value>
-    <comment>Tooltip of the Open Game Data Folder button. Player.log is a file name.</comment>
+    <value>Open the folder where the selected game keeps its saves and settings.</value>
+    <comment>Tooltip of the Open Game Data Folder button.</comment>
   </data>
   <data name="Settings.CopyDiagnosticInfo" xml:space="preserve">
     <value>Copy Diagnostic Info</value>
@@ -1110,13 +1110,13 @@ It may have been moved, removed, or blocked by antivirus software.</value>
     <comment>Message box text, two lines. {0} = the reason, in English.</comment>
   </data>
   <data name="Home.LaunchFailed.NoNativeApp" xml:space="preserve">
-    <value>This install has no native Mac app (KSP2.app).
-Turn off Launch natively in Settings to start the game through Wine.</value>
+    <value>This install has no usable native Mac app (KSP2.app).
+Repair the install or turn off Launch natively in Settings to start through Wine. Wine uses a separate save folder.</value>
     <comment>Message box text on a Mac, two lines. KSP2.app is a file name. Launch natively is the label of the setting.</comment>
   </data>
   <data name="Home.LaunchFailed.NoRuntime" xml:space="preserve">
-    <value>KSP2 needs a Windows compatibility runtime to run on a Mac, and none was found.
-Use the macOS download of the launcher, which includes one, or install CrossOver.</value>
+    <value>To run the Windows version, use the macOS launcher with Wine included or install CrossOver.
+If this install includes KSP2.app, you can turn on Launch natively in Settings. The native game uses a separate save folder.</value>
     <comment>Message box text on a Mac, two lines. CrossOver is a product name.</comment>
   </data>
   <data name="Home.LaunchFailed.Wine" xml:space="preserve">
@@ -2103,6 +2103,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.Cleanup.ProfileBusy" xml:space="preserve">
     <value>The launcher is cleaning up a finished install. Try changing the profile after cleanup finishes.</value>
     <comment>Error when editing an installation profile while the launcher is cleaning up the completed installation.</comment>
+  </data>
+  <data name="Install.Error.MacStorageGroup" xml:space="preserve">
+    <value>The game and its recovery folder must be on the same APFS volume and share the same group. Choose a game folder that inherits its parent folder’s group.</value>
+    <comment>Shown before installing when macOS cannot preserve file ownership during recovery.</comment>
   </data>
   <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
     <value>KSP2 is running or the launcher can’t confirm that it has closed. Close the game and retry. Your installation and recovery files were preserved.</value>

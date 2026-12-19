@@ -160,8 +160,13 @@ public partial class FullSourcePreparationService
                 string parent = _fs.Path.GetDirectoryName(path)!;
                 if (_os.IsNativeMacOS())
                     RequireLegacyStageMount(parent, path);
-                using var input = OpenLegacyStageInput(parent, path);
+                using var handle = _os.IsNativeMacOS()
+                    ? _fs.File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+                using var input = handle is null ? OpenLegacyStageInput(parent, path)
+                    : _fs.FileStream.New(handle, FileAccess.Read, 64 * 1024, false);
                 _archive.VerifyAsync(input, stock, ct).GetAwaiter().GetResult();
+                if (handle is not null)
+                    StockArchive.RequireLinuxFileIdentity(handle, path);
                 var current = StockArchive.LinuxIdentity(path);
                 if (current.Inode != original.Inode || current.Mount != original.Mount ||
                     current.DeviceMajor != original.DeviceMajor || current.DeviceMinor != original.DeviceMinor)

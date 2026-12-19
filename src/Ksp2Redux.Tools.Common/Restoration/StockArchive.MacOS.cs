@@ -42,6 +42,19 @@ public partial class StockArchive
     [DllImport("libc", EntryPoint = "pathconf", SetLastError = true)]
     private static safe extern nint MacPathConfiguration([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int name);
 
+    // The system temp path may use /var or /tmp aliases. Follow them only for
+    // this read-only estimate. The installation still needs a canonical identity.
+    internal static bool MacTempSharesVolume(string temp, string install)
+    {
+        if (MacPathFileSystemStatus(temp, out var volume) != 0)
+            throw LinuxFailure("read temporary storage volume", temp);
+        return volume.FileSystemIdentity == MacIdentity(install).Mount;
+    }
+
+    [DllImport("libc", EntryPoint = "statfs", SetLastError = true)]
+    private static safe extern int MacPathFileSystemStatus([MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        out MacFileSystemStatus result);
+
     // Offsets are pinned from the arm64 macOS SDK headers sys/stat.h and sys/mount.h.
     [StructLayout(LayoutKind.Explicit, Size = 144)]
     private struct MacStatus

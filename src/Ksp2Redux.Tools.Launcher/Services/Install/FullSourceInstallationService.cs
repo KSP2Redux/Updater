@@ -898,6 +898,19 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         if (configured is null)
             throw new InvalidDataException("The installation identity is no longer configured.");
         ValidateExpectedRoot(Root(configured), root);
+        CheckMacTransactionStorage(entry);
+    }
+
+    // APFS creates the transaction as a sibling of the game. A folder moved from
+    // another group cannot safely receive its files. Check before removing a legacy game.
+    private void CheckMacTransactionStorage(Ksp2InstallEntry entry)
+    {
+        if (!_os.IsNativeMacOS() || _fs is not RealFileSystem)
+            return;
+        string storage = StorageRoot(entry);
+        string parent = _fs.Directory.Exists(storage) ? storage : _fs.Path.GetDirectoryName(storage)!;
+        if (!StockArchive.CanRenameOnLinux(Root(entry), parent, requireSameGroup: true))
+            throw Loc.Message("Install.Error.MacStorageGroup").ToException(message => new InvalidDataException(message));
     }
 
     private Catalog Publish(Ksp2InstallEntry entry, Catalog catalog, Operation operation, InstallTransactionResult result)
@@ -1270,6 +1283,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         StockBaselineManifest target, CancellationToken ct)
     {
         Ksp2InstallEntry entry = Entry(id, expectedRoot);
+        CheckMacTransactionStorage(entry);
         string root = Root(entry);
         bool portableLinuxRelease = _os.IsNativeUnix() && !target.HasUnixMetadata;
         if (portableLinuxRelease)
