@@ -259,7 +259,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
     }
 
-    private Catalog? EnsureReadyLocked(Ksp2InstallEntry entry)
+    private Catalog? EnsureReadyLocked(Ksp2InstallEntry entry, bool allowMissingBackup = false)
     {
         string root = Root(entry);
         if (!Exists(HeadPath(entry)))
@@ -269,11 +269,12 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         {
             if (Exists(_fs.Path.Combine(root, ".redux-transaction.active")))
                 throw new IOException("An active transaction has no pending catalog authority. Evidence retained.");
+            catalog = FinishBackupRemoval(entry, catalog);
             ProjectIdentity(entry, catalog);
             return catalog;
         }
         FullSourceInstallationStatus? status = ReconcileLocked(entry);
-        if (status?.ArchiveFailure is { } failure)
+        if (status?.ArchiveFailure is { } failure && (!allowMissingBackup || Exists(At(root, "uninstall.zip"))))
             throw Loc.Message("Install.Backup.RecoveryNeedsAttention").ToException(message => new IOException(message, failure));
         return ReadCatalog(entry) ?? throw new InvalidDataException("The full-source catalog is absent.");
     }
@@ -498,7 +499,14 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         bool omitBackup = !entry.KeepStockBackup;
         string? archiveSource = stock?.SourceRoot;
         if (!omitBackup && catalog.Archive is null && archiveSource is null && catalog.ExistingBackup is null)
-            archiveSource = RequireStockFolder(entry, catalog, ct);
+        {
+            // A cancelled first backup leaves a catalog but no release. The live tree was checked
+            // against ownership above. Verify the complete stock contract if it also covers unowned files.
+            bool verifiedStock = catalog.Release is null &&
+                (catalog.Ownership.AsSpan().SequenceEqual(catalog.Stock) ||
+                 TryVerifyRestoredStock(catalog, current, Manifest(catalog.Stock), ct) is not null);
+            archiveSource = verifiedStock ? catalog.InstallRoot : RequireStockFolder(entry, catalog, ct);
+        }
         string sourceParent = StorageRoot(entry);
         if (!Exists(sourceParent))
             sourceParent = _fs.Path.GetDirectoryName(sourceParent)!;
@@ -591,7 +599,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             throw Loc.Message("Install.Backup.RestoreRequiresVerified").ToException(message => new IOException(message, archiveFailure));
         StockBaselineManifest current = Manifest(catalog.Ownership);
         StockBaselineManifest stock = Manifest(catalog.Stock);
-        StockBaselineManifest? restored = catalog.Release is null ? null : TryVerifyRestoredStock(catalog, current, stock, ct);
+        StockBaselineManifest? restored = catalog.Release is not null || !hasBackup
+            ? TryVerifyRestoredStock(catalog, current, stock, ct)
+            : null;
         string? externalStock = null;
         string[]? existingStockPaths = null;
         if (restored is null)
@@ -600,6 +610,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 externalStock = RequireStockFolder(entry, catalog, ct);
             if (CanRetirePayloads && status.ArchiveFailure is null)
                 RetireCompletedPayloadsLocked(entry, ct);
+            else if (CanRetirePayloads && externalStock is not null)
+                RetirePreparingSourcesLocked(entry, catalog, ct);
             catalog = ReadCatalog(entry)!;
             VerifyTree(Root(entry), current, ct);
             existingStockPaths = VerifyCollisions(catalog, current, stock, ct, restoringStock: true);
@@ -957,7 +969,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private Exception? ArchiveHealth(Catalog catalog)
     {
         if (catalog.Archive is not { } archive)
-            return catalog.BackupOmitted ? null : new IOException("The complete original stock archive has not yet been published.");
+        {
+            // Before the first release and ZIP publication there is no archive to recover.
+            if (catalog.BackupOmitted || (catalog.Release is null && catalog.ExistingBackup is null &&
+                !Exists(At(catalog.InstallRoot, "uninstall.zip"))))
+                return null;
+            return new IOException("The complete original stock archive has not yet been published.");
+        }
         try
         {
             _engine.ValidateControlledPath(archive.Path);

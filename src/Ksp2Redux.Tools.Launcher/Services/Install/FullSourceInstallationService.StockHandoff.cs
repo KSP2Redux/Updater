@@ -47,7 +47,9 @@ public partial class FullSourceInstallationService
         Ksp2InstallEntry entry = Entry(installationId, expectedInstallRoot);
         using FileSystemStream lease = Lock(entry);
         EnsureMutationAllowed(entry);
-        Catalog catalog = EnsureReadyLocked(entry) ?? throw new InvalidDataException("The installation has no full-source catalog.");
+        // A retried external restore can supply the original game even when the pinned ZIP is missing.
+        Catalog catalog = EnsureReadyLocked(entry, allowMissingBackup: true)
+            ?? throw new InvalidDataException("The installation has no full-source catalog.");
         if (catalog.Release is not null || catalog.LastResult != InstallTransactionResult.Committed)
         {
             await UninstallLockedAsync(entry, log, ct);
@@ -184,7 +186,7 @@ public partial class FullSourceInstallationService
         if (!_configuration.TrySave())
             throw Loc.Message("Install.Restore.SaveStockSettingsFailed").ToException(message => new IOException(message));
 
-        if (archiveInGame && CanRetirePayloads && RetireCompletedPayloadsLocked(entry, ct))
+        if ((archive is null || archiveInGame) && CanRetirePayloads && RetireCompletedPayloadsLocked(entry, ct))
             catalog = catalog with { RetentionPolicy = RETENTION };
 
         EnsureMutationAllowed(entry);

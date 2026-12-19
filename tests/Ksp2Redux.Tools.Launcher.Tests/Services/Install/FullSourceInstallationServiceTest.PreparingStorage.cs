@@ -8,6 +8,42 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourceInstallationServiceTest
 {
+    /// <summary>An interrupted external restore retires only independently verified original game files.</summary>
+    /// <param name="changed">Whether a staged file was replaced after the interruption.</param>
+    /// <param name="committed">Whether the original game was already published.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public async Task InterruptedExternalRestore_RetiresOnlyVerifiedStock(bool changed, bool committed)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        await Apply(fixture);
+        var interrupted = fixture.Service(committed ? (step, after) =>
+        {
+            if (step == "catalog-ownership:publish" && after)
+                throw new IOException("Interrupted after stock publication.");
+        } : InterruptBeforeReady);
+        await Assert.ThrowsAsync<IOException>(() =>
+            interrupted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        string storage = At(fixture.Fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        string staged = fixture.Fs.Directory.EnumerateDirectories(storage, "*-source").Single();
+        if (changed)
+            Put(fixture.Fs, staged, BUNDLE, USER_BYTES);
+
+        var restarted = fixture.Service();
+        Generation(fixture, await restarted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        Assert.That(restarted.HasCatalog(fixture.Install), Is.False);
+        Assert.That(fixture.Fs.Directory.Exists(staged), Is.EqualTo(changed));
+        if (changed)
+        {
+            Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, staged, BUNDLE)), Is.EqualTo(USER_BYTES));
+            Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, staged, Ksp2Install.KSP2_EXE_NAME)), Is.True);
+        }
+    }
+
     [Test, Platform("Win")]
     public async Task WindowsPreparationRollbackRetiresItsVerifiedSource()
     {

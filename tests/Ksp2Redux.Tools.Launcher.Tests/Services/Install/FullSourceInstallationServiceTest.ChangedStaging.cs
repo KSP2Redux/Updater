@@ -1,12 +1,72 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourceInstallationServiceTest
 {
+    /// <summary>Retry and uninstall can use the verified live stock when the first backup never started.</summary>
+    /// <param name="cancel">Whether cancellation or process loss interrupted the backup.</param>
+    /// <param name="uninstall">Whether the player goes back to stock instead of retrying the install.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(true, false)]
+    [TestCase(false, false)]
+    [TestCase(true, true)]
+    [TestCase(false, true)]
+    public async Task InterruptedFirstBackup_UsesVerifiedStockWithoutSecondCopy(bool cancel, bool uninstall)
+    {
+        Fixture fixture = Create();
+        var interrupted = fixture.Service((step, after) =>
+        {
+            if (step != "archive-create" || after)
+                return;
+            if (cancel)
+                throw new OperationCanceledException();
+            throw new IOException("Stopped before archive creation.");
+        });
+        if (cancel)
+            await Assert.ThrowsAsync<OperationCanceledException>(() => Apply(fixture, interrupted));
+        else
+            await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted));
+        var restarted = fixture.Service();
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        restarted.EnsureReady(fixture.Install);
+        Assert.That(restarted.GetPublishedIdentity(fixture.Entry.Id), Is.Null);
+        if (uninstall)
+        {
+            var restored = await restarted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+            Assert.That(restored.Generation.ToJson(), Is.EqualTo(fixture.Stock.Stock.ToJson()));
+            Assert.That(restarted.HasCatalog(fixture.Install), Is.False);
+            Generation(fixture, restored);
+        }
+        else
+        {
+            Generation(fixture, await Apply(fixture, restarted, initial: false));
+            await new StockArchive(fixture.Fs, new ZipFileService(fixture.Fs)).VerifyAsync(fixture.Archive, fixture.Stock.Stock);
+        }
+    }
+
+    /// <summary>Never adopt a changed live file as the original stock on retry.</summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task InterruptedFirstBackup_RejectsChangedLiveStock()
+    {
+        Fixture fixture = Create();
+        var interrupted = fixture.Service((step, after) =>
+        {
+            if (step == "archive-create" && !after)
+                throw new OperationCanceledException();
+        });
+        await Assert.ThrowsAsync<OperationCanceledException>(() => Apply(fixture, interrupted));
+        Put(fixture.Fs, fixture.Install, BUNDLE, USER_BYTES);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Apply(fixture, initial: false));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo(USER_BYTES));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task UpdateWithoutPermanentBackupRecoversPreviousGeneration(bool interrupt)

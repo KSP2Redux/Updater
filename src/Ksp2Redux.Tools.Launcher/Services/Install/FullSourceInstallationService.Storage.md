@@ -81,6 +81,17 @@ Original stock identity and the complete stock contract remain fixed. Each opera
 another stock-sized archive scan. Apply/recovery/uninstall retain their existing
 independent archive-health checks.
 
+After an interrupted change to the backup preference, readiness and startup cleanup
+finish removing the pinned archive before saving retirement authority. A changed ZIP
+blocks removal. Older receipts may still include the cleared `BackupToRemove` pin.
+Only a valid archive reference can reproduce that field for the exact receipt
+comparison. It grants no authority over a file in the game folder.
+
+If the first backup never completed and no release was published, retry and
+uninstall can use the live game once it matches the complete original stock
+contract. A missing archive from a published release still requires verified
+recovery material.
+
 New heads use `retain-contracts-v1`. A legacy `retain-all-v1` head remains readable
 and is durably transitioned under the lease before retirement authority is saved.
 Pending legacy operations are reconciled with their original bytes before this
@@ -120,10 +131,11 @@ authority witnesses that absence before the engine creates retirement metadata. 
 original pinned plan is retained without inventing an engine journal.
 
 Only the transaction bound by the current head can newly acquire terminal retirement
-authority. On Windows, cleanup also checks preparation-only sources, including sources
-from earlier attempts. The source must have a matching release operation and contract,
-and the catalog must have no pending operation, active engine marker or work directory
-for the candidate. Each remaining entry must match the source contract. A separate
+authority. On Windows and Linux, cleanup also checks preparation-only sources,
+including sources from earlier attempts. The journal must identify a verified
+release or an external restore matching the full stock contract. No pending operation,
+active engine marker or work directory for the candidate may exist. Each remaining
+entry must match the source contract. A separate
 receipt closes this authority before the empty source directory is removed. Unexplained
 payloads remain for review. Future ordinary apply/uninstall operations finish eligible
 preceding terminal retirement before replacing that head. Explicit repair preserves the
