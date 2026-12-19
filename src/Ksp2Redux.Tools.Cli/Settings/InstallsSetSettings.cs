@@ -55,6 +55,6 @@ public sealed class InstallsSetSettings : InstallsTargetSettings
     public string? KeepStockBackup { get; init; }
 
     [CommandOption("--stock-source <FOLDER>")]
-    [Description("Folder containing original KSP2 files for Omni repair or updates.")]
+    [Description("Separate folder with original KSP2 files for repair, updates, downgrades or uninstall.")]
     public string? StockSource { get; init; }
 }

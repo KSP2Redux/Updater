@@ -95,7 +95,13 @@ Close the game first. Keep the original game backup if you plan to switch back.
 For a downgrade from Omni the launcher downloads the patches, restores the original
 game, then applies the older release. If the backup is missing or disabled, you may
 need an unmodified copy from the same store. Point the launcher at a separate game
-folder, or verify the original installation through the store.
+folder when prompted. In the CLI, use the profile name or ID from `installs show`
+and the folder containing the original `KSP2_x64.exe`, then retry the install.
+
+```sh
+redux-launcher-cli installs set Testing --stock-source "/path/to/original/Kerbal Space Program 2"
+redux-launcher-cli install 106488 --channel snapshot --install Testing
+```
 
 The launcher keeps your settings and mods. Older builds may be incompatible with
 newer saves and mods, so keep a separate copy of saves you want to use again.
@@ -202,7 +208,7 @@ command line tool when they wanted the launcher.
 
 Publishing to winget is a separate manual step, see `packaging/winget`.
 
-It is a cross-platform application with releases currently being made for Windows and Linux (untested). Please report any problems with running the application in
+Please report problems with the launcher in
 [Issues](https://github.com/KSP2Redux/Updater/issues) or in the [KSP2 Redux Discord server](https://discord.gg/ksp2redux).
 
 ## KSP2 Redux
