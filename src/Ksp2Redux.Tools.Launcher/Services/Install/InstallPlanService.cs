@@ -207,7 +207,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                         }
                         catch (Exception failure)
                         {
-                            failure.Data[FullSourceInstallationService.LEGACY_UPGRADE_GUIDANCE] = true;
+                            failure.Data[FullSourceInstallationService.RECOVERY_GUIDANCE] = true;
                             log(Loc.Message("Install.LegacyStillInstalled"));
                             throw;
                         }

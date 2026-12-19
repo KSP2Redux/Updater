@@ -353,10 +353,10 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             {
                 // The final space check can also fail. The UI would otherwise report an untouched game.
                 var wrapped = failure.ToLogMessage().ToException(message => new IOException(message, failure));
-                wrapped.Data[LEGACY_UPGRADE_GUIDANCE] = true;
+                wrapped.Data[RECOVERY_GUIDANCE] = true;
                 throw wrapped;
             }
-            failure.Data[LEGACY_UPGRADE_GUIDANCE] = true;
+            failure.Data[RECOVERY_GUIDANCE] = true;
             throw;
         }
     }
@@ -883,13 +883,16 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
 
     private void EnsureMutationAllowed(Ksp2InstallEntry entry)
     {
+        static IOException GameInUse(LogMessage guidance) =>
+            guidance.ToException(message => new IOException(message) { Data = { [RECOVERY_GUIDANCE] = true } });
+
         string root = Root(entry);
         if (_gameProcesses.IsRunning(root))
-            throw Loc.Message("Install.Error.GameRunningOrUnknown").ToException(message => new IOException(message));
+            throw GameInUse(Loc.Message("Install.Error.GameRunningOrUnknown"));
         _fileLocks.EnsureNoFilesInUse(root, true);
         // Recheck after the file scan, which may retry a transient lock.
         if (_gameProcesses.IsRunning(root))
-            throw Loc.Message("Install.Error.GameStartedDuringCheck").ToException(message => new IOException(message));
+            throw GameInUse(Loc.Message("Install.Error.GameStartedDuringCheck"));
         Ksp2InstallEntry? configured = _configuration.Config.Ksp2Installs.SingleOrDefault(candidate => candidate.Id == entry.Id);
         if (configured is null)
             throw new InvalidDataException("The installation identity is no longer configured.");
@@ -1183,15 +1186,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private const string MANAGED_FILE_MISMATCH = "ManagedFileMismatch";
-    internal const string UNOWNED_PATH_COLLISION = "UnownedPathCollision";
-    internal const string LEGACY_UPGRADE_GUIDANCE = "LegacyUpgradeGuidance";
+    internal const string RECOVERY_GUIDANCE = "InstallRecoveryGuidance";
 
     /// <summary>Check whether an installer error already explains how to continue.</summary>
     /// <param name="failure">The installation failure.</param>
     /// <returns>True if the launcher should omit generic reinstallation advice, false otherwise.</returns>
     public static bool HasRecoveryGuidance(Exception failure) =>
-        failure.Data[UNOWNED_PATH_COLLISION] is true || failure.Data[LEGACY_UPGRADE_GUIDANCE] is true ||
-        failure.Data["MissingStockSource"] is Guid;
+        failure.Data[RECOVERY_GUIDANCE] is true || failure.Data["MissingStockSource"] is Guid;
 
     internal static InvalidDataException ManagedFileMismatch(string message)
     {
@@ -1366,7 +1367,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             var report = new LogMessage(string.Join("\n\n", messages.Select(m => m.English)),
                 string.Join("\n\n", messages.Select(m => m.Localized)));
             var failure = report.ToException(message => new InvalidDataException(message));
-            failure.Data[UNOWNED_PATH_COLLISION] = true;
+            failure.Data[RECOVERY_GUIDANCE] = true;
             throw failure;
         }
         return existingStockPaths;

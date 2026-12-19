@@ -1020,6 +1020,12 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
     <value>変更対象のインストール先とは別の、既存のローカルフォルダを選んでください。ドライブのルート、ネットワーク共有、リンク先のフォルダは使用できません。</value>
   </data>
+  <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
+    <value>KSP2が実行中か、終了したことをランチャーが確認できません。ゲームを終了してからもう一度お試しください。ゲームと復元用のファイルは保持されています。</value>
+  </data>
+  <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
+    <value>ゲームファイルの確認中にKSP2が起動しました。ゲームを終了してからもう一度お試しください。ゲームと復元用のファイルは保持されています。</value>
+  </data>
   <data name="Install.Uninstalling" xml:space="preserve">
     <value>KSP2 Redux をアンインストールしています</value>
   </data>

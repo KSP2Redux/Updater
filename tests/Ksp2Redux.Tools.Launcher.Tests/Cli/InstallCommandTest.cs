@@ -151,13 +151,12 @@ public class InstallCommandTest
             Does.Contain("Epic").And.Contain($"installs set {id} --stock-source").And.Not.Contain("Steam"));
     }
 
-    [TestCase("UnownedPathCollision")]
-    [TestCase("LegacyUpgradeGuidance")]
-    public async Task ApplyWithRecoveryInstructions_DoesNotSuggestReinstalling(string marker)
+    [Test]
+    public async Task ApplyWithRecoveryInstructions_DoesNotSuggestReinstalling()
     {
         var harness = WithInstall();
         var conflict = new InvalidDataException("Move the conflicting file aside and retry.");
-        conflict.Data[marker] = true;
+        conflict.Data[FullSourceInstallationService.RECOVERY_GUIDANCE] = true;
         harness.InstallPlan.Setup(Apply).ThrowsAsync(conflict);
 
         int exit = await InstallPatch(harness);

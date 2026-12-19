@@ -2092,11 +2092,11 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Error when editing an installation profile while the launcher is cleaning up the completed installation.</comment>
   </data>
   <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
-    <value>KSP2 is running from the intended installation or its process identity cannot be inspected. Close the game before changing or recovering this installation. Installation and recovery evidence were preserved.</value>
+    <value>KSP2 is running or the launcher can’t confirm that it has closed. Close the game and retry. Your installation and recovery files were preserved.</value>
     <comment>Installation is blocked when a running game may be using files from the affected installation.</comment>
   </data>
   <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
-    <value>KSP2 started while installation file use was being checked. Installation and recovery evidence were preserved.</value>
+    <value>KSP2 started while the launcher was checking the game files. Close the game and retry. Your installation and recovery files were preserved.</value>
     <comment>Installation is stopped because the game started during the check for open files.</comment>
   </data>
   <data name="Install.FirstConversion.RequiresVerifiedStock" xml:space="preserve">
