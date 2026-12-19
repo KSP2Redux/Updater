@@ -1128,6 +1128,14 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
 
     private const string MANAGED_FILE_MISMATCH = "ManagedFileMismatch";
     internal const string UNOWNED_PATH_COLLISION = "UnownedPathCollision";
+    internal const string LEGACY_UPGRADE_GUIDANCE = "LegacyUpgradeGuidance";
+
+    /// <summary>Check whether an installer error already explains how to continue.</summary>
+    /// <param name="failure">The installation failure.</param>
+    /// <returns>True if the launcher should omit generic reinstallation advice, false otherwise.</returns>
+    public static bool HasRecoveryGuidance(Exception failure) =>
+        failure.Data[UNOWNED_PATH_COLLISION] is true || failure.Data[LEGACY_UPGRADE_GUIDANCE] is true ||
+        failure.Data["MissingStockSource"] is Guid;
 
     internal static InvalidDataException ManagedFileMismatch(string message)
     {

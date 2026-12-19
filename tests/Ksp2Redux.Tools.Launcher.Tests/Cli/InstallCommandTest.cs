@@ -150,4 +150,19 @@ public class InstallCommandTest
         Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
         Assert.That(harness.Json.GetProperty("error").GetString(), Does.StartWith("Boom.").And.Contain("invalid state"));
     }
+
+    [TestCase("UnownedPathCollision")]
+    [TestCase("LegacyUpgradeGuidance")]
+    public async Task ApplyWithRecoveryInstructions_DoesNotSuggestReinstalling(string marker)
+    {
+        var harness = WithInstall();
+        var conflict = new InvalidDataException("Move the conflicting file aside and retry.");
+        conflict.Data[marker] = true;
+        harness.InstallPlan.Setup(Apply).ThrowsAsync(conflict);
+
+        int exit = await InstallPatch(harness);
+
+        Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(), Is.EqualTo(conflict.Message));
+    }
 }
