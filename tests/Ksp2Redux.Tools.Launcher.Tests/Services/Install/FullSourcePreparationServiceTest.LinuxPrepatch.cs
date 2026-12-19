@@ -72,7 +72,10 @@ public partial class FullSourcePreparationServiceTest
             [WEM] = "released sound bank"u8.ToArray(),
             ["Redux/marker.bin"] = marker,
             [NATIVE_MAC_EXECUTABLE] = "native macOS player"u8.ToArray(),
-            ["KSP2.app/Contents/Info.plist"] = "native macOS player info"u8.ToArray()
+            ["KSP2.app/Contents/Info.plist"] = "<plist><dict><key>CFBundleExecutable</key><string>Kerbal Space Program 2</string></dict></plist>"u8.ToArray(),
+            ["KSP2.app/Contents/Resources/Data/StreamingAssets/aa/catalog.json"] = "{}"u8.ToArray(),
+            ["Redux/Addressables/StandaloneOSX/shaders.bundle"] = "mac shaders"u8.ToArray(),
+            ["Redux/Addressables/StandaloneWindows64/common.bundle"] = "shared content"u8.ToArray()
         };
         StockBaselineManifest target = PutManifest(fs, targetRoot, RELEASE_ID, targetFiles);
         var pipeline = new ReleaseRecipePipeline(fs);
@@ -256,7 +259,7 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
     }
 
-    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux")]
+    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_RestartRetiresOnlyVerifiedAbandonedBackupsAsync(bool changed, bool interruptedTarget)
     {
         using var native = new NativeLinuxFixture($"-backup-restart-{changed}-{interruptedTarget}");
@@ -300,7 +303,7 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fs, fixture.Install, fixture.Stock);
     }
 
-    [TestCase(true), TestCase(false), Platform("Linux")]
+    [TestCase(true), TestCase(false), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_RepairUsesSelectedArchiveOrNextValidDonorAsync(bool localBackup)
     {
         using var native = new NativeLinuxFixture($"-backup-donor-{localBackup}");
@@ -349,7 +352,7 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fs.File.ReadAllBytes(damaged), Is.EqualTo(before));
     }
 
-    [Test, Platform("Linux")]
+    [Test, Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_UnreadableDonorCannotBlockVerifiedStockFolderAsync()
     {
         using var native = new NativeLinuxFixture("-backup-donor-external");

@@ -107,6 +107,33 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
     }
 
+    [TestCase("verified", true)]
+    [TestCase("unsupported", false)]
+    [TestCase("changed", false)]
+    [TestCase("untracked", false)]
+    [TestCase("missing-stock-modes", false)]
+    public async Task MacCleanup_RetiresOnlyVerifiedOwnedStages(string state, bool retire)
+    {
+        Fixture fixture = Create();
+        fixture.Os.Setup(os => os.IsWindows()).Returns(false);
+        fixture.Os.Setup(os => os.IsMacOS()).Returns(true);
+        fixture.Os.Setup(os => os.IsNativeMacOS()).Returns(state != "unsupported");
+        string stages = At(fixture.Fs, fixture.Storage, "full-source-preparation-v1/stages");
+        string stage = At(fixture.Fs, stages, Guid.NewGuid().ToString("N"));
+        string receipt = stage + ".stage-v1";
+        CopyTree(fixture.Fs, At(fixture.Fs, fixture.Root, "frozen-target"), stage, fixture.Target);
+        if (state != "untracked")
+            WriteStageReceipt(fixture, receipt, fixture.Target.ToJson(), state == "missing-stock-modes" ? fixture.Stock.ToJson() : null);
+        if (state == "changed")
+            fixture.Fs.File.WriteAllText(At(fixture.Fs, stage, WEM), "changed");
+
+        await fixture.Preparation.SweepAbandonedStagesAsync();
+
+        Assert.That(fixture.Fs.Directory.Exists(stage), Is.EqualTo(!retire));
+        Assert.That(fixture.Fs.File.Exists(receipt), Is.EqualTo(!retire && state != "untracked"));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+    }
+
     [TestCase("active")]
     [TestCase("abandoned")]
     [TestCase("partial")]

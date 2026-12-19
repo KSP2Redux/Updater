@@ -25,12 +25,15 @@ public partial class FullSourceInstallationServiceTest
     [TestCase(false, ReleaseChannels.SNAPSHOT)]
     [TestCase(true, ReleaseChannels.SNAPSHOT)]
     [TestCase(false, ReleaseChannels.SNAPSHOT, true)]
-    [Platform("Win,Linux")]
+    [Platform("Win,Linux,MacOsX")]
     public async Task NativeLegacyRoundTrip_InstallsBeforeUpgradeAndAfterStockHandoffAsync(bool removeBackup, string channel,
         bool cancelDowngrade = false)
     {
         var fs = new RealFileSystem();
-        string root = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-legacy-roundtrip-{Guid.NewGuid():N}");
+        string temp = fs.Path.GetTempPath();
+        if (OperatingSystem.IsMacOS() && temp.StartsWith("/var/", StringComparison.Ordinal))
+            temp = "/private" + temp;
+        string root = fs.Path.Combine(temp, $"redux-legacy-roundtrip-{Guid.NewGuid():N}");
         try
         {
             await VerifyLegacyRoundTripAsync(Create(fs, root), removeBackup, channel, cancelDowngrade);
@@ -394,7 +397,7 @@ public partial class FullSourceInstallationServiceTest
 
         StockBaselineManifest WithNativeModes(StockBaselineManifest manifest, string root)
         {
-            if (!OperatingSystem.IsLinux())
+            if (OperatingSystem.IsWindows())
                 return manifest;
             var files = new List<StockBaselineFile>();
             foreach (var file in manifest.Files)
