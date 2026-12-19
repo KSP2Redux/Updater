@@ -6,6 +6,7 @@ using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -34,7 +35,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     private static StringComparer PathComparer(IFileSystem fs, string root) =>
         fs.Path.DirectorySeparatorChar == '\\' ||
-        (OperatingSystem.IsMacOS() && fs is RealFileSystem && !StockArchive.MacVolumeIsCaseSensitive(root))
+        (fs is RealFileSystem && new OperatingSystemService().IsMacOS() && !StockArchive.MacVolumeIsCaseSensitive(root))
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
 
@@ -206,12 +207,13 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     internal static void ValidateRestoreTree(IFileSystem fs, string directory, string initialPrefix = "")
     {
         string streaming = fs.Path.Combine("KSP2_x64_Data", "StreamingAssets");
+        var root = fs.DirectoryInfo.New(directory);
+        RejectLink(root);
         var comparer = PathComparer(fs, directory);
-        Visit(fs.DirectoryInfo.New(directory), initialPrefix);
+        Visit(root, initialPrefix);
 
         void Visit(IDirectoryInfo folder, string prefix)
         {
-            RejectLink(folder);
             foreach (var item in folder.EnumerateFileSystemInfos())
             {
                 if (comparer.Equals(prefix, streaming) && !StreamingPurge.Contains(item.Name, comparer))
@@ -220,7 +222,10 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 {
                     string path = fs.Path.Combine(prefix, child.Name);
                     if (!ModFolders.Contains(path.Replace('\\', '/'), comparer))
+                    {
+                        RejectLink(child);
                         Visit(child, path);
+                    }
                 }
                 else
                     RejectLink(item);
