@@ -137,6 +137,8 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
         {
             context.Output.Warn("Steam cannot run KSP2 on macOS, so launching through Steam is ignored here.");
         }
+        if (graphicsJobs is not null && context.OperatingSystemService.IsMacOS() && entry.LaunchNatively)
+            context.Output.Warn("--graphics-jobs applies to Wine. The native Mac app uses its own graphics settings.");
 
         context.Output.Payload(
             new

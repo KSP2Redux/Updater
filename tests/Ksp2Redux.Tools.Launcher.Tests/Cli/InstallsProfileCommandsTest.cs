@@ -354,6 +354,20 @@ public class InstallsProfileCommandsTest
     }
 
     [Test]
+    public async Task Launch_MissingWineOffersInstalledNativePlayerWithoutAutomaticallySwitching()
+    {
+        var (harness, id) = WithProfile();
+        harness.OperatingSystem.Setup(o => o.IsMacOS()).Returns(true);
+        harness.OperatingSystem.Setup(o => o.IsNativeMacOS()).Returns(true);
+        Ksp2InstallTest.PutMacLayer(harness.FileSystem, GAME);
+        var exit = await new LaunchCommand().RunWithContextAsync(harness.Context, new LaunchSettings { NoBanner = true });
+        Assert.That(exit, Is.EqualTo(ExitCode.LAUNCH_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain($"{id} --native-launch on"));
+        Assert.That(harness.Installs.ActiveEntry!.LaunchNatively, Is.False);
+        harness.GameProcesses.VerifyNoOtherCalls();
+    }
+
+    [Test]
     public async Task Launch_OnMacOSWithoutRosetta_SaysHowToInstallIt()
     {
         // Arrange

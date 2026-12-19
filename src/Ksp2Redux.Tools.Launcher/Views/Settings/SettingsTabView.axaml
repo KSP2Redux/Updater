@@ -239,7 +239,7 @@
 						</TextBox>
 					</Grid>
 
-					<Grid Classes="field" IsVisible="{Binding HasSelectedInstall}">
+					<Grid Classes="field" IsVisible="{Binding ShowGraphicsJobsOption}">
 						<Grid.ColumnDefinitions>
 							<ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
 							<ColumnDefinition Width="*" />

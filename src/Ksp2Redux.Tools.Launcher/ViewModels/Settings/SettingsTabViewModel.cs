@@ -59,6 +59,7 @@ public partial class SettingsTabViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowNativeLaunchOption))]
+    [NotifyPropertyChangedFor(nameof(ShowGraphicsJobsOption))]
     public partial Ksp2InstallRowViewModel? SelectedInstall { get; set; }
 
     [ObservableProperty]
@@ -74,6 +75,10 @@ public partial class SettingsTabViewModel : ViewModelBase
     // also switch the active saves and backups without the player's consent.
     public bool ShowNativeLaunchOption => SelectedInstall is { } row && _operatingSystemService.IsMacOS()
         && (row.LaunchNatively || _homeTabViewModel.HasNativeMacApp);
+
+    // This preference changes the Windows player's boot.config. The native app owns its own settings.
+    public bool ShowGraphicsJobsOption => SelectedInstall is { } row
+        && (!_operatingSystemService.IsMacOS() || !row.LaunchNatively);
 
     [ObservableProperty]
     public partial bool CanRemoveSelectedInstall { get; set; }
@@ -289,6 +294,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         {
             SyncSelectedInstall();
             OnPropertyChanged(nameof(ShowNativeLaunchOption));
+            OnPropertyChanged(nameof(ShowGraphicsJobsOption));
             RefreshSaveBackups();
         };
         RebuildInstalls();
@@ -1095,12 +1101,13 @@ public partial class SettingsTabViewModel : ViewModelBase
         foreach (var install in _ksp2InstallService.Entries)
         {
             var active = install.Id == _ksp2InstallService.ActiveEntry?.Id;
-            var launch = _operatingSystemService.IsMacOS()
-                ? install.LaunchNatively ? "native" : "wine"
-                : install.LaunchThroughSteam ? "steam" : "direct";
+            var macOS = _operatingSystemService.IsMacOS();
+            var native = macOS && install.LaunchNatively;
+            var launch = native ? "native" : macOS ? "wine" : install.LaunchThroughSteam ? "steam" : "direct";
+            var graphicsJobs = native ? "app default" : install.DisableGraphicsJobs ? "off" : "on";
             var free = _diskSpaceService.GetAvailableFreeSpace(install.ExePath) is { } bytes ? SteamDownloadViewModel.FormatBytes(bytes) : "unknown";
             var arguments = string.IsNullOrWhiteSpace(install.LaunchArguments) ? "none" : "set";
-            sb.AppendLine($"{(active ? "*" : " ")} {install.Name} [{install.ReleaseChannel}] launch={launch}, graphicsJobs={(install.DisableGraphicsJobs ? "off" : "on")}, launchArguments={arguments}, free={free}");
+            sb.AppendLine($"{(active ? "*" : " ")} {install.Name} [{install.ReleaseChannel}] launch={launch}, graphicsJobs={graphicsJobs}, launchArguments={arguments}, free={free}");
             sb.AppendLine($"    {install.ExePath}");
         }
 

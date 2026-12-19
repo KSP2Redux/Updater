@@ -49,7 +49,9 @@ public class MacSteamLaunchOptionsTest
         home.RefreshMainButtonState();
         Assert.That(settings.ShowNativeLaunchOption, Is.True);
         Assert.That(entry.LaunchNatively, Is.False);
+        Assert.That(settings.ShowGraphicsJobsOption, Is.True);
         entry.LaunchNatively = true;
+        Assert.That(settings.ShowGraphicsJobsOption, Is.False);
         entry.LaunchArguments = "-popupwindow";
         home.RefreshMainButtonState();
         Assert.That(home.MainButtonEnabled, Is.True);
@@ -68,6 +70,7 @@ public class MacSteamLaunchOptionsTest
         entry.LaunchNatively = false;
         home.RefreshMainButtonState();
         Assert.That(settings.ShowNativeLaunchOption, Is.False);
+        Assert.That(settings.ShowGraphicsJobsOption, Is.True);
         Assert.That(home.MainButtonTooltip, Does.Contain("runtime"));
     }
 
@@ -108,7 +111,8 @@ public class MacSteamLaunchOptionsTest
         fs.File.WriteAllText(@"C:\Wine\Prefix\Player.log", "wine log message");
 
         entry.LaunchNatively = true;
-        Assert.That(settings.BuildDiagnosticInfo(), Does.Contain("launch=native").And.Contain("native log message").And.Not.Contain("wine log message"));
+        Assert.That(settings.BuildDiagnosticInfo(), Does.Contain("launch=native, graphicsJobs=app default")
+            .And.Contain("native log message").And.Not.Contain("wine log message"));
 
         entry.LaunchNatively = false;
         Assert.That(settings.BuildDiagnosticInfo(), Does.Contain("launch=wine").And.Contain("wine log message").And.Not.Contain("native log message"));

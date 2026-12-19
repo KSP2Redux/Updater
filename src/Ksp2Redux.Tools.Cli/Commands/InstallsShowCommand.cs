@@ -61,7 +61,8 @@ public sealed class InstallsShowCommand : ReduxCommand<InstallsShowSettings>
                 Row(context, "launch args", steamLaunchApplies && entry.LaunchThroughSteam ? $"{arguments} (not used while launching via Steam)" : arguments);
                 Row(context, "keep stock backup", entry.KeepStockBackup ? "on" : "off");
                 if (entry.StockSourceFolder is { } source) Row(context, "stock source", source);
-                Row(context, "graphics jobs", entry.DisableGraphicsJobs ? "off" : "on");
+                var jobs = entry.DisableGraphicsJobs ? "off" : "on";
+                Row(context, "graphics jobs", !steamLaunchApplies && entry.LaunchNatively ? $"{jobs} (Wine only)" : jobs);
                 Row(context, "steam launch", !steamLaunchApplies ? "not used on macOS"
                     : entry.LaunchThroughSteam ? $"on (app {entry.SteamAppId})" : "off");
                 if (!steamLaunchApplies)

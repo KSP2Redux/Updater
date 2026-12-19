@@ -116,14 +116,18 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
         {
             return context.Output.Fail(
                 ExitCode.LAUNCH_FAILED,
-                "KSP2 needs a Windows compatibility runtime to run on a Mac, and none was found. " +
-                "Install the macOS KSP2 Redux launcher into Applications, which carries one, or install CrossOver.");
+                "The Windows player needs a Windows compatibility runtime, and none was found. " +
+                "Install the macOS KSP2 Redux launcher into Applications, which carries one, or install CrossOver." + NativeHint());
         }
 
         if (!context.WineRuntimeService.IsRosettaInstalled())
         {
-            return context.Output.Fail(ExitCode.LAUNCH_FAILED, WineRuntimeService.RosettaMissingMessage);
+            return context.Output.Fail(ExitCode.LAUNCH_FAILED, WineRuntimeService.RosettaMissingMessage + NativeHint());
         }
+
+        string NativeHint() => context.OperatingSystemService.IsNativeMacOS() && install.FindNativeMacExecutable() is not null
+            ? $" To use the installed native player and its separate saves, run 'redux-launcher-cli installs set {entry.Id} --native-launch on'."
+            : "";
 
         try
         {
