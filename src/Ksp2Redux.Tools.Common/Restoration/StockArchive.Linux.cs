@@ -185,11 +185,7 @@ public partial class StockArchive
             throw LinuxFailure("open without following links", path);
         try
         {
-            if (LinuxStatx(descriptor, "", 0x1100, 0x17ff, out LinuxStatus status) != 0)
-                throw LinuxFailure("statx", path);
-            ValidateLinuxStatus(status, path);
-            if (status.Inode != before.Inode || status.Mount != before.Mount || status.DeviceMajor != before.DeviceMajor || status.DeviceMinor != before.DeviceMinor)
-                throw new InvalidDataException($"Linux path identity changed while opening '{path}'.");
+            LinuxStatus status = RequireLinuxIdentity(descriptor, path, before);
             const int pathCapacity = 32768;
             byte[] buffer = ArrayPool<byte>.Shared.Rent(pathCapacity);
             try
@@ -205,6 +201,21 @@ public partial class StockArchive
             return status;
         }
         finally { _ = LinuxClose(descriptor); }
+    }
+
+    /// <summary>Check the current path against the open output before removing an interrupted copy.</summary>
+    internal static void RequireLinuxFileIdentity(SafeFileHandle handle, string path) =>
+        RequireLinuxIdentity(handle.DangerousGetHandle().ToInt32(), path, LinuxIdentity(path));
+
+    private static LinuxStatus RequireLinuxIdentity(int descriptor, string path, LinuxStatus expected)
+    {
+        if (LinuxStatx(descriptor, "", 0x1100, 0x17ff, out LinuxStatus status) != 0)
+            throw LinuxFailure("statx", path);
+        ValidateLinuxStatus(status, path);
+        if (status.Inode != expected.Inode || status.Mount != expected.Mount ||
+            status.DeviceMajor != expected.DeviceMajor || status.DeviceMinor != expected.DeviceMinor)
+            throw new InvalidDataException($"Linux path no longer refers to the open file: '{path}'.");
+        return status;
     }
 
     /// <summary>

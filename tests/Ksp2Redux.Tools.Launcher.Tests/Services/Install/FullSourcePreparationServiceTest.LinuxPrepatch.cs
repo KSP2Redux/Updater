@@ -291,6 +291,49 @@ public partial class FullSourcePreparationServiceTest
     }
 
     [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux")]
+    public async Task LinuxPrepatch_InterruptedSourceCopyPreservesReplacementAsync(bool cancel, bool replace)
+    {
+        using var native = new NativeLinuxFixture($"-stage-copy-{cancel}-{replace}");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        var (target, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
+            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        using var lease = target.StageLease!;
+        string storage = At(fs, native.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        using var cancellation = new CancellationTokenSource();
+        string? opened = null;
+        var coordinator = fixture.Coordinator((name, after) =>
+        {
+            if (name != "stage-source-open" || !after)
+                return;
+            string source = fs.Directory.GetDirectories(storage, "*-source").Single();
+            opened = fs.Directory.GetFiles(source, "*", SearchOption.AllDirectories).Single();
+            if (replace)
+            {
+                fs.File.Move(opened, At(fs, native.Root, "original-output"));
+                fs.File.WriteAllText(opened, "unrelated file");
+            }
+            if (!cancel)
+                throw new IOException("Interrupted the copy after creating its output.");
+            cancellation.Cancel();
+        });
+
+        Task CopyAsync() => coordinator.ApplyAsync(fixture.Entry.Id, target, stock, false, _ => { }, cancellation.Token);
+        if (cancel)
+            await Assert.ThrowsAsync<OperationCanceledException>(CopyAsync);
+        else
+            await Assert.ThrowsAsync<IOException>(CopyAsync);
+        Assert.That(opened, Is.Not.Null);
+        Assert.That(fixture.Coordinator().Reconcile(fixture.Entry.Id)!.Release, Is.Null);
+        AssertTree(fs, fixture.Install, fixture.Stock);
+        if (replace)
+            Assert.That(fs.File.ReadAllText(opened!), Is.EqualTo("unrelated file"));
+        else
+            Assert.That(fs.Directory.GetDirectories(storage, "*-source"), Is.Empty);
+    }
+
+    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux")]
     public async Task LinuxPrepatch_RestartRetiresOnlyVerifiedAbandonedBackupsAsync(bool changed, bool interruptedTarget)
     {
         using var native = new NativeLinuxFixture($"-backup-restart-{changed}-{interruptedTarget}");
