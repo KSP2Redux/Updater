@@ -104,11 +104,11 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             // leave it half restored. Reading every entry through first checks each one's CRC while nothing is touched.
             foreach (var entry in zipFile.Entries)
             {
-                // A legacy snapshot never owns the parked settings or the state used to recover them.
-                var name = entry.FullName.AsSpan();
-                int separator = name.IndexOfAny('/', '\\');
-                if ((separator < 0 ? name : name[..separator]).Equals(UNINSTALL_TEMP, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("The uninstall snapshot contains the reserved UninstallTemp path.");
+                // A snapshot must not address the parked settings, even after path normalization.
+                string[] parts = entry.FullName.Split('/', '\\');
+                if (fileSystem.Path.IsPathRooted(entry.FullName) || parts.Any(part => part is "." or "..") ||
+                    parts[0].TrimEnd(' ', '.').Equals(UNINSTALL_TEMP, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("The uninstall snapshot contains an ambiguous or reserved path.");
                 using var stream = entry.Open();
                 stream.CopyTo(Stream.Null);
             }

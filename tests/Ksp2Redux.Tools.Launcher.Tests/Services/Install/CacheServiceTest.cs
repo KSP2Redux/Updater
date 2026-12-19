@@ -108,6 +108,7 @@ public class CacheServiceTest
         damaged.Setup(s => s.Read(It.IsAny<byte[]>(), It.IsAny<int>(), It.IsAny<int>()))
             .Throws(new InvalidDataException("CRC mismatch"));
         var entry = new Mock<Ksp2Redux.Tools.Common.Wrappers.IZipArchiveEntry>();
+        entry.SetupGet(e => e.FullName).Returns("KSP2_x64.exe");
         entry.Setup(e => e.Open()).Returns(damaged.Object);
         var archive = new Mock<Ksp2Redux.Tools.Common.Wrappers.IZipArchive>();
         archive.SetupGet(a => a.Entries).Returns([entry.Object]);
@@ -150,8 +151,12 @@ public class CacheServiceTest
         });
     }
 
-    [Test]
-    public void RecursivelyRestoreCache_ArchiveCannotOverwriteParkedSettings()
+    [TestCase(@"UninstallTemp\Redux\Config\settings.json")]
+    [TestCase(@"C:\Games\Ksp2\UninstallTemp\Redux\Config\settings.json")]
+    [TestCase("./UninstallTemp/Redux/Config/settings.json")]
+    [TestCase(@"Redux\..\uninstalltemp/Redux/Config/settings.json")]
+    [TestCase("UninstallTemp./Redux/Config/settings.json")]
+    public void RecursivelyRestoreCache_ArchiveCannotOverwriteParkedSettings(string path)
     {
         var (service, fs, zip) = MakeService();
         string config = fs.Path.Combine(InstallDir, "Redux", "Config");
@@ -160,7 +165,7 @@ public class CacheServiceTest
         fs.File.WriteAllText(preference, "current");
         fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
         var entry = new Mock<IZipArchiveEntry>();
-        entry.SetupGet(item => item.FullName).Returns(@"UninstallTemp\Redux\Config\settings.json");
+        entry.SetupGet(item => item.FullName).Returns(path);
         entry.Setup(item => item.Open()).Returns(Stream.Null);
         var archive = new Mock<IZipArchive>();
         archive.SetupGet(a => a.Entries).Returns(new[] { entry.Object });
