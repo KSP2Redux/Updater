@@ -788,6 +788,9 @@ Steamがインストールされていることを確認し、再度試してく
     <value>ゲームを起動することができませんでした: {0} 
 ファイルが移動または削除されたか、ウイルス対策ソフトウェアによってブロックされている可能性があります。</value>
   </data>
+  <data name="Home.LaunchFailed.NativeExit" xml:space="preserve">
+    <value>KSP2.appが起動中に終了しました（終了コード {0}）。インストールを修復し、macOSがアプリをブロックしていないか確認してください。設定で「ネイティブ版を起動」をオフにすると、Wineとそのセーブデータを使用できます。</value>
+  </data>
   <data name="Home.LaunchFailed.NoNativeApp" xml:space="preserve">
     <value>このインストールには使用可能なMacネイティブ版アプリ（KSP2.app）がありません。
 インストールを修復するか、設定で「ネイティブ版を起動」をオフにしてWineで起動してください。Wineのセーブデータは別のフォルダに保存されます。</value>

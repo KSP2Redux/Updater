@@ -789,6 +789,9 @@ https://ksp2redux.org</value>
     <value>无法启动游戏：{0}
 它可能已被移动、删除，或被杀毒软件拦截。</value>
   </data>
+  <data name="Home.LaunchFailed.NativeExit" xml:space="preserve">
+    <value>KSP2.app 在启动时退出（退出代码 {0}）。请修复安装并检查 macOS 是否阻止了该应用。也可以在设置中关闭“启动原生版”，改用 Wine 及其单独的存档。</value>
+  </data>
   <data name="Home.LaunchFailed.NoNativeApp" xml:space="preserve">
     <value>此安装中没有可用的Mac原生应用（KSP2.app）。
 请修复安装，或在设置中关闭“启动原生版”以通过Wine启动游戏。Wine使用单独的存档文件夹。</value>

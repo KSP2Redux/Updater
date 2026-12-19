@@ -1109,6 +1109,10 @@ Make sure Steam is installed and try again.</value>
 It may have been moved, removed, or blocked by antivirus software.</value>
     <comment>Message box text, two lines. {0} = the reason, in English.</comment>
   </data>
+  <data name="Home.LaunchFailed.NativeExit" xml:space="preserve">
+    <value>KSP2.app closed during startup (exit code {0}). Repair the install and check whether macOS blocked the app. You can also turn off Launch natively in Settings to use Wine and its separate saves.</value>
+    <comment>Native Mac startup failure. {0} is the process exit code.</comment>
+  </data>
   <data name="Home.LaunchFailed.NoNativeApp" xml:space="preserve">
     <value>This install has no usable native Mac app (KSP2.app).
 Repair the install or turn off Launch natively in Settings to start through Wine. Wine uses a separate save folder.</value>
