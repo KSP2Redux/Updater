@@ -211,7 +211,11 @@ public partial class FullSourceInstallationServiceTest
         Put(fs, fixture.Install, features, "removed.feature");
         InstallPlan legacyPlan = await InstallLegacyAsync();
         // These can be installed after the legacy ZIP was written. Linux has distinct mods and Mods.
-        string[] imported = ["Mods/KSP1/rocket.cfg", "GameData/Mods/KSP1/relay.cfg", "KSP2_x64_Data/Mods/KSP1/lander.cfg"];
+        string[] imported =
+        [
+            "Mods/KSP1/rocket.cfg", "GameData/Mods/KSP1/relay.cfg", "KSP2_x64_Data/Mods/KSP1/lander.cfg",
+            "scripts/player/tools.lua", "scripts/spacewarp-console-config.json"
+        ];
         foreach (string path in imported)
             Put(fs, fixture.Install, path, USER_BYTES);
         if (steam)
