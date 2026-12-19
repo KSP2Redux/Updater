@@ -96,16 +96,33 @@ public partial class FullSourcePreparationServiceTest
         };
         foreach (var (path, mode) in modes)
             fs.File.SetUnixFileMode(At(fs, fixture.Install, path), mode);
+        string audioDirectory = fs.Path.GetDirectoryName(At(fs, fixture.Install, WEM))!;
+        const UnixFileMode sharedMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                                        UnixFileMode.GroupRead | UnixFileMode.GroupExecute;
+        fs.File.SetUnixFileMode(audioDirectory, sharedMode);
         using var services = (ServiceProvider)Services(fixture);
+        string redux = At(fs, fixture.Install, "Redux");
+        string preference = At(fs, fixture.Install, "Redux/Config/Player.cfg");
+        const UnixFileMode retainedMode = sharedMode | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
         if (migrateLegacy)
         {
-            PutLegacyBackup(fixture);
-            fs.File.WriteAllText(At(fs, fixture.Install, WEM), "legacy sound bank");
-            Mock.Get(services.GetRequiredService<ICacheService>()).Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
+            var state = services.GetRequiredService<IInstallationStateService>();
+            var cache = new CacheService(fs, new ZipFileService(fs), state);
+            // Legacy ZIPs store files only. Keep the fixture's required empty directory through extraction.
+            Put(fs, fixture.Install, "empty/player.txt", "user bytes"u8.ToArray());
+            cache.RecursivelyCreateCache(fixture.Install);
+            Put(fs, fixture.Install, "Redux/Config/Player.cfg", "keep"u8.ToArray());
+            fs.File.WriteAllText(fixture.Entry.ExePath, "legacy executable");
+            Mock.Get(services.GetRequiredService<ICacheService>()).Setup(service => service.RecursivelyRestoreCache(fixture.Install, false, true))
                 .Callback(() =>
                 {
-                    Put(fs, fixture.Install, WEM, stockFiles[WEM]);
-                    fs.File.Delete(BackupPath(fixture));
+                    Assert.Throws<IOException>(() =>
+                    {
+                        using var lease = state.AcquireLaunchLease(fixture.Install);
+                    });
+                    cache.RecursivelyRestoreCache(fixture.Install, keepConfig: true);
+                    // Exercise a retained 0755 directory even on hosts with a restrictive umask.
+                    StockArchive.ApplyUnixPermissions(fs, redux, (int)retainedMode);
                 });
         }
         var consumer = new ManifestReleasesFeed(fixture.Transport.Object, Mock.Of<ILogService>(), fixture.Storage,
@@ -142,9 +159,20 @@ public partial class FullSourcePreparationServiceTest
         }
 
         AssertNoFullPreparationCopies();
-        fs.File.WriteAllText(At(fs, fixture.Install, WEM), "locally damaged sound bank");
+        if (migrateLegacy)
+        {
+            Assert.That(fs.File.GetUnixFileMode(redux), Is.EqualTo(retainedMode));
+            fs.File.WriteAllText(At(fs, fixture.Install, WEM), "locally damaged sound bank");
+        }
+        else
+        {
+            fs.File.Delete(At(fs, fixture.Install, WEM));
+            fs.Directory.Delete(audioDirectory);
+        }
         await Apply(consumer.GetFullSourcePlan(consumer.GetAllVersions().Single(), repair: true)!);
         AssertTree(fs, fixture.Install, target);
+        Assert.That(fs.File.GetUnixFileMode(audioDirectory), Is.EqualTo(sharedMode));
+        Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, WEM)), Is.EqualTo(modes[WEM]));
         AssertNoFullPreparationCopies();
 
         string updateRoot = At(fs, native.Root, "update");
@@ -193,6 +221,11 @@ public partial class FullSourcePreparationServiceTest
         foreach (var (path, mode) in modes)
             Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, path)), Is.EqualTo(mode), path);
         Assert.That(fs.File.Exists(At(fs, fixture.Install, "Redux/new.bin")), Is.False);
+        if (migrateLegacy)
+        {
+            Assert.That(fs.File.GetUnixFileMode(redux), Is.EqualTo(retainedMode));
+            Assert.That(fs.File.ReadAllText(preference), Is.EqualTo("keep"));
+        }
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
     }
 }

@@ -123,7 +123,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     /// <inheritdoc />
     public bool HasCatalog(string root)
     {
-        // Keep the legacy host path independent of the Windows-only adapter when no catalog exists.
+        // A legacy installation can still run on a host without a full-source adapter.
         if (!_configuration.Config.Ksp2Installs.Any(entry =>
                 _fs.Path.GetDirectoryName(entry.ExePath)?.Equals(root, RootComparison) == true &&
                 Exists(_fs.Path.Combine(ProfileCatalogDirectory(entry.Id), "installation.json"))))
@@ -230,13 +230,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     public IDisposable? AcquireLaunchLease(string root, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (!_os.IsWindows() && (!_os.IsLinux() || !HasCatalog(root)))
+        if (!_os.IsWindows() && !_os.IsLinux())
         {
-            // Preserve catalog-free legacy host routes and reject unverified native adapters.
             EnsureReady(root);
             ct.ThrowIfCancellationRequested();
             return null;
         }
+        // A legacy upgrade holds this lock before uninstalling, while there is no catalog yet.
         Ksp2InstallEntry? entry = EntryAt(root);
         if (entry is null)
             return null;
@@ -455,7 +455,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 throw new InvalidDataException("Stock preparation differs from the original installation contract.");
         }
 
-        StockBaselineManifest current = repair ? ObserveOwned(catalog, ct) : Manifest(catalog.Ownership);
+        StockBaselineManifest owned = Manifest(catalog.Ownership);
+        StockBaselineManifest current = repair ? ObserveOwned(catalog.InstallRoot, owned, ct) : owned;
         StockBaselineManifest? verifiedCurrent = null;
         if (!isInitialConversion)
         {
@@ -467,7 +468,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
         if (portableLinuxRelease)
         {
-            var nativeManifest = WithLinuxInstallPermissions(target.Manifest, current);
+            // The repair observation omits missing paths. Recreate them with their last published modes.
+            var nativeManifest = WithLinuxInstallPermissions(target.Manifest, owned, catalog.InstallRoot, catalog.UnownedDirectories, ct);
             target = target with
             {
                 Manifest = nativeManifest,
@@ -1122,18 +1124,35 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             manifest.Directories.ToDictionary(path => path, ReadMode, StringComparer.Ordinal));
     }
 
-    private static StockBaselineManifest WithLinuxInstallPermissions(StockBaselineManifest target, StockBaselineManifest current)
+    private StockBaselineManifest WithLinuxInstallPermissions(StockBaselineManifest target, StockBaselineManifest owned,
+        string root, IReadOnlyList<string> unownedDirectories, CancellationToken ct)
     {
         const int ownerDirectoryMode = (int)(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         const int ownerFileMode = (int)(UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        var modes = current.Files.ToDictionary(file => file.Path, file => file.UnixMode, StringComparer.Ordinal);
+        var modes = owned.Files.ToDictionary(file => file.Path, file => file.UnixMode, StringComparer.Ordinal);
+        var retained = unownedDirectories.ToHashSet(StringComparer.Ordinal);
+        int DirectoryMode(string relative)
+        {
+            if (owned.UnixDirectoryModes.TryGetValue(relative, out int mode))
+                return mode;
+            if (!retained.Contains(relative))
+                return ownerDirectoryMode;
+
+            // The transaction leaves existing player directories such as Redux/Config in place.
+            ct.ThrowIfCancellationRequested();
+            string path = At(root, relative);
+            _engine.ValidateControlledPath(path);
+            if (!_fs.Directory.Exists(path))
+                return ownerDirectoryMode;
+            return StockArchive.ReadUnixPermissions(_fs, path) ?? ownerDirectoryMode;
+        }
+
         return new StockBaselineManifest(target.BaselineIdentity, target.Provenance,
             target.Files.Select(file => file with
             {
                 UnixMode = modes.GetValueOrDefault(file.Path) ??
                     (file.Path == Ksp2Install.KSP2_EXE_NAME ? ownerDirectoryMode : ownerFileMode)
-            }), target.Directories, target.Directories.ToDictionary(path => path,
-                path => current.UnixDirectoryModes.GetValueOrDefault(path, ownerDirectoryMode), StringComparer.Ordinal));
+            }), target.Directories, target.Directories.ToDictionary(path => path, DirectoryMode, StringComparer.Ordinal));
     }
 
     private void ValidateInputRoot(Ksp2InstallEntry entry, string root)
@@ -1229,13 +1248,15 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         StockBaselineManifest target, CancellationToken ct)
     {
         Ksp2InstallEntry entry = Entry(id, expectedRoot);
-        if (_os.IsLinux() && !target.HasUnixMetadata)
-        {
+        string root = Root(entry);
+        bool portableLinuxRelease = _os.IsLinux() && !target.HasUnixMetadata;
+        if (portableLinuxRelease)
             stock = AddStockPermissions(entry, stock, ct);
-            target = WithLinuxInstallPermissions(target, stock.CurrentOwned);
-        }
-        VerifyPathCollisions(Root(entry), stock.CurrentOwned, target, stock.RetainedUnownedFiles,
-            GetReleasedStockUnownedDirectories(entry, stock), ct, stock.CurrentOwned.BaselineIdentity == stock.Stock.BaselineIdentity, preflight: true);
+        string[] unownedDirectories = GetReleasedStockUnownedDirectories(entry, stock);
+        if (portableLinuxRelease)
+            target = WithLinuxInstallPermissions(target, stock.CurrentOwned, root, unownedDirectories, ct);
+        VerifyPathCollisions(root, stock.CurrentOwned, target, stock.RetainedUnownedFiles,
+            unownedDirectories, ct, stock.CurrentOwned.BaselineIdentity == stock.Stock.BaselineIdentity, preflight: true);
     }
 
     private string[]? VerifyCollisions(Catalog catalog, StockBaselineManifest current, StockBaselineManifest target, CancellationToken ct,
@@ -1373,20 +1394,19 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         return new StockBaselineFile(relative, length, Convert.ToHexString(hash.GetHashAndReset()), mode);
     }
 
-    private StockBaselineManifest ObserveOwned(Catalog catalog, CancellationToken ct)
+    private StockBaselineManifest ObserveOwned(string root, StockBaselineManifest owned, CancellationToken ct)
     {
-        StockBaselineManifest owned = Manifest(catalog.Ownership);
         var files = new List<StockBaselineFile>();
         foreach (StockBaselineFile file in owned.Files)
         {
-            string path = At(catalog.InstallRoot, file.Path);
+            string path = At(root, file.Path);
             _engine.ValidateControlledPath(path);
             if (Exists(path))
                 files.Add(ObserveFile(path, file.Path, ct, file.UnixMode));
         }
-        string[] directories = owned.Directories.Where(path => _fs.Directory.Exists(At(catalog.InstallRoot, path))).ToArray();
+        string[] directories = owned.Directories.Where(path => _fs.Directory.Exists(At(root, path))).ToArray();
         return new StockBaselineManifest($"{owned.BaselineIdentity}:repair-observation", "explicit owned-file repair observation", files, directories,
-            owned.HasUnixMetadata ? directories.ToDictionary(path => path, path => StockArchive.ReadUnixPermissions(_fs, At(catalog.InstallRoot, path))
+            owned.HasUnixMetadata ? directories.ToDictionary(path => path, path => StockArchive.ReadUnixPermissions(_fs, At(root, path))
                 ?? owned.UnixDirectoryModes[path], StringComparer.Ordinal) : null);
     }
 

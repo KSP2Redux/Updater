@@ -150,6 +150,9 @@ public partial class FullSourceInstallationServiceTest
         var boot = new BootConfigSettingsService(fixture.Configuration, fs, log);
         var coordinator = fixture.Service(bootConfig: boot);
         var state = new InstallationStateService(fs, zip, coordinator);
+        // The synthetic installer uses Windows-style stock preparation. A second launcher uses the actual host.
+        var launcher = fixture with { Os = new OperatingSystemService() };
+        var launchState = new InstallationStateService(fs, zip, launcher.Service());
         var plans = new InstallPlanService(fs, new CacheService(fs, zip, state), SystemEnvironmentProvider.Instance,
             assembly.Object, modules, zip, fixture.Space, downloads.Object, fixture.Configuration, state,
             fullSource: coordinator, preparation: fixture.Preparation.Object, bootConfig: boot);
@@ -186,7 +189,7 @@ public partial class FullSourceInstallationServiceTest
                 {
                     Assert.Throws<IOException>(() =>
                     {
-                        using var lease = state.AcquireLaunchLease(fixture.Install);
+                        using var lease = launchState.AcquireLaunchLease(fixture.Install);
                     });
                 }
                 if (preparations == 1)

@@ -32,7 +32,9 @@ and reconstructs exact packs against publisher-curated stock definitions. Detail
 limitations are in `Documentation/Omnipatching/LAUNCHER-PREPARATION.md` in the game checkout.
 Windows game recipes with embedded prepatches use the same packages and byte contracts on Windows
 and Linux. On Linux the coordinator records existing POSIX permissions in the stock and installation
-contracts after verifying the publisher's bytes. New files and directories get owner-only permissions.
+contracts after verifying the publisher's bytes. Retained directories such as a player's Redux folder
+keep their validated modes. Repair recreates missing files and directories with their last published
+modes. New files and directories get owner-only permissions.
 The publisher's target digest still identifies the release in the feed and launcher.
 Local JSON, arbitrary ZIPs and catalog digests never supply release authority. Coordinator fixtures
 remain separate from production authentication evidence.
@@ -85,13 +87,12 @@ before publication. A conflicting head or operation file is not overwritten.
 A nontruncating exclusive coordinator lease covers preparation, engine calls, recovery,
 publication and launcher-managed startup. It excludes other coordinator instances for
 the same configured ID and launcher storage. The engine additionally takes its installation
-lease. GUI and CLI launch acquire the coordinator lease before the actual native or Steam
+lease. On Windows and Linux, GUI and CLI launch acquire the coordinator lease before the native or Steam
 handoff, including before a catalog exists, and hold it until the intended game is detected,
 the handoff fails, waiting is cancelled or the existing startup timeout expires. Native
 Windows direct startup uses 30 seconds, Steam and legacy Wine use 120 seconds. A game-session
 exit wait does not retain the lease. Unrelated configured roots have independent leases.
-Catalog-free legacy POSIX launch returns no full-source lease and retains its old path.
-Cataloged POSIX full-source launch and installation remain unsupported.
+Hosts without a full-source adapter can still launch legacy installations without a catalog.
 
 Owned-file verification is synchronous and accepts the caller's cancellation token.
 GUI launch performs lease acquisition on a worker task, keeps its existing Cancel action
@@ -364,7 +365,7 @@ Configured online release preparation and recipe/pack fetching are now implement
 Independent storefront/offline authentication, whole-game publication, POSIX native transaction, durable directory flush,
 mount/metadata policy and genuine Linux/macOS launcher-host validation remain required.
 New full-source operations explicitly reject unsupported hosts. Catalog-free legacy
-Linux/macOS paths keep their existing behavior, including Wine support on macOS.
+launch on macOS keeps its existing Wine support.
 
 New Windows operations use changed-only source/engine staging and retire verified
 terminal payloads. Preparation-cache retention, peak stock-restoration staging,
