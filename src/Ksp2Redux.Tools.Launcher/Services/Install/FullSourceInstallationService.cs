@@ -534,7 +534,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         bool moveSource = target.MayConsumeSource && CanRetirePayloads &&
             _fs is RealFileSystem && _preparation is FullSourcePreparationService &&
             (_os.IsNativeUnix()
-                ? StockArchive.CanRenameOnLinux(target.SourceRoot, sourceParent)
+                ? StockArchive.CanRenameOnLinux(target.SourceRoot, sourceParent, requireSameGroup: true)
                 : string.Equals(_fs.Path.GetPathRoot(target.SourceRoot), _fs.Path.GetPathRoot(sourceParent), StringComparison.OrdinalIgnoreCase)) &&
             HasExactSourceLayout(_fs, target.SourceRoot, preparedLayout, ct);
         EnsureMutationAllowed(entry);

@@ -39,7 +39,7 @@ public partial class FullSourcePreparationService
             DiskSpaceService.Check(_space, stages, checked(working + target.TotalBytes + packs + PREPARATION_RESERVE_BYTES),
                 "Install.Disk.Download", log);
         // Extraction can reclaim the overlay immediately, but the ZIP remains until extraction succeeds.
-        long peak = shared ? checked(working + SharedPeak(target.TotalBytes, archive, packs, transaction))
+        long peak = shared ? checked(working + EstimateSharedPeak(stages, install, target.TotalBytes, archive, packs, transaction))
             : checked(archive + target.TotalBytes + transaction);
         long afterRestore = checked(restoreGrowth - legacyZipBytes + peak);
         long required = Math.Max(0, Math.Max(restoreGrowth, afterRestore));
@@ -63,10 +63,16 @@ public partial class FullSourcePreparationService
         return _paths.EstimateRequiredSpace(estimate);
     }
 
-    // Linux releases the packs before applying the generation. Windows retains them during application.
-    private long SharedPeak(long staged, long archive, long cacheGrowth, long transaction) =>
-        checked(staged + archive + Math.Max(cacheGrowth + PREPARATION_RESERVE_BYTES,
-            transaction + (_os.IsWindows() ? cacheGrowth : 0)));
+    internal long EstimateSharedPeak(string stages, string install, long staged, long archive, long cacheGrowth, long transaction)
+    {
+        // Windows retains the packs during application. Unix releases them first. On APFS a
+        // different cache group also requires copying into the installation's own storage.
+        long applyGrowth = _os.IsWindows() ? cacheGrowth : 0;
+        if (_fs is RealFileSystem && _os.IsNativeMacOS() &&
+            !StockArchive.CanRenameOnLinux(stages, install, requireSameGroup: true))
+            applyGrowth = staged;
+        return checked(staged + archive + Math.Max(cacheGrowth + PREPARATION_RESERVE_BYTES, transaction + applyGrowth));
+    }
 
     private bool CheckPreparationSpace(string stages, StockBaselineManifest staged, StockBaselineManifest target,
         long cacheGrowth, FullSourceStockPreparation? stock, FullSourceInstalledBaseline? installed,
@@ -89,7 +95,7 @@ public partial class FullSourcePreparationService
             stock?.RetainedUnownedFiles.Where(filePaths.Contains));
         if (SameVolume(stages, install))
         {
-            long peak = SharedPeak(staged.TotalBytes, archive, cacheGrowth, transaction);
+            long peak = EstimateSharedPeak(stages, install, staged.TotalBytes, archive, cacheGrowth, transaction);
             DiskSpaceService.Check(_space, stages, peak, "Install.Disk.Install", log);
         }
         else

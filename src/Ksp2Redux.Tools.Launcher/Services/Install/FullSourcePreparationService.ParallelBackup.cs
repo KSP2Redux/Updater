@@ -73,7 +73,8 @@ public partial class FullSourcePreparationService
         string stageParent = _fs.Path.GetDirectoryName(stage)!;
         // The Linux overlay and backup both open the original stock tree read-only.
         if (linux
-            ? !hasPrepatchOverlay || recipeSource != stock.SourceRoot || !StockArchive.CanRenameOnLinux(stock.SourceRoot, stageParent)
+            ? !hasPrepatchOverlay || recipeSource != stock.SourceRoot ||
+              !StockArchive.CanRenameOnLinux(stock.SourceRoot, stageParent, requireSameGroup: true)
             : !string.Equals(_fs.Path.GetPathRoot(stage), _fs.Path.GetPathRoot(stock.SourceRoot), StringComparison.OrdinalIgnoreCase) ||
               Overlaps(stock.SourceRoot, recipeSource))
             return null;
