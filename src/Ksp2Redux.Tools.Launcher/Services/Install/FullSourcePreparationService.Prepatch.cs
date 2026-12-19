@@ -163,10 +163,14 @@ public partial class FullSourcePreparationService
                     length = final.Length;
                 else if (observedLengths is not null && observedLengths.TryGetValue(path, out long archived))
                     length = archived;
-                else if (_fs.File.Exists(At(root, path)))
-                    length = _fs.FileInfo.New(At(root, path)).Length;
                 else
-                    return null;
+                {
+                    string candidate = At(root, path);
+                    _paths.ValidateControlledPath(candidate);
+                    if (!_fs.File.Exists(candidate))
+                        return null;
+                    length = _fs.FileInfo.New(candidate).Length;
+                }
                 // Length observations are never authority. Original SHA-256 comes from the pinned package,
                 // and ordinary complete stock/archive verification must prove every resulting byte.
                 files[path] = final with { Length = length, Sha256 = hash };
@@ -426,10 +430,42 @@ public partial class FullSourcePreparationService
                 return (admitted, admittedDistribution);
         }
 
-        RecipeSource original = await SelectBaselineAsync(BaselineDefinitions(descriptor), ct, reportPreparation: reportPreparation, installationId: installationId);
+        RecipeSource original = await TrySelectedOriginalAsync(descriptor, prepatch, installationId, ct) ??
+            await SelectBaselineAsync(BaselineDefinitions(descriptor), ct, reportPreparation: reportPreparation, installationId: installationId);
         string distribution = MatchPrepatchDistribution(descriptor, prepatch, original)
             ?? throw new InvalidDataException("No pinned storefront prepatch matches the verified original stock contract.");
         return (original, distribution);
+    }
+
+    private async Task<RecipeSource?> TrySelectedOriginalAsync(FullSourceReleaseDescriptor descriptor,
+        StockBaselineManifest prepatch, Guid? installationId, CancellationToken ct)
+    {
+        if (installationId is not { } id || Entry(id) is not { SelectedStockSourceFolder: { } folder } profile ||
+            ResolveStockSourceFolder(_fs, folder, InstallRoot(profile)) is not { } root)
+            return null;
+
+        // Without a recovery ZIP the installed files can be missing or have Redux lengths.
+        // Read length hints from the chosen copy and verify every byte against the pinned hashes.
+        try
+        {
+            foreach (string distribution in new[] { "Steam", "Epic", "Portable" })
+            {
+                ct.ThrowIfCancellationRequested();
+                if (distribution == "Portable" && _fs.File.Exists(At(root, Ksp2Install.PrepatchMarker)))
+                    continue;
+                var definition = DeriveOriginalBaseline(descriptor, prepatch, distribution, root, null);
+                if (definition is null)
+                    continue;
+                var stock = StockBaselineManifest.FromJson(definition.Manifest);
+                if (await TreeMatchesAsync(root, stock, ct, externalStock: true))
+                    return new RecipeSource(stock, root);
+            }
+        }
+        catch (Exception failure) when (IsUnavailableStockSource(failure))
+        {
+            // A disconnected or linked source must not block the other verified inputs.
+        }
+        return null;
     }
 
     private string? MatchPrepatchDistribution(FullSourceReleaseDescriptor descriptor, StockBaselineManifest prepatch,
