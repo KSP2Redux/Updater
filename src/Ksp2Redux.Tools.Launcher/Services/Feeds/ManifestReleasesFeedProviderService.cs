@@ -242,7 +242,7 @@ public class ManifestReleasesFeedProviderService(
     {
         feed = feed.ForRecipeFeed(_environmentProvider);
         var source = launcherConfigService.Config.PatchDownloadSource;
-        if (feed.PublicChannel is { } channel && (_os.IsWindows() || _os.IsLinux()))
+        if (feed.PublicChannel is { } channel && (_os.IsWindows() || _os.IsNativeUnix()))
             return await GetPublicChannelAsync(source, channel);
         string? directUrl = feed.GetManifestUrl(source);
         if (!string.IsNullOrWhiteSpace(directUrl))

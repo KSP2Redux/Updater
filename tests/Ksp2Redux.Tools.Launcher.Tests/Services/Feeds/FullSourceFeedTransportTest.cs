@@ -105,13 +105,13 @@ public partial class FullSourceFeedTransportTest
 
     private static ManifestReleasesFeedProviderService Service(HttpMessageHandler handler,
         Func<TimeSpan, CancellationToken, Task>? delay = null, PatchDownloadSource source = PatchDownloadSource.R2,
-        TimeSpan? idleTimeout = null)
+        TimeSpan? idleTimeout = null, IOperatingSystemService? os = null)
     {
         var assembly = new Mock<IAssemblyService>();
         assembly.Setup(service => service.GetName()).Returns(new AssemblyName("Fixture") { Version = new Version(1, 0) });
         var configuration = new Mock<ILauncherConfigService>();
         configuration.SetupGet(service => service.Config).Returns(new LauncherConfig { PatchDownloadSource = source });
-        return new ManifestReleasesFeedProviderService(assembly.Object, configuration.Object, Mock.Of<ILogService>(), handler)
+        return new ManifestReleasesFeedProviderService(assembly.Object, configuration.Object, Mock.Of<ILogService>(), handler, operatingSystem: os)
         {
             RetryDelayAsync = delay ?? Task.Delay,
             MetadataIdleTimeout = idleTimeout
