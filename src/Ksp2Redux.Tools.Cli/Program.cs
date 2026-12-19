@@ -65,7 +65,7 @@ public static class Program
                     installs.AddCommand<InstallsShowCommand>("show")
                         .WithDescription("Show every setting of a KSP2 install profile.");
                     installs.AddCommand<InstallsSetCommand>("set")
-                        .WithDescription("Change a KSP2 install's path, launch arguments, graphics jobs or Steam launch.")
+                        .WithDescription("Change a KSP2 install's path, launch settings, stock backup or recovery folder.")
                         .WithExample("installs", "set", "Testing", "--args=\"-popupwindow\"", "--graphics-jobs", "off");
                     installs.AddCommand<InstallsDeleteCommand>("delete")
                         .WithDescription("Delete a KSP2 install's game files from disk and remove its profile.");

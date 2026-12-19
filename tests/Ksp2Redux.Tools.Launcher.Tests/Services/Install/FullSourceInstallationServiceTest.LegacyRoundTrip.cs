@@ -25,6 +25,7 @@ public partial class FullSourceInstallationServiceTest
     [TestCase(false, ReleaseChannels.SNAPSHOT)]
     [TestCase(true, ReleaseChannels.SNAPSHOT)]
     [TestCase(false, ReleaseChannels.SNAPSHOT, true)]
+    [TestCase(true, ReleaseChannels.SNAPSHOT, true)]
     [Platform("Win,Linux,MacOsX")]
     public async Task NativeLegacyRoundTrip_InstallsBeforeUpgradeAndAfterStockHandoffAsync(bool removeBackup, string channel,
         bool cancelDowngrade = false)
@@ -276,10 +277,13 @@ public partial class FullSourceInstallationServiceTest
             fixture.Entry.StockSourceFolder = original;
         }
         // Store verification restores the executable, but can leave old launcher markers behind.
-        if (!removeBackup)
-            Put(fs, fixture.Install, prepatchMarker, "stale marker");
+        Put(fs, fixture.Install, prepatchMarker, "stale marker");
+        const string nestedMarker = "Redux/Config/prepatched.nodelete";
+        Put(fs, fixture.Install, nestedMarker, USER_BYTES);
         // After the catalog is retired a second launcher must still wait for the old patch.
         int reservedSteps = 0;
+        // Stop just before snapshot creation or just after the prepatch has been applied.
+        int cancelAfterStep = removeBackup ? 1 : 2;
         using var cancellation = new CancellationTokenSource();
         var messages = new List<string>();
         Task Downgrade() => plans.ApplyToFolder(fromOmni, fixture.Install, message => messages.Add(message.English), (_, _) => { }, (step, _) =>
@@ -289,16 +293,20 @@ public partial class FullSourceInstallationServiceTest
                 using var lease = launchState.AcquireLaunchLease(fixture.Install);
             });
             reservedSteps++;
-            if (cancelDowngrade && step == 2)
+            if (cancelDowngrade && step == cancelAfterStep)
                 cancellation.Cancel();
         }, cancellation.Token);
         if (cancelDowngrade)
         {
             Assert.That(async () => await Downgrade(), Throws.InstanceOf<OperationCanceledException>());
-            Assert.That(reservedSteps, Is.EqualTo(2));
+            Assert.That(reservedSteps, Is.EqualTo(cancelAfterStep));
             Assert.That(coordinator.HasCatalog(fixture.Install), Is.False);
             Assert.That(fs.File.ReadAllBytes(fixture.Entry.ExePath), Is.EqualTo(fs.File.ReadAllBytes(At(fs, original, Ksp2Install.KSP2_EXE_NAME))));
             Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, livePreference)), Is.EqualTo(updatedSettings));
+            if (cancelAfterStep == 2)
+                Assert.That(fs.File.Exists(At(fs, fixture.Install, prepatchMarker)), Is.False);
+            else
+                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, prepatchMarker)), Is.EqualTo("stale marker"));
             await InstallLegacyAsync();
             Assert.That(messages, Has.Some.Contains("original game"));
         }
@@ -319,11 +327,40 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fs.File.Exists(At(fs, fixture.Install, deletedPreference)), Is.False);
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userConfig)), Is.EqualTo(configContents));
         AssertLegacySnapshotText(userConfig, configContents);
+        AssertLegacySnapshotText(nestedMarker, USER_BYTES);
         using (var snapshot = zip.OpenRead(fixture.Archive))
+        {
             Assert.That(snapshot.Entries.Select(entry => entry.FullName.Replace('\\', '/')).Intersect(imported), Is.Empty);
+            Assert.That(snapshot.GetEntry(prepatchMarker), Is.Null);
+        }
         string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
         if (removeBackup)
+        {
+            var uninstall = new InstallPlan();
+            uninstall.Uninstall();
+            await ApplyAsync(uninstall);
+            var restored = new Ksp2Install(fs, modules, fixture.Entry.ExePath);
+            Assert.That(restored.Distribution, Is.EqualTo(steam ? GameDistribution.Steam : GameDistribution.Portable));
+            Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, nestedMarker)), Is.EqualTo(USER_BYTES));
+            if (!steam)
+            {
+                // A portable baseline can itself be prepatched. Preserve its verified marker on uninstall.
+                const string marker = "original prepatch marker";
+                Put(fs, fixture.Install, prepatchMarker, marker);
+                var marked = new StockBaselineManifest(originalStock.BaselineIdentity, originalStock.Provenance,
+                    files.Append(new StockBaselineFile(prepatchMarker, marker.Length, Digest(Encoding.UTF8.GetBytes(marker)))));
+                marked = WithNativeModes(marked, fixture.Install);
+                var normalized = stock with { Stock = marked, CurrentOwned = marked };
+                fixture.Preparation.Setup(service => service.VerifyStockAsync(normalized, It.IsAny<CancellationToken>()))
+                    .Returns(Task.CompletedTask);
+                await coordinator.ApplyAsync(fixture.Entry.Id, target, normalized, false, _ => { }, CancellationToken.None);
+                await ApplyAsync(fromOmni);
+                AssertLegacySnapshotText(prepatchMarker, marker);
+                await ApplyAsync(uninstall);
+                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, prepatchMarker)), Is.EqualTo(marker));
+            }
             return;
+        }
         string retained = fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Single();
         Assert.That(fs.File.ReadAllBytes(retained), Is.EqualTo(v3Archive));
 

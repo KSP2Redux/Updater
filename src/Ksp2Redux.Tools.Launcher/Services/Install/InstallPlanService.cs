@@ -447,7 +447,9 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 {
                     log(Loc.Message("Install.ApplyingPrepatch"));
                     var exe = fileSystem.Path.Combine(install, Ksp2Install.KSP2_EXE_NAME);
-                    var distribution = SelectLegacyPrepatch(new Ksp2Install(fileSystem, moduleDefinitionService, exe), restoredStock);
+                    bool stockOwnsMarker = restoredStock?.Files.Any(file => file.Path == Ksp2Install.PrepatchMarker) == true;
+                    var distribution = SelectLegacyPrepatch(new Ksp2Install(fileSystem, moduleDefinitionService, exe),
+                        stockOwnsMarker ? null : restoredStock);
                     if (distribution == Distribution.Redux)
                     {
                         throw Loc.Message("Install.Error.PrepatchOnRedux").ToException(message => new Exception(message));
@@ -458,7 +460,9 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     {
                         using var backup = InstallProgressClock.TrackActivity(new InstallProgressMessage(
                             "Backing up the original game files", "Install.Progress.BackingUpOriginalGameFiles"));
-                        cacheService.RecursivelyCreateCache(install);
+                        // A marker left by an earlier install must not turn restored stock into a prepatched game.
+                        cacheService.RecursivelyCreateCache(install,
+                            omitPrepatchMarker: !stockOwnsMarker && distribution != Distribution.Prepatched);
                     }
 
                     if (fileSystem.File.Exists(fileSystem.Path.Combine(install, "winhttp.dll")))
@@ -608,15 +612,15 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         }
     }
 
-    private Distribution SelectLegacyPrepatch(Ksp2Install install, StockBaselineManifest? restoredStock)
+    private Distribution SelectLegacyPrepatch(Ksp2Install install, StockBaselineManifest? unmarkedStock)
     {
         if (install.Distribution == Distribution.Redux)
             return Distribution.Redux;
-        if (restoredStock is not null && !restoredStock.Files.Any(file => file.Path == Ksp2Install.PrepatchMarker))
-            return FullSourcePreparationService.OriginalStockDistribution(restoredStock, zipFileService) ?? install.Storefront;
+        if (unmarkedStock is not null)
+            return FullSourcePreparationService.OriginalStockDistribution(unmarkedStock, zipFileService) ?? install.Storefront;
 
-        // Cancelling a downgrade can restore a stale marker from the legacy ZIP after the
-        // Omni catalog has been retired. An exact original executable still needs its prepatch.
+        // A downgrade can stop after the Omni catalog is retired but before the ZIP is written.
+        // An exact original executable still needs its prepatch even if a stale marker survived.
         if (install.Distribution != Distribution.Prepatched || install.Storefront is not (Distribution.Steam or Distribution.Epic))
             return install.Distribution;
         string resource = install.Storefront == Distribution.Steam ? STEAM_PREPATCH_NAME : EPIC_PREPATCH_NAME;
