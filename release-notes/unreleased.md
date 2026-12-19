@@ -1,4 +1,4 @@
-# Launcher 0.6.5.4
+# Unreleased launcher changes
 
 * Speeds up Omni installs, upgrades, and downgrades on Windows with faster backup checks and transaction staging. The launcher and CLI request high CPU performance during installs and restore the prior Windows power policy afterward.
 * Shows progress during stock preparation, reconstruction, verification, and cleanup. The launcher waits for committed cleanup before closing.
