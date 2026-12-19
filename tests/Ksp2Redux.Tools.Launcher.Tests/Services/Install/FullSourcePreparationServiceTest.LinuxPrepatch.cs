@@ -24,7 +24,7 @@ public partial class FullSourcePreparationServiceTest
 {
     private const string NATIVE_MAC_EXECUTABLE = "KSP2.app/Contents/MacOS/Kerbal Space Program 2";
 
-    private static async Task<Fixture> CreateLinuxPrepatchFixtureAsync(NativeLinuxFixture native)
+    private static async Task<Fixture> CreateLinuxPrepatchFixtureAsync(NativeLinuxFixture native, bool runnableMacPlayer = false)
     {
         var fs = native.FileSystem;
         string stockRoot = At(fs, native.Root, "original");
@@ -76,6 +76,11 @@ public partial class FullSourcePreparationServiceTest
             ["Redux/Addressables/StandaloneOSX/shaders.bundle"] = "mac shaders"u8.ToArray(),
             ["Redux/Addressables/StandaloneWindows64/common.bundle"] = "shared content"u8.ToArray()
         };
+        if (runnableMacPlayer)
+        {
+            foreach (var (path, bytes) in TestHelpers.MacPlayerFiles())
+                targetFiles[path] = bytes;
+        }
         StockBaselineManifest target = PutManifest(fs, targetRoot, RELEASE_ID, targetFiles);
         var pipeline = new ReleaseRecipePipeline(fs);
         var publication = pipeline.PublishHosted(targetRoot, target,

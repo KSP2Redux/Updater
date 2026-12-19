@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
@@ -21,7 +22,7 @@ public partial class FullSourcePreparationServiceTest
     {
         using var native = new NativeLinuxFixture("-mac-downgrade");
         var fs = native.FileSystem;
-        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native, runnableMacPlayer: true);
         fixture.Entry.KeepStockBackup = keepBackup;
         fixture.Entry.LaunchNatively = true;
         var legacy = CreateLegacySnapshot(fixture);
@@ -53,6 +54,35 @@ public partial class FullSourcePreparationServiceTest
         const string mod = "GameData/Mods/KSP1/player.cfg";
         Put(fs, game, config, "modified settings"u8.ToArray());
         Put(fs, game, mod, "imported mod"u8.ToArray());
+
+        async Task AssertStartsAsync()
+        {
+            var binary = omni.FindNativeMacExecutable();
+            Assert.That(binary, Is.EqualTo(At(fs, game, NATIVE_MAC_EXECUTABLE)));
+            using var player = Process.Start(new ProcessStartInfo(binary!) { RedirectStandardOutput = true })!;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            try
+            {
+                await player.WaitForExitAsync(timeout.Token);
+                Assert.That(player.ExitCode, Is.Zero);
+                Assert.That(await player.StandardOutput.ReadLineAsync(timeout.Token), Is.EqualTo("Mock application for KSP2 Redux"));
+            }
+            finally
+            {
+                if (!player.HasExited) player.Kill();
+            }
+        }
+
+        await AssertStartsAsync();
+        fs.File.Delete(At(fs, game, NATIVE_MAC_EXECUTABLE));
+        Assert.That(omni.FindNativeMacExecutable(), Is.Null);
+        if (!keepBackup)
+            fixture.Entry.StockSourceFolder = fixture.StockRoot;
+        await plans.ApplyToFolder(feed.GetFullSourcePlan(feed.GetLatestVersion()!, repair: true)!, game,
+            _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        fixture.Entry.StockSourceFolder = null;
+        await AssertStartsAsync();
+        AssertTree(fs, game, fixture.Target);
 
         var older = feed.GetAllVersions().Single(version => version.BuildNumber == "103184");
         var downgrade = feed.GetPatchListToVersion(omni.GameVersion!, older, omni.HasManagedCatalog);

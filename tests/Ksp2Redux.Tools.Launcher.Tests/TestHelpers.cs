@@ -16,6 +16,29 @@ namespace Ksp2Redux.Tools.Launcher.Tests;
 
 public static class TestHelpers
 {
+    // A system command copied into an app can be killed by macOS before it runs.
+    // Use the signed apphost that this test build already produced instead.
+    internal static Dictionary<string, byte[]> MacPlayerFiles()
+    {
+        const string root = "KSP2.app/Contents/MacOS/";
+        return new()
+        {
+            [root + "Kerbal Space Program 2"] = Read("AppHost"),
+            [root + "MockGame.dll"] = Read("MockGame.exe"),
+            [root + "MockGame.runtimeconfig.json"] = Read("RuntimeConfig"),
+            [root + "MockGame.deps.json"] = Read("Dependencies")
+        };
+
+        static byte[] Read(string name)
+        {
+            using var stream = typeof(TestHelpers).Assembly.GetManifestResourceStream("Ksp2Redux.Tools.Launcher.Tests.MockGame." + name)
+                ?? throw new InvalidOperationException($"Missing Mac test player resource {name}.");
+            var bytes = new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            return bytes;
+        }
+    }
+
     internal static void InterruptLegacyRestore(MockFileSystem fs, Mock<IZipFileService> zip, string root,
         bool deletedConfig = false, bool includeExe = true)
     {

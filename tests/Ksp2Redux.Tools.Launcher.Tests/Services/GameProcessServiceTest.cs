@@ -22,7 +22,8 @@ public class GameProcessServiceTest
         var exe = fs.Path.Combine(temp.Root, Ksp2Install.KSP2_EXE_NAME);
         fs.File.WriteAllText(exe, "fixture");
         var binary = Ksp2InstallTest.PutMacLayer(fs, temp.Root);
-        fs.File.WriteAllBytes(binary, fs.File.ReadAllBytes("/bin/sleep"));
+        foreach (var (relative, bytes) in TestHelpers.MacPlayerFiles())
+            fs.File.WriteAllBytes(fs.Path.Combine(temp.Root, relative), bytes);
         var install = new Ksp2Install(fs, Mock.Of<IModuleDefinitionService>(), exe);
         StockArchive.ApplyUnixPermissions(fs, binary, 420);
         Assert.That(install.FindNativeMacExecutable(), Is.Null);
@@ -31,9 +32,14 @@ public class GameProcessServiceTest
 
         var wine = new Mock<IWineRuntimeService>(MockBehavior.Strict);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var player = System.Diagnostics.Process.Start(binary, "30")!;
+        using var player = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(binary, "wait-for-stop")
+        {
+            RedirectStandardOutput = true
+        })!;
         try
         {
+            Assert.That(await player.StandardOutput.ReadLineAsync(timeout.Token), Is.EqualTo("Mock application for KSP2 Redux"));
+            Assert.That(player.HasExited, Is.False);
             var ownPlayer = (player.Id, UnderWine: false);
             Assert.That(GameProcessFinder.FindOnMacOS(), Does.Contain(ownPlayer));
             var errors = await GameProcessService.StopMacGamesAsync([ownPlayer], wine.Object, _ => { }, timeout.Token);
