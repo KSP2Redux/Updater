@@ -564,6 +564,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     _engine.ValidateControlledPath(target.SourceRoot);
                     if (!HasExactSourceLayout(_fs, target.SourceRoot, preparedLayout, ct))
                         throw new InvalidDataException("The prepared source changed before transfer. Evidence retained.");
+                    // A published source must already match the recovery contract if the process stops after the rename.
+                    if (portableLinuxRelease)
+                        ApplySourcePermissions(target.SourceRoot, SourceContract(catalog, operation), ct);
                     if (_os.IsLinux())
                         StockArchive.PublishLinuxDirectory(_fs, target.SourceRoot, operation.SourceRoot);
                     else
@@ -584,8 +587,6 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     }
                 }
             }
-            else if (portableLinuxRelease)
-                ApplySourcePermissions(operation.SourceRoot, SourceContract(catalog, operation), ct);
             log(Loc.Message("Install.Apply.CheckingStagedRelease"));
             operation = operation with { Archive = archive };
             return ApplyPrepared(entry, catalog, operation, log, ct, verifiedCurrent);

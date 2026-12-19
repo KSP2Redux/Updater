@@ -246,6 +246,50 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
     }
 
+    [TestCase(false), TestCase(true), Platform("Linux")]
+    public async Task LinuxPrepatch_InterruptedStageMoveRetiresOnlyUnchangedPayloadsAsync(bool changed)
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            throw new PlatformNotSupportedException();
+        using var native = new NativeLinuxFixture($"-stage-move-{changed}");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        fs.File.SetUnixFileMode(fixture.Entry.ExePath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var (target, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
+            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        using var lease = target.StageLease!;
+        string storage = At(fs, native.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        using var cancellation = new CancellationTokenSource();
+        var coordinator = fixture.Coordinator((name, after) =>
+        {
+            if (name != "stage-create" || !after)
+                return;
+            Assert.That(fs.Directory.Exists(target.SourceRoot), Is.False);
+            if (changed)
+            {
+                string source = fs.Directory.GetDirectories(storage, "*-source").Single();
+                fs.File.WriteAllText(At(fs, source, Ksp2Install.KSP2_EXE_NAME), "changed after move");
+            }
+            cancellation.Cancel();
+        });
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            coordinator.ApplyAsync(fixture.Entry.Id, target with { MayConsumeSource = true }, stock, false,
+                _ => { }, cancellation.Token));
+        Assert.That(fixture.Coordinator().Reconcile(fixture.Entry.Id)!.Release, Is.Null);
+        AssertTree(fs, fixture.Install, fixture.Stock);
+        string[] retained = fs.Directory.GetDirectories(storage, "*-source");
+        if (changed)
+        {
+            Assert.That(fs.File.ReadAllText(At(fs, retained.Single(), Ksp2Install.KSP2_EXE_NAME)), Is.EqualTo("changed after move"));
+        }
+        else
+        {
+            Assert.That(retained, Is.Empty);
+        }
+    }
+
     [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux")]
     public async Task LinuxPrepatch_RestartRetiresOnlyVerifiedAbandonedBackupsAsync(bool changed, bool interruptedTarget)
     {
