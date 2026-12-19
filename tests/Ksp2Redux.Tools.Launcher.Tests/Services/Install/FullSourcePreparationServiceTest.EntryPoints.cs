@@ -369,9 +369,9 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(installs.ActiveEntry!.ReleaseChannel, Is.EqualTo(CHANNEL));
     }
 
-    private static async Task<HomeTabViewModel> OpenHomeAsync(Fixture fixture)
+    private static async Task<HomeTabViewModel> OpenHomeAsync(Fixture fixture, IServiceProvider? services = null)
     {
-        IServiceProvider services = Services(fixture);
+        services ??= Services(fixture);
         var installs = services.GetRequiredService<IKsp2InstallService>();
         installs.TryLoadKsp2Install();
         var feed = new ManifestReleasesFeed(fixture.Transport.Object, Mock.Of<ILogService>(), fixture.Storage, fixture.Config.Feeds[0]);
@@ -382,6 +382,42 @@ public partial class FullSourcePreparationServiceTest
             Mock.Of<IMessageBoxService>(), services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
             Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), services.GetRequiredService<IGameProcessService>(),
             services.GetRequiredService<IInstallationStateService>());
+    }
+
+    [AvaloniaTest]
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task PublicChannel_OfflineStartOrChangingProfilesKeepsTheInstalledBuild(bool offline)
+    {
+        Fixture fixture = Create();
+        var prepared = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+        await fixture.Coordinator().ApplyAsync(fixture.Entry.Id, prepared,
+            await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
+        var services = Services(fixture);
+        var installs = services.GetRequiredService<IKsp2InstallService>();
+        if (offline)
+        {
+            fixture.Transport.Setup(provider => provider.GetManifest(It.IsAny<FeedInfo>()))
+                .ThrowsAsync(new HttpRequestException("No route to the mirror."));
+        }
+        else
+        {
+            var other = installs.AddInstall(At(fixture.Fs, fixture.StockRoot, Ksp2Install.KSP2_EXE_NAME), "Other");
+            installs.SetActiveInstall(other.Id);
+            fixture.Patch = fixture.Patch with { Version = "2.0.0.1.199", FullSource = null, Url = "https://fixture.test/old.patch" };
+        }
+
+        var home = await OpenHomeAsync(fixture, services);
+        if (!offline)
+        {
+            home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+            installs.SetActiveInstall(fixture.Entry.Id);
+            Dispatcher.UIThread.RunJobs();
+        }
+        home.RefreshMainButtonState();
+        Assert.That(home.SelectedVersion?.Channel, Is.EqualTo("installed"));
+        Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Launch));
+        Assert.That(home.MainButtonEnabled, Is.True);
     }
 
     [AvaloniaTest]

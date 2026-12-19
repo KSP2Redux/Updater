@@ -273,6 +273,7 @@ public partial class HomeTabViewModel : ViewModelBase
 
     private bool _suppressInstallSelectionChange;
     private bool _appliedLaunchVersionDefault;
+    private Guid? _versionsInstallId;
 
     private void SyncSelectedInstall()
     {
@@ -361,7 +362,10 @@ public partial class HomeTabViewModel : ViewModelBase
     // Capture and restore it around the rebuild instead.
     private void RebuildVersionsCollectionPreservingSelection()
     {
-        var previous = SelectedVersion;
+        // A selected downgrade belongs to this profile. Startup may show the installed row
+        // while the first release list is still loading.
+        var previous = _appliedLaunchVersionDefault && _versionsInstallId == _ksp2InstallService.ActiveEntry?.Id
+            ? SelectedVersion : null;
         RebuildVersionsCollection();
         if (previous is not null)
         {
@@ -780,10 +784,12 @@ public partial class HomeTabViewModel : ViewModelBase
         }
         
         
+        _versionsInstallId = _ksp2InstallService.ActiveEntry?.Id;
         var activeChannel = _ksp2InstallService.ActiveEntry?.ReleaseChannel;
         if (string.IsNullOrEmpty(activeChannel)
             || !_releasesFeedService.ReleasesFeed.TryGetValue(activeChannel, out var value))
         {
+            SelectedVersion = currentVersion;
             return;
         }
         // Select the correct version with the release view
