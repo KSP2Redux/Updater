@@ -104,16 +104,7 @@ public class LauncherConfigService : ILauncherConfigService
         bool didMigrate = false;
         foreach (var feed in Config.Feeds)
         {
-            bool isPublicRepository = string.Equals(
-                feed.Repository.TrimEnd('/'),
-                LauncherConfig.PUBLIC_REPOSITORY,
-                StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(
-                    feed.Repository.TrimEnd('/'),
-                    "KSP2Redux/Redux",
-                    StringComparison.OrdinalIgnoreCase);
-            bool isPublicManifest = feed.Filename is "manifest-stable.json" or "manifest-beta.json";
-            if (!isPublicRepository || !isPublicManifest || !string.IsNullOrWhiteSpace(feed.Token))
+            if (feed.PublicChannel is null)
                 continue;
 
             string r2Url = $"{LauncherConfig.R2_MANIFEST_BASE_URL}/{feed.Filename}";

@@ -17,6 +17,28 @@ public class FeedInfo
     public string? R2ManifestUrl { get; set; }
     public string? GitHubManifestUrl { get; set; }
 
+    // Only the default public feeds have a companion recipe list. Older profiles may lack mirror URLs.
+    internal string? PublicChannel
+    {
+        get
+        {
+            string repository = Repository.TrimEnd('/');
+            if ((!repository.Equals(LauncherConfig.PUBLIC_REPOSITORY, StringComparison.OrdinalIgnoreCase) &&
+                 !repository.Equals("KSP2Redux/Redux", StringComparison.OrdinalIgnoreCase)) ||
+                !string.IsNullOrWhiteSpace(Token) || !string.IsNullOrWhiteSpace(TokenEnvironmentVariable) ||
+                (!string.IsNullOrWhiteSpace(R2ManifestUrl) && R2ManifestUrl != $"{LauncherConfig.R2_MANIFEST_BASE_URL}/{Filename}") ||
+                (!string.IsNullOrWhiteSpace(GitHubManifestUrl) && GitHubManifestUrl != $"{LauncherConfig.GITHUB_MANIFEST_BASE_URL}/{Filename}"))
+                return null;
+
+            return Filename switch
+            {
+                "manifest-stable.json" => ReleaseChannels.STABLE,
+                "manifest-beta.json" => ReleaseChannels.SNAPSHOT,
+                _ => null
+            };
+        }
+    }
+
     /// <summary>
     /// Copy the configured authority locations without retaining credentials in an operation selection.
     /// </summary>
