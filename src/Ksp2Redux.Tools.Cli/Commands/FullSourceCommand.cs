@@ -35,8 +35,8 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
                 if (CliConfirm.Ask(context.Output, settings.AssumeYes,
                         $"Return '{entry.Name}' to its original stock generation?", requireAnswer: false) == ConfirmAnswer.Declined)
                     return context.Output.Fail(ExitCode.CANCELLED, "Nothing was removed.");
-                status = await Task.Run(() => coordinator.UninstallToStockAsync(entry.Id,
-                    context.Output.Progress, cancellationToken, installRoot), cancellationToken);
+                status = await Task.Run(() => context.InstallPlanService.UninstallToStockAsync(entry.Id,
+                    installRoot, line => context.Output.Progress(line.English), cancellationToken), cancellationToken);
                 break;
             case "apply":
             case "repair":

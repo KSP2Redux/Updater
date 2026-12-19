@@ -174,9 +174,11 @@ public partial class FullSourceInstallationServiceTest
         // The synthetic installer uses Windows-style stock preparation. A second launcher uses the actual host.
         var launcher = fixture with { Os = new OperatingSystemService() };
         var launchState = new InstallationStateService(fs, zip, launcher.Service());
+        List<string> backedUpBefore = [];
         var plans = new InstallPlanService(fs, new CacheService(fs, zip, state), SystemEnvironmentProvider.Instance,
             assembly.Object, modules, zip, fixture.Space, downloads.Object, fixture.Configuration, state,
-            fullSource: coordinator, preparation: fixture.Preparation.Object, bootConfig: boot);
+            fullSource: coordinator, preparation: fixture.Preparation.Object, bootConfig: boot,
+            saveBackupService: ObserveBackups(fixture, backedUpBefore));
 
         const string livePreference = "Redux/Config/nested/player.json";
         Put(fs, fixture.Install, livePreference, "older setting in stock snapshot");
@@ -229,8 +231,10 @@ public partial class FullSourceInstallationServiceTest
         fixture.Preparation.Setup(service => service.VerifyStockAsync(stock, It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
+        backedUpBefore.Clear();
         var failure = await Assert.ThrowsAsync<IOException>(() => ApplyAsync(upgrade));
         Assert.That(failure!.Message, Is.EqualTo(preparationInterrupted));
+        Assert.That(backedUpBefore, Is.EqualTo(new[] { legacyExe }));
         await ApplyAsync(upgrade);
         AssertV3Bytes();
         Assert.That(fs.File.Exists(At(fs, fixture.Install, staleFile)), Is.False);
@@ -283,6 +287,7 @@ public partial class FullSourceInstallationServiceTest
         int cancelAfterStep = removeBackup ? 1 : 2;
         using var cancellation = new CancellationTokenSource();
         var messages = new List<string>();
+        backedUpBefore.Clear();
         Task Downgrade() => plans.ApplyToFolder(fromOmni, fixture.Install, message => messages.Add(message.English), (_, _) => { }, (step, _) =>
         {
             Assert.Throws<IOException>(() =>
@@ -311,6 +316,7 @@ public partial class FullSourceInstallationServiceTest
         {
             await Downgrade();
             Assert.That(reservedSteps, Is.EqualTo(fromOmni.Steps.Count));
+            Assert.That(backedUpBefore, Is.EqualTo(new[] { "full source generation two" }));
         }
         using (launchState.AcquireLaunchLease(fixture.Install)) { }
         Assert.That(coordinator.HasCatalog(fixture.Install), Is.False);

@@ -186,6 +186,9 @@ public partial class FullSourcePreparationServiceTest
     }
 
     [TestCase("Redux/Config/preferences")]
+    [TestCase("Redux/config.json")]
+    [TestCase("disabled_plugins.cfg")]
+    [TestCase("feature_defaults.cfg")]
     [TestCase("Mods/example/plugin.dll")]
     public async Task LegacyUpgrade_CreditsOnlyFilesRemovedByRestoreAndReusesTheMarkerOnRetry(string retained)
     {

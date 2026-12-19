@@ -20,6 +20,9 @@ public interface IInstallPlanService
     Task ApplyToFolder(InstallPlan installPlan, string install, Action<LogMessage> log,
         Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct,
         Action<InstallPhaseProgress>? progress = null);
+
+    Task<FullSourceInstallationStatus> UninstallToStockAsync(Guid installationId, string install,
+        Action<LogMessage> log, CancellationToken ct);
 }
 
 public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheService, IEnvironmentProvider environmentProvider,
@@ -143,20 +146,20 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             ? text => log(InstallProgressLocalization.KnownMessage(text))
             : text => sink(InstallProgressLocalization.KnownMessage(text));
 
-        Task ApplyPreparedAsync(Guid id, FullSourcePreparedTarget target, FullSourceStockPreparation? stock) =>
-            fullSource is FullSourceInstallationService service
-                ? service.ApplyWithMessagesAsync(id, target, stock, installPlan.IsFullSourceRepair, log, ct, install)
-                : fullSource!.ApplyAsync(id, target, stock, installPlan.IsFullSourceRepair, patchLog, ct, install);
+        Task ApplyPreparedAsync(Guid id, FullSourcePreparedTarget target, FullSourceStockPreparation? stock)
+        {
+            if (fullSource is FullSourceInstallationService service)
+                return service.ApplyWithMessagesAsync(id, target, stock, installPlan.IsFullSourceRepair, log, ct, install,
+                    () => BackUpSaves(install, log, ct));
+            BackUpSaves(install, log, ct);
+            return fullSource!.ApplyAsync(id, target, stock, installPlan.IsFullSourceRepair, patchLog, ct, install);
+        }
 
         Task UpgradeLegacyAsync(Guid id, Func<Task> uninstall,
             Func<Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)>> prepare) =>
             fullSource is FullSourceInstallationService service
                 ? service.UpgradeLegacyWithMessagesAsync(id, uninstall, prepare, log, ct, install)
                 : fullSource!.UpgradeLegacyAsync(id, uninstall, prepare, patchLog, ct, install);
-
-        Task RestoreOriginalAsync(Guid id) => fullSource is FullSourceInstallationService service
-            ? service.UninstallToStockWithMessagesAsync(id, log, ct, install)
-            : fullSource!.UninstallToStockAsync(id, patchLog, ct, install);
 
         Task UninstallLegacyAsync()
         {
@@ -201,7 +204,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                         {
                             // Restore removes the overlay before extraction and retires the ZIP afterwards.
                             long removed = GetSnapshotSize(install, "",
-                                [.. cacheService.IgnoredDirectories, fileSystem.Path.Combine("Redux", "Config")], ct);
+                                [.. cacheService.IgnoredDirectories, fileSystem.Path.Combine("Redux", "Config")], ct,
+                                keepPlayerSettings: true);
                             recipe = await selected.PreflightLegacyUpgradeAsync(installPlan, entry.Id,
                                 backup.Extracted - removed, backup.Compressed, downloadProgress, log, ct);
                         }
@@ -292,7 +296,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             installPlan.Steps[0] is UninstallStep or RevertToStockStep)
         {
             var entry = launcherConfigService.Config.Ksp2Installs.Single(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install);
-            await Task.Run(() => RestoreOriginalAsync(entry.Id), ct);
+            await Task.Run(() => UninstallToStockAsync(entry.Id, install, log, ct), ct);
             stepsProgress(1, 1);
             return;
         }
@@ -364,14 +368,32 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true, handoff: handoff);
             CacheService.ValidateRestoreTree(fileSystem, install);
             ct.ThrowIfCancellationRequested();
-            if (fullSource is FullSourceInstallationService coordinator)
-            {
-                await coordinator.UninstallToStockWithMessagesAsync(managedEntry.Id, log, ct, install, InstallLegacyAsync);
-                return;
-            }
-            await RestoreOriginalAsync(managedEntry.Id);
+            await RestoreStockAsync(managedEntry.Id, install, log, ct, InstallLegacyAsync);
+            return;
         }
+        if (installPlan.Steps.Count > 0) BackUpSaves(install, log, ct);
         await InstallLegacyAsync(null);
+    }
+
+    public Task<FullSourceInstallationStatus> UninstallToStockAsync(Guid installationId, string install,
+        Action<LogMessage> log, CancellationToken ct) =>
+        RestoreStockAsync(installationId, install, log, ct, null);
+
+    private async Task<FullSourceInstallationStatus> RestoreStockAsync(Guid installationId, string install,
+        Action<LogMessage> log, CancellationToken ct, Func<StockBaselineManifest?, Task>? installLegacy)
+    {
+        if (fullSource is null)
+            throw new InvalidOperationException("The full-source coordinator is not registered.");
+        if (fullSource is FullSourceInstallationService coordinator)
+            return await coordinator.UninstallToStockWithMessagesAsync(installationId, log, ct, install,
+                installLegacy, () => BackUpSaves(install, log, ct));
+
+        BackUpSaves(install, log, ct);
+        var status = await fullSource.UninstallToStockAsync(installationId,
+            text => log(InstallProgressLocalization.KnownMessage(text)), ct, install);
+        if (installLegacy is not null)
+            await installLegacy(null);
+        return status;
     }
 
     private async Task ApplyLegacyStepsAsync(InstallPlan installPlan, string install, Action<LogMessage> log,
@@ -391,8 +413,6 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     .ToException(message => new IOException(message, failure));
             }
         }
-
-        if (installPlan.Steps.Count > 0) BackUpSaves(install, log, ct);
 
         var i = 0;
         bool mutationStarted = false;
@@ -671,6 +691,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     // backup is a way back rather than a precondition: a failed backup is reported and the install goes on.
     private void BackUpSaves(string install, Action<LogMessage> log, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (saveBackupService is null) return;
         try
         {
@@ -831,7 +852,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         EnsureVolumeSpace(install, requiredBytes, "Install.Disk.Install");
     }
 
-    private long GetSnapshotSize(string directory, string prefix, List<string> ignoredDirectories, CancellationToken ct = default)
+    private long GetSnapshotSize(string directory, string prefix, List<string> ignoredDirectories, CancellationToken ct = default,
+        bool keepPlayerSettings = false)
     {
         ct.ThrowIfCancellationRequested();
         if (CacheService.IsIgnored(fileSystem, prefix, ignoredDirectories)) return 0;
@@ -841,6 +863,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         foreach (var file in dir.GetFiles())
         {
             if (file.Name == "uninstall.zip" && prefix == "") continue;
+            if (keepPlayerSettings && CacheService.IsPlayerSetting(fileSystem, fileSystem.Path.Combine(prefix, file.Name))) continue;
             try { total = checked(total + file.Length); }
             catch (IOException) { /* file may have been removed/locked concurrently; ignore for this estimate */ }
         }
@@ -848,7 +871,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         foreach (var subDir in dir.GetDirectories())
         {
             if ((subDir.Attributes & FileAttributes.ReparsePoint) == 0)
-                total = checked(total + GetSnapshotSize(subDir.FullName, fileSystem.Path.Combine(prefix, subDir.Name), ignoredDirectories, ct));
+                total = checked(total + GetSnapshotSize(subDir.FullName, fileSystem.Path.Combine(prefix, subDir.Name),
+                    ignoredDirectories, ct, keepPlayerSettings));
         }
         return total;
     }

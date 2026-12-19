@@ -38,7 +38,8 @@ public partial class FullSourceInstallationService
         UninstallToStockWithMessagesAsync(installationId, message => log(message.English), ct, expectedInstallRoot);
 
     internal async Task<FullSourceInstallationStatus> UninstallToStockWithMessagesAsync(Guid installationId, Action<LogMessage> log,
-        CancellationToken ct, string expectedInstallRoot, Func<StockBaselineManifest, Task>? installLegacy = null)
+        CancellationToken ct, string expectedInstallRoot, Func<StockBaselineManifest, Task>? installLegacy = null,
+        Action? backUpSaves = null)
     {
         EnsureSupported();
         using var qos = InstallQualityOfService.Acquire(_log);
@@ -50,6 +51,7 @@ public partial class FullSourceInstallationService
         // A retried external restore can supply the original game even when the pinned ZIP is missing.
         Catalog catalog = EnsureReadyLocked(entry, allowMissingBackup: true)
             ?? throw new InvalidDataException("The installation has no full-source catalog.");
+        backUpSaves?.Invoke();
         if (catalog.Release is not null || catalog.LastResult != InstallTransactionResult.Committed)
         {
             await UninstallLockedAsync(entry, log, ct);
