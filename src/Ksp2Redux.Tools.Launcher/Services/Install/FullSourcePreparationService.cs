@@ -1388,7 +1388,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         return root;
     }
 
-    private bool CanRetirePreparationStages => _os.IsWindows() || _os.IsLinux();
+    private bool CanRetirePreparationStages => _os.IsWindows() || _os.IsNativeUnix();
 
     private FileSystemStream Lease() => Lease(null, CancellationToken.None);
 
@@ -1406,7 +1406,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             if (CanRetirePreparationStages)
             {
                 SweepTrackedStages(root, ct);
-                if (release is not null)
+                // macOS has always recorded ownership. Never adopt unrelated unmarked folders there.
+                if (release is not null && !_os.IsNativeMacOS())
                     SweepLegacyStages(root, release.TrustedStageManifests, ct);
             }
             return lease;
