@@ -26,6 +26,14 @@ public static class LauncherInstance
     public static IDisposable? TryReserve(int? updateParent = null, string? parentExecutable = null) =>
         TryReserve(MUTEX_NAME, updateParent, parentExecutable);
 
+    // An update can share the parent's marker while replacing it. If recovery blocks
+    // that replacement, only the last launcher left may open a window and save settings.
+    internal static IDisposable? TryReserveAfterFailedUpdate(IDisposable handoff, string name = MUTEX_NAME)
+    {
+        handoff.Dispose();
+        return TryReserve(name);
+    }
+
     internal static IDisposable? TryReserve(string name, int? updateParent = null, string? parentExecutable = null)
     {
         // Creation is the atomic check. Holding the handle without taking thread ownership

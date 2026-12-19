@@ -81,6 +81,27 @@ public class LauncherInstanceTest
     }
 
     [Test]
+    public void BlockedUpdateCannotOpenASecondDesktopWhileItsParentIsRunning()
+    {
+        var environment = SystemEnvironmentProvider.Instance;
+        using (var original = LauncherInstance.TryReserve(_name))
+        {
+            Assert.That(original, Is.Not.Null);
+            var handoff = LauncherInstance.TryReserve(_name, environment.ProcessId, environment.ProcessPath);
+            Assert.That(handoff, Is.Not.Null);
+            using var secondWindow = LauncherInstance.TryReserveAfterFailedUpdate(handoff!, _name);
+            Assert.That(secondWindow, Is.Null);
+        }
+
+        var incoming = LauncherInstance.TryReserve(_name, int.MaxValue, environment.ProcessPath);
+        Assert.That(incoming, Is.Not.Null);
+        using var recoveryWindow = LauncherInstance.TryReserveAfterFailedUpdate(incoming!, _name);
+        Assert.That(recoveryWindow, Is.Not.Null);
+        using var writer = LauncherInstance.TryReserve(_name);
+        Assert.That(writer, Is.Null);
+    }
+
+    [Test]
     public void InvalidUpdateParentDoesNotBypassAnotherWriter()
     {
         var environment = SystemEnvironmentProvider.Instance;

@@ -198,12 +198,13 @@ sealed class Program
             }
         }
 
+        IDisposable? reservation = null;
         try
         {
             var parsed = Parser.Default.ParseArguments<Options>(args);
             var options = (parsed as Parsed<Options>)?.Value;
             // Retain the original launcher's marker before the update step can terminate its parent.
-            using var reservation = LauncherInstance.TryReserve(options?.ParentProcessId,
+            reservation = LauncherInstance.TryReserve(options?.ParentProcessId,
                 options?.Executable ?? options?.PreviousExecutablePath);
             if (reservation is null)
             {
@@ -211,6 +212,11 @@ sealed class Program
                 return;
             }
             parsed.WithParsed(ApplyOptions);
+            if (PartialUpdate || SelfUpdateBlockReason is not null)
+            {
+                reservation = LauncherInstance.TryReserveAfterFailedUpdate(reservation);
+                if (reservation is null) return;
+            }
             var builder = BuildAvaloniaApp();
             if (CreateWin32Options(_softwareRendering, _noComposition) is { } win32Options)
             {
@@ -225,6 +231,10 @@ sealed class Program
 #pragma warning disable RS0030
             Environment.Exit(1);
 #pragma warning restore RS0030
+        }
+        finally
+        {
+            reservation?.Dispose();
         }
     }
 
