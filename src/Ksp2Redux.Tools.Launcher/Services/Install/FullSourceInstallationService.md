@@ -48,6 +48,10 @@ The trusted stock contract includes StreamingAssets and empty directories. boot.
 ## Authority, storage and bounds
 
 The only recovery identities are entries already configured in `LauncherConfig`.
+Linux Steam detection and legacy profile migration resolve Steam's own `~/.steam/steam` and
+`~/.steam/root` links when the app manifest and executable agree. This preserves the profile
+identity and leaves links inside the library subject to the usual path checks. Profiles with
+existing coordinator storage or an active transaction retain their configured paths.
 Roots must be canonical local paths and match their configured executable. Duplicate or
 overlapping configured roots fail. Serialized roots never redirect recovery. No active
 marker, journal or engine `plan.json` is consulted to discover installation authority.

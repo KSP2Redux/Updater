@@ -239,7 +239,11 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         // A legacy upgrade holds this lock before uninstalling, while there is no catalog yet.
         Ksp2InstallEntry? entry = EntryAt(root);
         if (entry is null)
+        {
+            if (_os.IsLinux() && _configuration.Config.Ksp2Installs.Any(profile => OverlapsProfile(root, profile)))
+                throw new InvalidDataException("Select the configured installation folder before launching KSP2.");
             return null;
+        }
         FileSystemStream lease = Lock(entry);
         try
         {

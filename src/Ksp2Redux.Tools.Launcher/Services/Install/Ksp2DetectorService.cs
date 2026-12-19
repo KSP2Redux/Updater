@@ -34,10 +34,10 @@ public class Ksp2DetectorService(IFileSystem fileSystem, IEnvironmentProvider en
         @"G:\Steam"
     ];
 
+    private static readonly string[] LinuxSteamAliases = [".steam/steam", ".steam/root"];
     private static readonly string[] LinuxSteamRootRelativePaths =
     [
-        ".steam/steam",
-        ".steam/root",
+        .. LinuxSteamAliases,
         ".steam/debian-installation",
         ".local/share/Steam",
         ".var/app/com.valvesoftware.Steam/data/Steam"
@@ -47,10 +47,46 @@ public class Ksp2DetectorService(IFileSystem fileSystem, IEnvironmentProvider en
     {
         if (operatingSystemService.IsLinux())
         {
-            return DetectSteamInstall(EnumerateLinuxSteamRoots());
+            string? path = DetectSteamInstall(EnumerateLinuxSteamRoots());
+            return path is null ? null : ResolveLinuxSteamAlias(fileSystem, environmentProvider, path, log);
         }
 
         return DetectSteamInstall(WindowsSteamRoots) ?? DetectWindowsNonSteam();
+    }
+
+    // Older profiles used the first path returned by Steam detection. Resolve only Steam's own
+    // conventional root links. The transaction engine must still reject links inside the library.
+    internal static string ResolveLinuxSteamAlias(IFileSystem fs, IEnvironmentProvider environment, string exePath, ILogService log)
+    {
+        if (string.IsNullOrEmpty(exePath) || !exePath.Contains("/.steam/", StringComparison.Ordinal))
+            return exePath;
+        string home = environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(home))
+            return exePath;
+        foreach (string alias in LinuxSteamAliases)
+        {
+            string root = fs.Path.Combine(home, alias);
+            string common = fs.Path.Combine(root, "steamapps/common/");
+            if (!exePath.StartsWith(common, StringComparison.Ordinal) ||
+                exePath[common.Length..].Split('/') is not [var game, Ksp2ExeName] || game is "" or "." or "..")
+                continue;
+            try
+            {
+                if (!fs.File.Exists(exePath) || fs.DirectoryInfo.New(root).ResolveLinkTarget(true) is not { } target)
+                    return exePath;
+                string manifest = fs.Path.Combine(target.FullName, "steamapps", $"appmanifest_{Ksp2SteamAppId}.acf");
+                if (!fs.File.Exists(manifest) || ReadInstallDirFromManifest(fs, manifest, log) != game)
+                    return exePath;
+                string physical = fs.Path.Combine(target.FullName, "steamapps", "common", game, Ksp2ExeName);
+                return fs.File.Exists(physical) ? physical : exePath;
+            }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                log.Warn($"Could not resolve the Steam installation at {root}. {failure.Message}");
+                return exePath;
+            }
+        }
+        return exePath;
     }
 
     private IEnumerable<string> EnumerateLinuxSteamRoots()
@@ -76,7 +112,7 @@ public class Ksp2DetectorService(IFileSystem fileSystem, IEnvironmentProvider en
                 var manifest = fileSystem.Path.Combine(steamapps, $"appmanifest_{Ksp2SteamAppId}.acf");
                 if (!fileSystem.File.Exists(manifest)) continue;
 
-                var installDir = ReadInstallDirFromManifest(manifest);
+                var installDir = ReadInstallDirFromManifest(fileSystem, manifest, log);
                 if (string.IsNullOrWhiteSpace(installDir)) continue;
 
                 var candidate = fileSystem.Path.Combine(steamapps, "common", installDir, Ksp2ExeName);
@@ -145,7 +181,7 @@ public class Ksp2DetectorService(IFileSystem fileSystem, IEnvironmentProvider en
         }
     }
 
-    private string? ReadInstallDirFromManifest(string manifestPath)
+    private static string? ReadInstallDirFromManifest(IFileSystem fileSystem, string manifestPath, ILogService log)
     {
         string content;
         try

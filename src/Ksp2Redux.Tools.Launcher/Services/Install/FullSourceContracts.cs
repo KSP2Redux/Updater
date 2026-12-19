@@ -382,11 +382,11 @@ public interface IFullSourceInstallationService
     void EnsureReady(string root);
 
     /// <summary>
-    /// Reserve a configured Windows installation, reconcile pending work and verify owned bytes before a launcher handoff.
+    /// Reserve a configured Windows or Linux installation, reconcile pending work and verify owned bytes before a launcher handoff.
     /// </summary>
     /// <remarks>
     /// Hold the lease through handoff until game detection, launch failure or the existing startup timeout.
-    /// Catalog-free legacy POSIX and unconfigured roots return null.
+    /// Legacy hosts without a full-source adapter and unrelated unconfigured roots return null.
     /// </remarks>
     /// <param name="root">The configured intended installation folder.</param>
     /// <param name="ct">Cancellation checked before reservation and during owned-file verification.</param>
