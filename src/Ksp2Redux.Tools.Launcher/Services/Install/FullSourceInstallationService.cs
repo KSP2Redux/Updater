@@ -367,12 +367,19 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         {
             string redux = At(root, "Redux");
             string config = At(root, "Redux/Config");
-            if (_fs.Directory.Exists(config))
+            string core = At(root, CacheService.CORE_CONFIG);
+            bool hasConfig = _fs.Directory.Exists(config);
+            bool hasCore = _fs.File.Exists(core);
+            if (hasConfig || hasCore)
             {
-                _engine.ValidateControlledPath(config);
+                if (hasConfig) _engine.ValidateControlledPath(config);
+                if (hasCore) _engine.ValidateControlledPath(core);
                 foreach (string child in _fs.Directory.EnumerateFileSystemEntries(redux))
-                    if (!string.Equals(child, config, RootComparison))
-                        RemoveLegacyConversionArtifact(redux, _fs.Path.GetFileName(child));
+                {
+                    if ((hasConfig && string.Equals(child, config, RootComparison)) ||
+                        (hasCore && string.Equals(child, core, RootComparison))) continue;
+                    RemoveLegacyConversionArtifact(redux, _fs.Path.GetFileName(child));
+                }
             }
             else
             {

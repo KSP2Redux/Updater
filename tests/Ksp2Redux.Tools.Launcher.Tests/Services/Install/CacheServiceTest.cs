@@ -158,6 +158,8 @@ public class CacheServiceTest
     [TestCase(@"Redux\..\uninstalltemp/Redux/Config/settings.json")]
     [TestCase("UninstallTemp./Redux/Config/settings.json")]
     [TestCase("GameData./Mods/KSP1/part.cfg")]
+    [TestCase(@"Redux\config.json\not-a-preference")]
+    [TestCase("disabled_plugins.cfg/")]
     public void RecursivelyRestoreCache_ArchiveCannotOverwriteParkedSettings(string path)
     {
         var (service, fs, zip) = MakeService();
@@ -198,10 +200,13 @@ public class CacheServiceTest
         var (service, fs, zip) = MakeService();
         string config = fs.Path.Combine(InstallDir, "Redux", "Config");
         string preference = fs.Path.Combine(config, "settings.json");
+        string[] settings = [@"Redux\config.json", "disabled_plugins.cfg", "feature_defaults.cfg"];
         if (!reset)
         {
             fs.Directory.CreateDirectory(config);
             fs.File.WriteAllText(preference, "current");
+            foreach (string setting in settings)
+                fs.File.WriteAllText(fs.Path.Combine(InstallDir, setting), "current " + setting);
         }
         RestoreArchivedSettings(fs, zip, interrupt: true);
 
@@ -230,6 +235,13 @@ public class CacheServiceTest
             if (!reset)
                 Assert.That(fs.File.ReadAllText(preference), Is.EqualTo("current"));
             Assert.That(fs.File.Exists(fs.Path.Combine(config, "deleted.json")), Is.False);
+            foreach (string setting in settings)
+            {
+                string path = fs.Path.Combine(InstallDir, setting);
+                Assert.That(fs.File.Exists(path), Is.EqualTo(!reset), setting);
+                if (!reset)
+                    Assert.That(fs.File.ReadAllText(path), Is.EqualTo("current " + setting));
+            }
         }
     }
 
@@ -243,12 +255,59 @@ public class CacheServiceTest
             fs.Directory.CreateDirectory(config);
             fs.File.WriteAllText(fs.Path.Combine(config, "settings.json"), "archived");
             fs.File.WriteAllText(fs.Path.Combine(config, "deleted.json"), "archived");
+            fs.File.WriteAllText(fs.Path.Combine(InstallDir, "Redux", "config.json"), "archived");
+            fs.File.WriteAllText(fs.Path.Combine(InstallDir, "disabled_plugins.cfg"), "archived");
+            fs.File.WriteAllText(fs.Path.Combine(InstallDir, "feature_defaults.cfg"), "archived");
             if (interrupt)
             {
                 interrupt = false;
                 throw new IOException("Interrupted after extracting settings.");
             }
         });
+    }
+
+    [Test]
+    public void LegacyRestore_PreservesRootPreferencesWithoutCreatingRedux()
+    {
+        var (service, fs, zip) = MakeService();
+        string disabled = fs.Path.Combine(InstallDir, "disabled_plugins.cfg");
+        string features = fs.Path.Combine(InstallDir, "feature_defaults.cfg");
+        fs.File.WriteAllText(disabled, "plugin");
+        fs.File.WriteAllText(features, "feature");
+        fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
+        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+
+        service.RecursivelyRestoreCache(InstallDir, keepConfig: true);
+
+        Assert.That(fs.File.ReadAllText(disabled), Is.EqualTo("plugin"));
+        Assert.That(fs.File.ReadAllText(features), Is.EqualTo("feature"));
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "Redux")), Is.False);
+    }
+
+    [Test]
+    public void InterruptedLegacyRestore_RecoversCorePreferencesAndDeletedFeatures()
+    {
+        var (service, fs, zip) = MakeService();
+        TestHelpers.InterruptLegacyRestore(fs, zip, InstallDir);
+        string temp = fs.Path.Combine(InstallDir, "UninstallTemp");
+        string config = fs.Path.Combine(InstallDir, "Redux", "config.json");
+        string disabled = fs.Path.Combine(InstallDir, "disabled_plugins.cfg");
+        string features = fs.Path.Combine(InstallDir, "feature_defaults.cfg");
+        fs.File.WriteAllText(fs.Path.Combine(temp, "Redux", "config.json"), "current");
+        fs.File.WriteAllText(fs.Path.Combine(temp, "disabled_plugins.cfg"), "plugin");
+        fs.Directory.CreateDirectory(fs.Path.Combine(temp, "Missing", "feature_defaults.cfg"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(InstallDir, "Redux"));
+        fs.File.WriteAllText(config, "stale");
+        fs.File.WriteAllText(disabled, "stale");
+        fs.File.WriteAllText(features, "stale");
+
+        CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir);
+        service.RecursivelyRestoreCache(InstallDir, keepConfig: true);
+
+        Assert.That(fs.File.ReadAllText(config), Is.EqualTo("current"));
+        Assert.That(fs.File.ReadAllText(disabled), Is.EqualTo("plugin"));
+        Assert.That(fs.File.Exists(features), Is.False);
+        Assert.That(fs.Directory.Exists(temp), Is.False);
     }
 
     [TestCase(false, false)]

@@ -335,6 +335,12 @@ public partial class FullSourceInstallationService
             _engine.ValidateControlledPath(At(root, "Redux/Config"));
             previousDirectories = previousDirectories.Concat(["Redux", "Redux/Config"]);
         }
+        else if (stock.InstallationId == entry.Id && stock.SourceRoot == root && _fs.File.Exists(At(root, CacheService.CORE_CONFIG)))
+        {
+            // A restored game can retain only its core settings. Share the parent, never the file.
+            _engine.ValidateControlledPath(At(root, CacheService.CORE_CONFIG));
+            previousDirectories = previousDirectories.Append("Redux");
+        }
         string[] directories = previousDirectories.Where(path => _fs.Directory.Exists(At(root, path)))
             .Concat(configured).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal).ToArray();
         ValidatePaths(directories, true);
