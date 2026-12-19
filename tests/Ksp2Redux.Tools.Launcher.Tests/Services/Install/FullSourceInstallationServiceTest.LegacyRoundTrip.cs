@@ -182,6 +182,10 @@ public partial class FullSourceInstallationServiceTest
         const string deletedPreference = "Redux/Config/nested/deleted.json";
         Put(fs, fixture.Install, deletedPreference, "removed by player after snapshot");
         InstallPlan legacyPlan = await InstallLegacyAsync();
+        // These can be installed after the legacy ZIP was written. Linux has distinct mods and Mods.
+        string[] imported = ["Mods/KSP1/rocket.cfg", "GameData/Mods/KSP1/relay.cfg", "KSP2_x64_Data/Mods/KSP1/lander.cfg"];
+        foreach (string path in imported)
+            Put(fs, fixture.Install, path, USER_BYTES);
         fs.File.Delete(At(fs, fixture.Install, deletedPreference));
         Put(fs, fixture.Install, livePreference, configContents);
         AssertLegacySnapshotText(staleFile, "stale content in the first legacy snapshot");
@@ -307,11 +311,13 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fs.File.ReadAllText(fixture.Entry.ExePath), Is.EqualTo(legacyExe));
         Assert.That(fs.File.Exists(At(fs, fixture.Install, shippedFile)), Is.False);
         Assert.That(fs.File.Exists(At(fs, fixture.Install, "added.bin")), Is.False);
-        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userMod)), Is.EqualTo(USER_BYTES));
+        AssertMods();
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, livePreference)), Is.EqualTo(updatedSettings));
         Assert.That(fs.File.Exists(At(fs, fixture.Install, deletedPreference)), Is.False);
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userConfig)), Is.EqualTo(configContents));
         AssertLegacySnapshotText(userConfig, configContents);
+        using (var snapshot = zip.OpenRead(fixture.Archive))
+            Assert.That(snapshot.Entries.Select(entry => entry.FullName.Replace('\\', '/')).Intersect(imported), Is.Empty);
         string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
         if (removeBackup)
             return;
@@ -347,6 +353,12 @@ public partial class FullSourceInstallationServiceTest
             return plan;
         }
 
+        void AssertMods()
+        {
+            foreach (string path in imported.Prepend(userMod))
+                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, path)), Is.EqualTo(USER_BYTES), path);
+        }
+
         void AssertStockBytes()
         {
             foreach (var file in stockContract.Files)
@@ -355,7 +367,7 @@ public partial class FullSourceInstallationServiceTest
                     Is.EqualTo(fs.File.ReadAllBytes(At(fs, original, file.Path))), file.Path);
             }
             Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, BOOT)), Is.EqualTo(STOCK_BOOT));
-            Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userMod)), Is.EqualTo(USER_BYTES));
+            AssertMods();
             Assert.That(fs.File.Exists(At(fs, fixture.Install, prepatchMarker)), Is.False);
             Assert.That(fs.File.Exists(At(fs, fixture.Install, legacyFile)), Is.False);
             Assert.That(fs.File.Exists(At(fs, fixture.Install, shippedFile)), Is.False);
@@ -369,7 +381,7 @@ public partial class FullSourceInstallationServiceTest
             Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, BUNDLE)), Is.EqualTo("full source streaming generation two"));
             Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, shippedFile)), Is.EqualTo(shippedContents));
             Assert.That(fs.File.Exists(At(fs, fixture.Install, legacyFile)), Is.False);
-            Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userMod)), Is.EqualTo(USER_BYTES));
+            AssertMods();
         }
 
         void AssertLegacySnapshotText(string path, string expected)
