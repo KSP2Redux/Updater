@@ -426,6 +426,11 @@ public sealed class CliContext
         return Output.ProgressConsole.Prompt(prompt);
     }
 
+    internal int FailInvalidInstall(Ksp2InstallEntry entry) =>
+        Output.Fail(ExitCode.INSTALL_NOT_FOUND, InstallService.Ksp2?.InterruptedLegacyRestoreRoot is not null
+            ? $"Stock restoration was interrupted. Run 'uninstall --install {entry.Id}' to finish restoring the game and keep your settings, then retry."
+            : $"'{entry.Name}' does not point at a valid KSP2 install: {entry.ExePath}");
+
     /// <summary>
     /// Reports that no install matched, listing what the launcher config holds.
     /// </summary>

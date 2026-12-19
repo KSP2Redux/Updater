@@ -14,6 +14,10 @@ public class Ksp2Install
     /// </summary>
     public bool IsValid { get; }
 
+    /// <summary>A missing executable may still allow explicit restoration of an interrupted legacy install.</summary>
+    public string? InterruptedLegacyRestoreRoot => IsValid || HasManagedCatalog
+        ? null : CacheService.InterruptedRestoreRoot(_fileSystem, ExePath);
+
     /// <summary>
     /// The distribution of the current install
     /// </summary>

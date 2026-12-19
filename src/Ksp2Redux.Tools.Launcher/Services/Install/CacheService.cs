@@ -1,7 +1,12 @@
 ﻿using System.IO.Abstractions;
 using System.IO.Compression;
+using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Common.Wrappers;
+using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Models;
+using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
@@ -18,6 +23,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 {
     private const string UNINSTALL_TEMP = "UninstallTemp";
     private const string CONFIG = "Redux/Config";
+    private const string BUNDLE_CONVERSION = "Redux/BundleConversion";
     private const string MODS = "mods";
     private static readonly string[] StreamingPurge = ["EntityScenes", "ReduxSDK"];
 
@@ -27,7 +33,100 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     // Redux/BundleConversion holds the bundle conversion journal and the converted copies. The edits it
     // records live in StreamingAssets, which a restore leaves alone, so the journal has to survive a
     // repatch for the edits to stay revertible.
-    public List<string> SavedDirectories = [CONFIG, "Redux/BundleConversion"];
+    public List<string> SavedDirectories = [CONFIG, BUNDLE_CONVERSION];
+
+    // ClearOutFolder removes the executable but leaves the streaming assets and parked settings.
+    // Older launchers parked Config without writing the separate Missing directory.
+    internal static string? InterruptedRestoreRoot(IFileSystem fs, string exe)
+    {
+        try
+        {
+            if (fs.Path.GetFileName(exe) != Ksp2Install.KSP2_EXE_NAME || !fs.Path.IsPathFullyQualified(exe) ||
+                fs.Path.GetDirectoryName(exe) is not { } root)
+                return null;
+            var paths = new InstallTransactionEngine(fs, validateFileStreams: fs is RealFileSystem ? null : _ => { });
+            paths.ValidateControlledPath(root);
+            paths.ValidateControlledPath(exe);
+            if (fs.Path.Exists(exe)) return null;
+
+            string snapshot = fs.Path.Combine(root, "uninstall.zip");
+            string streaming = fs.Path.Combine(root, "KSP2_x64_Data", "StreamingAssets");
+            string parked = fs.Path.Combine(root, UNINSTALL_TEMP, "Redux", "Config");
+            string deleted = fs.Path.Combine(root, UNINSTALL_TEMP, "Missing", "Redux", "Config");
+            paths.ValidateControlledPath(snapshot);
+            paths.ValidateControlledPath(streaming);
+            paths.ValidateControlledPath(parked);
+            paths.ValidateControlledPath(deleted);
+            return fs.File.Exists(snapshot) && fs.Directory.Exists(streaming) &&
+                fs.Directory.Exists(parked) != fs.Directory.Exists(deleted) ? root : null;
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException
+                                       or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    internal static InvalidDataException UnsafeInterruptedRestore() =>
+        LocalizationService.Default.Message("Install.LegacyRestore.Unsafe")
+            .ToException(message => new InvalidDataException(message));
+
+    internal static void PrepareInterruptedRestore(IFileSystem fs, IZipFileService zip, string root)
+    {
+        if (fs.Directory.EnumerateFileSystemEntries(root).Any(path =>
+            !Ksp2GameUninstallService.IsKnownGameEntry(fs.Path.GetFileName(path))))
+            throw UnsafeInterruptedRestore();
+
+        // RestoreSavedDirectories consumes the whole staging directory, including deletion markers.
+        string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
+        CheckStaging(temp, "Redux", "Missing");
+        CheckStaging(fs.Path.Combine(temp, "Redux"), "Config", "BundleConversion");
+        string missing = fs.Path.Combine(temp, "Missing");
+        CheckStaging(missing, "Redux");
+        CheckStaging(fs.Path.Combine(missing, "Redux"), "Config", "BundleConversion");
+        CheckStaging(fs.Path.Combine(missing, CONFIG));
+        CheckStaging(fs.Path.Combine(missing, BUNDLE_CONVERSION));
+
+        // InstallationStateService already checked the directory budget and excluded managed archives.
+        using var archive = zip.OpenRead(fs.Path.Combine(root, "uninstall.zip"));
+        bool game = false, assembly = false;
+        foreach (var entry in archive.Entries)
+        {
+            string relative = entry.FullName.Replace('\\', '/');
+            string name = StockBaselineManifest.NormalizePath(relative.TrimEnd('/'));
+            int type = (entry.ExternalAttributes >> 16) & 0xF000;
+            if ((entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
+                (type != 0 && type != (relative.EndsWith('/') ? 0x4000 : 0x8000)) ||
+                name.Equals(UNINSTALL_TEMP, StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith(UNINSTALL_TEMP + "/", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("uninstall.zip", StringComparison.OrdinalIgnoreCase))
+                throw UnsafeInterruptedRestore();
+            if (entry.Length == 0 || relative.EndsWith('/') || (entry.ExternalAttributes & (int)FileAttributes.Directory) != 0)
+                continue;
+            game |= name == Ksp2Install.KSP2_EXE_NAME;
+            assembly |= name == "KSP2_x64_Data/Managed/Assembly-CSharp.dll";
+        }
+        if (!game || !assembly) throw UnsafeInterruptedRestore();
+
+        // A repatch may also have parked the journal. The normal bundle revert needs it in place.
+        string journal = fs.Path.Combine(root, UNINSTALL_TEMP, BUNDLE_CONVERSION);
+        if (fs.Directory.Exists(journal))
+        {
+            fs.Directory.CreateDirectory(fs.Path.Combine(root, "Redux"));
+            fs.Directory.Move(journal, fs.Path.Combine(root, BUNDLE_CONVERSION));
+        }
+
+        void CheckStaging(string path, params string[] allowed)
+        {
+            if (!fs.Directory.Exists(path)) return;
+            foreach (var item in fs.DirectoryInfo.New(path).EnumerateFileSystemInfos())
+            {
+                RejectLink(item);
+                if (item is not IDirectoryInfo || !allowed.Contains(item.Name, StringComparer.Ordinal))
+                    throw UnsafeInterruptedRestore();
+            }
+        }
+    }
 
     // Paths (relative to the install dir) that are always deleted during a restore, even if they
     // fall under an IgnoredDirectories subtree. Used for Redux-produced artifacts that live inside

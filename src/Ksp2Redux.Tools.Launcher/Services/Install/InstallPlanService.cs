@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
@@ -106,10 +107,30 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         return (archive.Entries.Sum(entry => entry.Length), input.Length);
     }
 
+    private void RequireInterruptedRestoreTarget(Guid id, string root)
+    {
+        var profiles = launcherConfigService.Config.Ksp2Installs;
+        var matches = profiles.Where(profile => profile.Id == id).ToArray();
+        if (id == Guid.Empty || matches.Length != 1 || matches[0].ExePath != fileSystem.Path.Combine(root, Ksp2Install.KSP2_EXE_NAME) ||
+            CacheService.InterruptedRestoreRoot(fileSystem, matches[0].ExePath) != root || fullSource?.HasCatalog(root) == true)
+            throw CacheService.UnsafeInterruptedRestore();
+
+        var paths = new InstallTransactionEngine(fileSystem,
+            validateFileStreams: fileSystem is Testably.Abstractions.RealFileSystem ? null : _ => { });
+        if (paths.PathsOverlap(root, launcherConfigService.GetLocalStorageDirectory()) ||
+            (environmentProvider.ProcessPath is { Length: > 0 } launcher && paths.PathsOverlap(root, launcher)) ||
+            profiles.Any(profile => profile.Id != id && fileSystem.Path.GetDirectoryName(profile.ExePath) is { } other &&
+                                    paths.PathsOverlap(root, other)))
+            throw CacheService.UnsafeInterruptedRestore();
+    }
+
     public async Task ApplyToFolder(InstallPlan installPlan, string install, Action<LogMessage> log,
         Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct,
         Action<InstallPhaseProgress>? progress = null)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(install);
+        if (installPlan.Steps is [UninstallStep { InterruptedInstallationId: { } recoveryId }])
+            RequireInterruptedRestoreTarget(recoveryId, install);
         using var qos = InstallQualityOfService.Acquire(diagnostics);
         Action<LogMessage> sink = log;
         using var clock = InstallProgressClock.Current is null
@@ -387,10 +408,17 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     log(Loc.Message("Install.Uninstalling"));
                     if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
                         throw new CacheRestoreException(install, "uninstall.zip");
+                    if (uninstall.InterruptedInstallationId is { } id)
+                    {
+                        RequireInterruptedRestoreTarget(id, install);
+                        CacheService.PrepareInterruptedRestore(fileSystem, zipFileService, install);
+                    }
                     // The bundle folder is not in the snapshot, and the restore deletes the journal, so undo
                     // the bundle conversion first. A bundle it could not put back would stay converted for good
                     // once the journal is gone, so a failed revert stops here with the Redux install intact.
                     await RevertBundleConversion(install, log, ct);
+                    if (uninstall.InterruptedInstallationId is { } selectedId)
+                        RequireInterruptedRestoreTarget(selectedId, install);
                     mutationStarted = true;
                     cacheService.RecursivelyRestoreCache(install, keepConfig: uninstall.KeepConfig);
                     restoredLegacySnapshot = true;

@@ -25,24 +25,26 @@ public sealed class UninstallCommand : ReduxCommand<UninstallSettings>
         }
 
         var install = context.InstallService.Ksp2;
-        if (install is not { IsValid: true })
+        string? interrupted = install?.InterruptedLegacyRestoreRoot;
+        if (install is null || (!install.IsValid && (interrupted is null || install.ExePath != entry.ExePath)))
         {
             return context.Output.Fail(
                 ExitCode.INSTALL_NOT_FOUND,
                 $"'{entry.Name}' does not point at a valid KSP2 install: {entry.ExePath}");
         }
 
+        string root = interrupted ?? install.InstallDir;
         bool hasUninstallState;
         try
         {
-            hasUninstallState = context.FileSystem.File.Exists(context.FileSystem.Path.Combine(install.InstallDir, "uninstall.zip")) ||
-                context.FullSourceInstallationService?.HasCatalog(install.InstallDir) == true;
+            hasUninstallState = context.FileSystem.File.Exists(context.FileSystem.Path.Combine(root, "uninstall.zip")) ||
+                context.FullSourceInstallationService?.HasCatalog(root) == true;
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
         {
             return context.Output.Fail(ExitCode.INSTALL_FAILED, e.Message);
         }
-        if (!hasUninstallState && install.Distribution == Distribution.Redux)
+        if (!hasUninstallState && (install.Distribution == Distribution.Redux || interrupted is not null))
         {
             return context.Output.Fail(
                 ExitCode.INSTALL_FAILED,
@@ -71,7 +73,7 @@ public sealed class UninstallCommand : ReduxCommand<UninstallSettings>
         }
 
         var plan = new InstallPlan();
-        plan.Uninstall();
+        plan.Uninstall(interruptedInstallationId: interrupted is null ? null : entry.Id);
         context.InstallPlanService.Describe(plan, line => context.Output.Detail(line.English));
 
         try
@@ -80,7 +82,7 @@ public sealed class UninstallCommand : ReduxCommand<UninstallSettings>
                 context.Output,
                 (log, _, steps) => context.InstallPlanService.ApplyToFolder(
                     plan,
-                    install.InstallDir,
+                    root,
                     line => log(line.English),
                     (_, _) => { },
                     steps,

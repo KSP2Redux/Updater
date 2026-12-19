@@ -1054,6 +1054,14 @@ You can still try launching or installing, but update checks may be unreliable. 
     <value>KSP2 installation not detected.  Please select a directory containing KSP2 on the settings tab.</value>
     <comment>Tooltip of the disabled big button when no game was found.</comment>
   </data>
+  <data name="Home.Tooltip.InterruptedRestore" xml:space="preserve">
+    <value>Stock restoration was interrupted. Choose Uninstall Redux in Settings to restore the game and keep your preferences, then retry the installation.</value>
+    <comment>Explains how to recover a legacy snapshot when the original executable has not been restored yet.</comment>
+  </data>
+  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
+    <value>The launcher couldn’t verify the original game folder and its backup. Check that you selected the correct installation and keep uninstall.zip and UninstallTemp for recovery.</value>
+    <comment>Shown when the interrupted legacy restore cannot be safely resumed.</comment>
+  </data>
   <data name="Home.Tooltip.VersionUnknown" xml:space="preserve">
     <value>Couldn't detect the installed game version. Verifying game files through Steam/Epic, or reinstalling the game, may fix this.</value>
     <comment>Tooltip of the disabled big button when the game version cannot be read.</comment>

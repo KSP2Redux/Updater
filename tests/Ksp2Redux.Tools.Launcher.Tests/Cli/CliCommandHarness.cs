@@ -54,6 +54,7 @@ internal sealed class CliCommandHarness
     public Mock<IGameDataFolderService> GameDataFolder { get; } = new();
 
     public Mock<IInstallPlanService> InstallPlan { get; } = new();
+    public IZipFileService? LegacyArchive { get; init; }
 
     public Mock<IModuleDefinitionService> Modules { get; } = new();
 
@@ -100,7 +101,17 @@ internal sealed class CliCommandHarness
         services.AddSingleton<IKsp2InstallService, Ksp2InstallService>();
         services.AddSingleton<IKsp2GameUninstallService, Ksp2GameUninstallService>();
         services.AddSingleton<IReleasesFeedService, ReleasesFeedService>();
-        services.AddSingleton(InstallPlan.Object);
+        if (LegacyArchive is null)
+        {
+            services.AddSingleton(InstallPlan.Object);
+        }
+        else
+        {
+            services.AddSingleton(LegacyArchive);
+            services.AddSingleton<ICacheService, CacheService>();
+            services.AddSingleton<IPatchDownloadService, PatchDownloadService>();
+            services.AddSingleton<IInstallPlanService, InstallPlanService>();
+        }
         services.AddSingleton(Mock.Of<IKsp2DetectorService>());
         services.AddSingleton(Mock.Of<IAssemblyService>());
         services.AddSingleton(GameDataFolder.Object);

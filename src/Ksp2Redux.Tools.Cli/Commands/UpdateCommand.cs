@@ -26,9 +26,7 @@ public sealed class UpdateCommand : ReduxCommand<UpdateSettings>
         var install = context.InstallService.Ksp2;
         if (install is not { IsValid: true })
         {
-            return context.Output.Fail(
-                ExitCode.INSTALL_NOT_FOUND,
-                $"'{entry.Name}' does not point at a valid KSP2 install: {entry.ExePath}");
+            return context.FailInvalidInstall(entry);
         }
 
         if (install.GameVersion is null)
