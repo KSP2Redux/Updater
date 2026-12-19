@@ -287,7 +287,7 @@ https://ksp2redux.org</value>
     <value>クリップボードにコピーしました</value>
   </data>
   <data name="Settings.VerboseLogging" xml:space="preserve">
-    <value>冗長なログを出力</value>
+    <value>詳細なログを出力</value>
   </data>
   <data name="Settings.VerboseLogging.Tooltip" xml:space="preserve">
     <value>ログファイルにより詳細な情報を書き込みます。トラブルシューティングを行う場合に役立ちます。</value>
