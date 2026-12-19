@@ -32,7 +32,7 @@ https://ksp2redux.org</value>
     <value>不明</value>
   </data>
   <data name="App.AlreadyRunning" xml:space="preserve">
-    <value>KSP2 Reduxはすでに実行中です。ウィンドウに切り替えるか、そのインスタンスを閉じてから再度起動してください。</value>
+    <value>KSP2 Reduxはすでに実行中です。開いているランチャーに切り替えるか、コマンドラインでの処理が終わってからもう一度お試しください。</value>
   </data>
   <data name="Tab.Home" xml:space="preserve">
     <value>ホーム</value>
@@ -747,6 +747,9 @@ Steamアカウントを使用してダウンロードしますか？ 設定タ�
   <data name="Home.Tooltip.Stop" xml:space="preserve">
     <value>KSP2を終了します。保存されていないデータはすべて失われます。</value>
   </data>
+  <data name="Home.Tooltip.InterruptedRestore" xml:space="preserve">
+    <value>元のゲームへの復元が中断されました。「設定」で「Reduxをアンインストール」を選ぶと、設定を保持したままゲームを復元できます。復元後、もう一度インストールしてください。</value>
+  </data>
   <data name="Home.Tooltip.NotDetected" xml:space="preserve">
     <value>KSP2のインストールが検出されませんでした。 設定タブで、KSP2が含まれるディレクトリーを選択してください。</value>
   </data>
@@ -989,6 +992,33 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Install.SavesBackupFailed" xml:space="preserve">
     <value>セーブデータをバックアップできませんでした。バックアップなしで続行します: {0}</value>
+  </data>
+  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
+    <value>元のゲームフォルダとバックアップを確認できませんでした。正しいインストール先を選んだか確認してください。復元に必要なuninstall.zipとUninstallTempは削除しないでください。</value>
+  </data>
+  <data name="Install.LegacyStillInstalled" xml:space="preserve">
+    <value>Reduxをアンインストールする前にアップグレードが停止しました。現在のインストールに変更はありません。</value>
+  </data>
+  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
+    <value>元のゲームに戻すため、Reduxをアンインストールしました。表示された問題を解決してから、もう一度インストールしてください。</value>
+  </data>
+  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
+    <value>ランチャーが元のゲームを復元しました。再試行するには、もう一度スナップショットを選んでください。</value>
+  </data>
+  <data name="Install.Downgrade.Retry" xml:space="preserve">
+    <value>以前のバージョンをインストールできなかったため、元のゲームに戻しました。次の問題を解決してから、もう一度お試しください。{0}</value>
+  </data>
+  <data name="Install.StockSource.Epic" xml:space="preserve">
+    <value>今回のインストールに使用したEpic Games版KSP2の未変更のファイルが入った、別のフォルダを選んでください。</value>
+  </data>
+  <data name="Install.StockSource.Portable" xml:space="preserve">
+    <value>今回のインストールに使用したポータブル版KSP2の未変更のファイルが入った、別のフォルダを選んでください。</value>
+  </data>
+  <data name="Install.StockSource.Original" xml:space="preserve">
+    <value>元のストアまたはインストーラーから入手した、同じバージョンの未変更のKSP2が入った別のフォルダを選んでください。</value>
+  </data>
+  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
+    <value>変更対象のインストール先とは別の、既存のローカルフォルダを選んでください。ドライブのルート、ネットワーク共有、リンク先のフォルダは使用できません。</value>
   </data>
   <data name="Install.Uninstalling" xml:space="preserve">
     <value>KSP2 Redux をアンインストールしています</value>
