@@ -251,7 +251,10 @@ public partial class FullSourcePreparationServiceTest
         services.AddSingleton<IInstallationStateService, InstallationStateService>();
         services.AddSingleton<IKsp2InstallService, Ksp2InstallService>();
         services.AddSingleton<IInstallPlanService, InstallPlanService>();
-        services.AddSingleton<ICacheService>(new Mock<ICacheService>(MockBehavior.Strict).Object);
+        var cache = new Mock<ICacheService>(MockBehavior.Strict);
+        cache.SetupGet(service => service.IgnoredDirectories).Returns(new CacheService(fixture.Fs,
+            new ZipFileService(fixture.Fs), Mock.Of<IInstallationStateService>()).IgnoredDirectories);
+        services.AddSingleton(cache.Object);
         services.AddSingleton<IPatchDownloadService>(fixture.Downloads);
         services.AddSingleton<IGameProcessService>(Mock.Of<IGameProcessService>());
         var modules = new Mock<IModuleDefinitionService>();

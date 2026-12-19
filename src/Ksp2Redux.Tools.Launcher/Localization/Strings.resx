@@ -1706,6 +1706,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Installed release {0} ({1}) is unavailable for repair.</value>
     <comment>{0} is the installed version and {1} is its release channel.</comment>
   </data>
+  <data name="Install.LegacyStillInstalled" xml:space="preserve">
+    <value>The upgrade stopped before uninstalling Redux. Your current installation is unchanged.</value>
+    <comment>Shown when checking the selected release or available space fails before legacy removal.</comment>
+  </data>
+  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
+    <value>Redux was uninstalled to restore the original game. Resolve the reported problem and retry the install.</value>
+    <comment>Shown when preparation fails after a legacy installation has already been removed.</comment>
+  </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <comment>Shown when restored legacy files fail the pinned stock hash check.</comment>
     <value>Redux was uninstalled, but the game does not match the original stock files. Run Steam's Verify integrity of game files or Epic's Verify, then retry. No stock files were downloaded.</value>

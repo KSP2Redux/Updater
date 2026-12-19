@@ -45,9 +45,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     {
         internal FullSourceReleaseDescriptor Descriptor => Patch.FullSource!;
         internal IReadOnlyList<byte[]> TrustedStageManifests { get; init; } = [];
+        internal RecipeArtifact? LegacyRecipe { get; init; }
     }
 
-    private record RecipeArtifact(string Url, string Marker, string Sha256, string PackPrefix, ReleaseRecipeManifest Manifest,
+    internal sealed record RecipeArtifact(string Url, string Marker, string Sha256, string PackPrefix, ReleaseRecipeManifest Manifest,
         bool HasMirror);
     internal record RecipeSource(StockBaselineManifest Contract, string Root, Guid? InstalledId = null, bool Projected = false)
     {
@@ -164,29 +165,51 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     internal Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchOwnedSelectedPlanAsync(
         InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
         CancellationToken ct, Action<long, long> downloadProgress, Action<LogMessage> reportPreparation,
-        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool prepareBackup = false) =>
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool prepareBackup = false,
+        RecipeArtifact? legacyRecipe = null) =>
         FetchSelectedPlanCoreAsync(plan, installationId, hasCatalog, installedRelease, ct, downloadProgress,
-            reportPreparation, prepareBackup, preflight, ownStage: true);
+            reportPreparation, prepareBackup, preflight, ownStage: true, legacyRecipe: legacyRecipe);
 
-    internal async Task VerifySelectedPlanAsync(InstallPlan plan, CancellationToken ct)
+    internal async Task<RecipeArtifact> PreflightLegacyUpgradeAsync(InstallPlan plan, Guid installationId,
+        long restoreGrowth, long legacyZipBytes, Action<long, long> downloadProgress, Action<LogMessage> log, CancellationToken ct)
     {
         var release = await ResolveSelectedPlanAsync(plan, ct);
-        if (ReleaseManifestValidator.GetPrepatchBaseline(release.Descriptor) is null)
-            return;
-        foreach (string distribution in release.Descriptor.PrepatchResources!.Keys)
+        var descriptor = release.Descriptor;
+        var prepatch = ReleaseManifestValidator.GetPrepatchBaseline(descriptor);
+        if (prepatch is not null)
         {
-            using var resource = OpenVerifiedPrepatch(release.Descriptor, distribution);
+            foreach (string distribution in descriptor.PrepatchResources!.Keys)
+            {
+                using var resource = OpenVerifiedPrepatch(descriptor, distribution);
+            }
+        }
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            using var lease = await Task.Run(() => Lease(release, ct), ct);
+            var recipe = await InspectArtifactAsync(release, ArtifactUrl(descriptor.R2ArtifactUrl, descriptor.GitHubArtifactUrl),
+                release.Patch.Size, release.Patch.ChecksumSha256, "", 0, descriptor.DownloadBytes, downloadProgress, ct);
+            ReleaseRecipePipeline.ValidateFeedArtifact(recipe.Manifest, descriptor, release.Patch.Size);
+            CheckLegacyUpgradeSpace(installationId, descriptor, prepatch, recipe.Manifest, restoreGrowth, legacyZipBytes, log, ct);
+            return recipe;
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanCoreAsync(
         InstallPlan plan, Guid installationId, bool hasCatalog, FullSourceReleaseIdentity? installedRelease,
         CancellationToken ct, Action<long, long>? downloadProgress, Action<LogMessage>? reportPreparation, bool prepareBackup,
-        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool ownStage = false)
+        Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool ownStage = false,
+        RecipeArtifact? legacyRecipe = null)
     {
         AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
         if (!hasCatalog)
-            return await PrepareInitialInstallAsync(release, installationId, ct, downloadProgress, reportPreparation, prepareBackup, preflight, ownStage);
+            return await PrepareInitialInstallAsync(release with { LegacyRecipe = legacyRecipe }, installationId, ct,
+                downloadProgress, reportPreparation, prepareBackup, preflight, ownStage);
         if (plan.IsFullSourceRepair)
             return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, repair: true, reportPreparation: reportPreparation, ownStage: ownStage), null);
         return (await PrepareTargetAsync(release, ct, downloadProgress, installationId, installedRelease, reportPreparation: reportPreparation, ownStage: ownStage), null);
@@ -207,7 +230,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         Action<LogMessage>? reportPreparation = null, bool prepareBackup = false,
         Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = null, bool ownStage = false)
     {
-        await SweepLegacyStagesBeforeStockAsync(release, ct);
+        if (release.LegacyRecipe is null)
+            await SweepLegacyStagesBeforeStockAsync(release, ct);
         reportPreparation?.Invoke(Loc.Message("Install.Preparation.CheckingStock"));
         FullSourceStockPreparation stock;
         using (RecipePerformance.Measure("install-stock-admission"))
@@ -302,7 +326,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             _configuration.Config.MaxConcurrentChunkDownloads, _ => { },
             (bytes, _) => downloadProgress?.Invoke(previousMarkerBytes + bytes, previousMarkerBytes + declaredBytes), ct);
         string marker = await downloads[0];
-        var manifest = _pipeline.InspectDownloaded(marker, size, checksum, release.Descriptor.TargetManifestSha256, ct);
+        // The downloader checks the cache against fresh authority after restore. Reuse the parsed
+        // recipe only for that exact digest. Reconstruction also authenticates the on-disk marker.
+        var manifest = release.LegacyRecipe is { } recipe && recipe.Sha256.Equals(checksum, StringComparison.OrdinalIgnoreCase) &&
+            recipe.Manifest.TargetManifest.AsSpan().SequenceEqual(release.Descriptor.TargetManifest)
+            ? recipe.Manifest
+            : _pipeline.InspectDownloaded(marker, size, checksum, release.Descriptor.TargetManifestSha256, ct);
         return new RecipeArtifact(source.Url, marker, checksum, packPrefix, manifest, hasMirror);
     }
 

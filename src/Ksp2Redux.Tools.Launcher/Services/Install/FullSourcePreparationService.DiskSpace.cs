@@ -1,3 +1,5 @@
+using Ksp2Redux.Tools.Common.Models;
+using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
@@ -12,6 +14,58 @@ public partial class FullSourcePreparationService
     private long EstimateArchiveSpace(StockBaselineManifest stock) => _os.IsWindows()
         ? new StockArchive(_fs, _zip, compressEntries: true).EstimateCreationSpace(stock)
         : _archive.EstimateCreationSpace(stock);
+
+    // Before legacy restore we cannot know which stock contract will verify. Check the minimum
+    // viable route now, then check the exact transaction after stock admission.
+    private void CheckLegacyUpgradeSpace(Guid id, FullSourceReleaseDescriptor descriptor, StockBaselineManifest? prepatch,
+        ReleaseRecipeManifest recipe, long restoreGrowth, long legacyZipBytes, Action<LogMessage> log, CancellationToken ct)
+    {
+        var entry = Entry(id);
+        string install = InstallRoot(entry);
+        string storage = At(_fs.Path.GetDirectoryName(install)!, $".redux-fullsource-{id:N}");
+        string stages = At(CacheRoot(), "stages");
+        CreateDirectory(stages);
+        var baselines = descriptor.Baselines.Select(source => StockBaselineManifest.FromJson(source.Manifest)).ToArray();
+        var target = StockBaselineManifest.FromJson(descriptor.TargetManifest);
+        long archive = entry.KeepStockBackup && !HasReleasedBackup(storage) ? baselines.Min(EstimateArchiveSpace) : 0;
+        long transaction = baselines.Min(source => EstimateTransaction(install, storage, source, target, source));
+        long packs = prepatch is null ? baselines.Min(RequiredPackBytes) : RequiredPackBytes(prepatch);
+        // The portable Linux path overlays only touched files. Other cold prepatches need a full tree.
+        long working = prepatch is not null && (_os.IsWindows() || prepatch.HasUnixMetadata) && !_fs.Directory.Exists(BaselineRoot(prepatch)) &&
+            SupersededBaselines(prepatch).Count == 0 ? prepatch.TotalBytes : 0;
+        bool shared = SameVolume(stages, install);
+        if (!shared)
+            DiskSpaceService.Check(_space, stages, checked(working + target.TotalBytes + packs + PREPARATION_RESERVE_BYTES),
+                "Install.Disk.Download", log);
+        // Extraction can reclaim the overlay immediately, but the ZIP remains until extraction succeeds.
+        long peak = shared ? checked(working + SharedPeak(target.TotalBytes, archive, packs, transaction))
+            : checked(archive + target.TotalBytes + transaction);
+        long afterRestore = checked(restoreGrowth - legacyZipBytes + peak);
+        long required = Math.Max(0, Math.Max(restoreGrowth, afterRestore));
+        DiskSpaceService.Check(_space, install, required, "Install.Disk.Install", log);
+
+        long RequiredPackBytes(StockBaselineManifest source) => EstimatePackCacheGrowth(
+            ReleaseRecipePipeline.GetRequiredPackIndices(recipe, source).Select(index => recipe.Packs[index]), ct);
+    }
+
+    private bool SameVolume(string stages, string install) => _fs is RealFileSystem && _os.IsLinux()
+        ? StockArchive.CanRenameOnLinux(stages, install)
+        : string.Equals(_fs.Path.GetPathRoot(stages), _fs.Path.GetPathRoot(install), StringComparison.OrdinalIgnoreCase);
+
+    private long EstimateTransaction(string install, string storage, StockBaselineManifest current, StockBaselineManifest target,
+        StockBaselineManifest original, IEnumerable<string>? retained = null)
+    {
+        var estimate = new InstallTransactionPlan(Guid.NewGuid(), install, At(storage, "estimate-source"),
+            At(storage, "estimate-work"), current, target, original,
+            new StockBaselineFile(At(install, "uninstall.zip"), 1, new string('0', 64)),
+            retained, useChangedFileStaging: true, useMovedFileUndo: true, useOwnedSourceStaging: _fs is RealFileSystem);
+        return _paths.EstimateRequiredSpace(estimate);
+    }
+
+    // Linux releases the packs before applying the generation. Windows retains them during application.
+    private long SharedPeak(long staged, long archive, long cacheGrowth, long transaction) =>
+        checked(staged + archive + Math.Max(cacheGrowth + PREPARATION_RESERVE_BYTES,
+            transaction + (_os.IsWindows() ? cacheGrowth : 0)));
 
     private bool CheckPreparationSpace(string stages, StockBaselineManifest staged, StockBaselineManifest target,
         long cacheGrowth, FullSourceStockPreparation? stock, FullSourceInstalledBaseline? installed,
@@ -28,22 +82,13 @@ public partial class FullSourcePreparationService
         string storage = At(_fs.Path.GetDirectoryName(install)!, $".redux-fullsource-{id:N}");
         bool createArchive = Entry(id).KeepStockBackup && stock is { ExistingArchive: null } && !HasReusableBackup(install, storage, stock, ct);
         long archive = createArchive ? EstimateArchiveSpace(stock!.Stock) : 0;
-        bool sameVolume = _fs is RealFileSystem && _os.IsLinux()
-            ? StockArchive.CanRenameOnLinux(stages, install)
-            : string.Equals(_fs.Path.GetPathRoot(stages), _fs.Path.GetPathRoot(install), StringComparison.OrdinalIgnoreCase);
         var filePaths = target.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
         StockBaselineManifest current = stock?.CurrentOwned ?? installed!.Manifest;
-        var estimate = new InstallTransactionPlan(Guid.NewGuid(), install, At(storage, "estimate-source"),
-            At(storage, "estimate-work"), current, target, stock?.Stock ?? current,
-            new StockBaselineFile(At(install, "uninstall.zip"), 1, new string('0', 64)),
-            stock?.RetainedUnownedFiles.Where(filePaths.Contains), useChangedFileStaging: true,
-            useMovedFileUndo: true, useOwnedSourceStaging: _fs is RealFileSystem);
-        long transaction = _paths.EstimateRequiredSpace(estimate);
-        if (sameVolume)
+        long transaction = EstimateTransaction(install, storage, current, target, stock?.Stock ?? current,
+            stock?.RetainedUnownedFiles.Where(filePaths.Contains));
+        if (SameVolume(stages, install))
         {
-            // Linux releases the packs before applying the generation. Windows retains them during application.
-            long peak = checked(staged.TotalBytes + archive + Math.Max(cacheGrowth + PREPARATION_RESERVE_BYTES,
-                transaction + (_os.IsWindows() ? cacheGrowth : 0)));
+            long peak = SharedPeak(staged.TotalBytes, archive, cacheGrowth, transaction);
             DiskSpaceService.Check(_space, stages, peak, "Install.Disk.Install", log);
         }
         else
@@ -54,9 +99,12 @@ public partial class FullSourcePreparationService
         return createArchive;
     }
 
+    private bool HasReleasedBackup(string storage) =>
+        _fs.Directory.Exists(storage) && _fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Any();
+
     private bool HasReusableBackup(string install, string storage, FullSourceStockPreparation stock, CancellationToken ct)
     {
-        if (!_fs.Directory.Exists(storage) || !_fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Any())
+        if (!HasReleasedBackup(storage))
             return false;
         var contract = _os.IsLinux()
             ? FullSourceInstallationService.ObserveLinuxStockPermissions(_fs, _paths, stock.Stock, stock.SourceRoot, ct)

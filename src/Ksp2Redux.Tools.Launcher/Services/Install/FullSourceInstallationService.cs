@@ -323,8 +323,44 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         // Decide before legacy uninstall removes its rollback ZIP. A retry may no longer enter this path.
         bool preserveRedux = HasRetainedReduxDirectory(entry);
         await uninstall();
-        ct.ThrowIfCancellationRequested();
-        string root = Root(entry);
+        bool applying = false;
+        try
+        {
+            string root = Root(entry);
+            ClearLegacyArtifacts(root, preserveRedux);
+            ct.ThrowIfCancellationRequested();
+            var (target, stock) = await prepare();
+            if (stock is null || stock.ExistingArchive is not null || stock.SourceRoot != root)
+                throw Loc.Message("Install.LegacyStockVerificationFailed").ToException(message => new InvalidDataException(message));
+            try
+            {
+                VerifyTree(root, stock.Stock, ct, portableSource: _os.IsLinux() && !stock.Stock.HasUnixMetadata);
+            }
+            catch (InvalidDataException failure)
+            {
+                throw Loc.Message("Install.LegacyStockVerificationFailed").ToException(message => new InvalidDataException(message, failure));
+            }
+
+            applying = true;
+            return await ApplyLockedAsync(entry, target, stock, false, log, ct);
+        }
+        catch (Exception failure) when (!applying || failure is InsufficientDiskSpaceException)
+        {
+            log(Loc.Message("Install.LegacyRemovedRetry"));
+            if (failure is InsufficientDiskSpaceException)
+            {
+                // The final space check can also fail. The UI would otherwise report an untouched game.
+                var wrapped = failure.ToLogMessage().ToException(message => new IOException(message, failure));
+                wrapped.Data[LEGACY_UPGRADE_GUIDANCE] = true;
+                throw wrapped;
+            }
+            failure.Data[LEGACY_UPGRADE_GUIDANCE] = true;
+            throw;
+        }
+    }
+
+    private void ClearLegacyArtifacts(string root, bool preserveRedux)
+    {
         if (!preserveRedux)
         {
             string redux = At(root, "Redux");
@@ -343,29 +379,6 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
         foreach (string relative in new[] { "pm_cache", "prepatched.nodelete", "pm_summary.log" })
             RemoveLegacyConversionArtifact(root, relative);
-        FullSourcePreparedTarget target;
-        FullSourceStockPreparation? stock;
-        try
-        {
-            (target, stock) = await prepare();
-        }
-        catch (InsufficientDiskSpaceException failure)
-        {
-            // Callers report this type as an install that was never touched, and the legacy uninstall above already ran.
-            throw failure.ToLogMessage().ToException(message => new IOException(message, failure));
-        }
-        if (stock is null || stock.ExistingArchive is not null || stock.SourceRoot != root)
-            throw Loc.Message("Install.LegacyStockVerificationFailed").ToException(message => new InvalidDataException(message));
-        try
-        {
-            VerifyTree(root, stock.Stock, ct, portableSource: _os.IsLinux() && !stock.Stock.HasUnixMetadata);
-        }
-        catch (InvalidDataException failure)
-        {
-            throw Loc.Message("Install.LegacyStockVerificationFailed").ToException(message => new InvalidDataException(message, failure));
-        }
-
-        return await ApplyLockedAsync(entry, target, stock, false, log, ct);
     }
 
     private void RemoveLegacyConversionArtifact(string root, string relative)
