@@ -26,6 +26,10 @@ public sealed class SelfUpdateCommand : ReduxCommand<SelfUpdateSettings>
         SelfUpdateSettings settings,
         CancellationToken cancellationToken)
     {
+        if (!settings.CheckOnly && context.IsDotnetHost)
+            return context.Output.Fail(ExitCode.SELF_UPDATE_FAILED,
+                "The CLI is running through dotnet. Update the CLI files separately to keep the shared runtime intact.");
+
         try
         {
             context.InstallationStateService.EnsureSelfUpdateAllowed(context.ConfigService.Config);

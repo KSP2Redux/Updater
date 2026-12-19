@@ -15,6 +15,9 @@ public sealed class SelfUninstallCommand : ReduxCommand<SelfUninstallSettings>
     protected override bool NoticeApplies => false;
 
     /// <inheritdoc />
+    protected override bool RequiresReservation(SelfUninstallSettings settings) => true;
+
+    /// <inheritdoc />
     // The launcher config and the log folder are shared with the launcher window, so neither is
     // touched here. This removes the CLI binary and the PATH entry the installer added, nothing else.
     protected override Task<int> RunAsync(
@@ -22,6 +25,10 @@ public sealed class SelfUninstallCommand : ReduxCommand<SelfUninstallSettings>
         SelfUninstallSettings settings,
         CancellationToken cancellationToken)
     {
+        if (context.IsDotnetHost)
+            return Task.FromResult(context.Output.Fail(ExitCode.SELF_UPDATE_FAILED,
+                "The CLI is running through dotnet. Remove the CLI files separately to keep the shared runtime intact."));
+
         var executable = context.EnvironmentProvider.ProcessPath;
         if (string.IsNullOrWhiteSpace(executable) || !context.FileSystem.File.Exists(executable))
         {

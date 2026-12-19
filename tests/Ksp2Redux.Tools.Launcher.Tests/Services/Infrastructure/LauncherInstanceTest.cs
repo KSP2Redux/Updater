@@ -26,6 +26,7 @@ public class LauncherInstanceTest
             Assert.That(await Run(new UninstallCommand(), new UninstallSettings()), Is.EqualTo(ExitCode.CONFIG_WRITE_FAILED));
             Assert.That(await Run(new UpdateCommand(), new UpdateSettings()), Is.EqualTo(ExitCode.CONFIG_WRITE_FAILED));
             Assert.That(await Run(new SelfUpdateCommand(), new SelfUpdateSettings()), Is.EqualTo(ExitCode.CONFIG_WRITE_FAILED));
+            Assert.That(await Run(new SelfUninstallCommand(), new SelfUninstallSettings()), Is.EqualTo(ExitCode.CONFIG_WRITE_FAILED));
             Assert.That(await Run(new SelfUpdateCommand(), new SelfUpdateSettings { CheckOnly = true }), Is.EqualTo(ExitCode.SUCCESS));
             Assert.That(await Run(new BundlesConvertCommand(), new BundlesConvertSettings()), Is.EqualTo(ExitCode.CONFIG_WRITE_FAILED));
             Assert.That(await Run(new BundlesRevertCommand(), new BundlesRevertSettings()), Is.EqualTo(ExitCode.CONFIG_WRITE_FAILED));

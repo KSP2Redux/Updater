@@ -393,6 +393,29 @@ public class LegacyInstallationBoundaryTest
         Assert.That(fs.Directory.GetFiles(folder), Has.Length.EqualTo(3));
     }
 
+    [TestCase("dotnet", false)]
+    [TestCase("dotnet.exe", false)]
+    [TestCase("DOTNET.EXE", true)]
+    public async Task CliSelfManagementLeavesTheSharedDotnetHostIntact(string name, bool update)
+    {
+        var harness = new CliCommandHarness();
+        harness.OperatingSystem.Setup(os => os.IsLinux()).Returns(true);
+        var fs = harness.FileSystem;
+        fs.Directory.CreateDirectory(@"C:\Tools");
+        string host = fs.Path.Combine(@"C:\Tools", name);
+        fs.File.WriteAllText(host, "shared runtime");
+        harness.Environment.ProcessPath = host;
+        int exit = update
+            ? await new SelfUpdateCommand().RunWithContextAsync(harness.Context,
+                new SelfUpdateSettings { AssumeYes = true }, new CancellationToken(true))
+            : await new SelfUninstallCommand().RunWithContextAsync(harness.Context,
+                new SelfUninstallSettings { AssumeYes = true });
+
+        Assert.That(fs.File.ReadAllText(host), Is.EqualTo("shared runtime"));
+        Assert.That(exit, Is.EqualTo(ExitCode.SELF_UPDATE_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("dotnet"));
+    }
+
     /// <summary>
     /// An inactive pending install prevents launcher replacement while healthy profiles remain installable.
     /// </summary>
