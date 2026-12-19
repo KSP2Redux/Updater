@@ -1496,12 +1496,14 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             _engine.ValidateControlledPath(source);
             _engine.ValidateControlledPath(target);
             using FileSystemStream input = _fs.FileStream.New(source, FileMode.Open, FileAccess.Read, FileShare.Read);
-            bool created = false;
+            using var handle = _os.IsNativeMacOS() && _fs is RealFileSystem
+                ? _fs.File.OpenHandle(target, FileMode.CreateNew, FileAccess.Write, FileShare.None) : null;
+            using FileSystemStream output = handle is null
+                ? _fs.FileStream.New(target, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                : _fs.FileStream.New(handle, FileAccess.Write, 4096, false);
             try
             {
-                using FileSystemStream output = _fs.FileStream.New(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                created = true;
-                if (_os.IsNativeMacOS())
+                if (handle is not null)
                     _boundary?.Invoke("stage-source-open", true);
                 var buffer = new byte[1024 * 1024];
                 int count;
@@ -1515,13 +1517,21 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     StockArchive.ApplyUnixPermissions(_fs, target, file.UnixMode.Value);
                 StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(target)!);
             }
-            catch (Exception failure) when (created && _os.IsWindows() &&
+            catch (Exception failure) when ((_os.IsWindows() || handle is not null) &&
                 failure is IOException or UnauthorizedAccessException or OperationCanceledException)
             {
                 try
                 {
+                    // Keep the original APFS descriptor open until the matching name is removed.
+                    // Windows needs its exclusive stream closed before deleting the file.
+                    if (handle is null)
+                        output.Dispose();
                     _engine.ValidateControlledPath(target);
+                    if (handle is not null)
+                        StockArchive.RequireMacFileIdentity(handle, target);
                     _fs.File.Delete(target);
+                    if (handle is not null)
+                        StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(target)!);
                 }
                 catch (Exception cleanupFailure) when (cleanupFailure is IOException or InvalidDataException or UnauthorizedAccessException)
                 {

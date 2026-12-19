@@ -2,6 +2,7 @@ using System.Buffers;
 using System.IO.Abstractions;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Ksp2Redux.Tools.Common.Restoration;
 
@@ -145,6 +146,21 @@ public partial class StockArchive
             throw new InvalidDataException($"macOS publication would change the owner or group at '{destination}'.");
     }
 
+    /// <summary>Require a canonical APFS file to still name the caller's open descriptor before deletion.</summary>
+    internal static void RequireMacFileIdentity(SafeFileHandle handle, string path)
+    {
+        if (!IsMacOS || handle.IsInvalid || handle.IsClosed)
+            throw new InvalidDataException("A live macOS file handle is required to verify cleanup ownership.");
+        if (MacDescriptorStatus(handle, out MacStatus status) != 0)
+            throw LinuxFailure("inspect open file for cleanup", path);
+        LinuxStatus held = MacToLinux(status, 0);
+        LinuxStatus current = MacIdentity(path);
+        if ((held.Mode & 0xf000) != 0x8000 || held.Links != 1 || held.User != LinuxUser() ||
+            held.DeviceMajor != current.DeviceMajor || held.DeviceMinor != current.DeviceMinor ||
+            held.Inode != current.Inode || held.User != current.User || held.Group != current.Group)
+            throw new InvalidDataException($"The macOS file changed before cleanup: '{path}'.");
+    }
+
     /// <summary>
     /// Flush a descriptor and then the drive's own write cache.
     /// </summary>
@@ -250,6 +266,8 @@ public partial class StockArchive
     private static safe extern int MacGetGroups(int count, [Out] uint[]? groups);
     [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
     private static safe extern int MacDescriptorStatus(int descriptor, out MacStatus result);
+    [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
+    private static safe extern int MacDescriptorStatus(SafeFileHandle descriptor, out MacStatus result);
     [DllImport("libc", EntryPoint = "fstatfs", SetLastError = true)]
     private static safe extern int MacDescriptorFileSystemStatus(int descriptor, out MacFileSystemStatus result);
     [DllImport("libc", EntryPoint = "fgetattrlist", SetLastError = true)]
