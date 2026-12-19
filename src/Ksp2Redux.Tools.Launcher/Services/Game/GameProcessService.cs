@@ -91,6 +91,42 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
         return true;
     }
 
+    /// <summary>Wait for the native Mac player or its early exit, whichever happens first.</summary>
+    /// <param name="games">The launcher's game process detector.</param>
+    /// <param name="player">The native child. The CLI wrapper uses exec to preserve its process id.</param>
+    /// <param name="installRoot">The game folder protected by the startup reservation.</param>
+    /// <param name="timeout">How long to wait for process detection.</param>
+    /// <param name="cancellationToken">Cancels observation without killing the player.</param>
+    /// <returns>Whether the player appeared, and the exit code if it closed during startup.</returns>
+    public static async Task<(bool Appeared, int? ExitCode)> WaitForNativeMacStartAsync(
+        IGameProcessService games, Process player, string installRoot, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var token = watch.Token;
+        try
+        {
+            var exited = player.WaitForExitAsync(token);
+            var detected = DetectAsync();
+            var first = await Task.WhenAny(exited, detected);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (first == exited) await exited;
+            if (player.HasExited) return (false, player.ExitCode);
+            return (await detected, null);
+        }
+        finally
+        {
+            watch.Cancel();
+        }
+
+        async Task<bool> DetectAsync()
+        {
+            // macOS can show the executable in ps briefly before rejecting it. Let the child
+            // survive one polling interval before accepting a positive observation.
+            await Task.Delay(StartPollInterval, token);
+            return await games.WaitForStartAsync(installRoot, timeout, token);
+        }
+    }
+
     public async Task<bool> WaitForStartAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         var waited = Stopwatch.StartNew();

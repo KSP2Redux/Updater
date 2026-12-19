@@ -492,8 +492,17 @@ public partial class HomeTabViewModel : ViewModelBase
             cancellationToken.ThrowIfCancellationRequested();
             if (_repairSuggestedExe == install.ExePath)
                 _repairSuggestedExe = null;
-            _gameProcessService.Start(startInfo);
-            await TrackRunningGame(startTimeout, root, lease);
+            if (_operatingSystemService.IsMacOS())
+            {
+                using var player = _gameProcessService.StartTracked(startInfo)
+                    ?? throw new InvalidOperationException("The native game launch returned no process handle.");
+                await TrackRunningGame(startTimeout, root, lease, player);
+            }
+            else
+            {
+                _gameProcessService.Start(startInfo);
+                await TrackRunningGame(startTimeout, root, lease);
+            }
             return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -516,7 +525,7 @@ public partial class HomeTabViewModel : ViewModelBase
         }
     }
 
-    private async Task TrackRunningGame(TimeSpan startTimeout, string root, IDisposable? launchLease)
+    private async Task TrackRunningGame(TimeSpan startTimeout, string root, IDisposable? launchLease, Process? nativePlayer = null)
     {
         _gameSession = new CancellationTokenSource();
         var token = _gameSession.Token;
@@ -524,10 +533,27 @@ public partial class HomeTabViewModel : ViewModelBase
         UpdateMainButtonState();
         try
         {
-            bool started = launchLease is null
-                ? await _gameProcessService.WaitForStartAsync(startTimeout, token)
-                : await _gameProcessService.WaitForStartAsync(root, startTimeout, token);
+            bool started;
+            int? earlyExit = null;
+            if (nativePlayer is not null)
+                (started, earlyExit) = await GameProcessService.WaitForNativeMacStartAsync(
+                    _gameProcessService, nativePlayer, root, startTimeout, token);
+            else
+                started = launchLease is null
+                    ? await _gameProcessService.WaitForStartAsync(startTimeout, token)
+                    : await _gameProcessService.WaitForStartAsync(root, startTimeout, token);
             launchLease?.Dispose();
+            if (earlyExit is { } code)
+            {
+                if (code != 0 && !_stoppingGame)
+                {
+                    _log.Error($"KSP2.app exited during startup with code {code}.");
+                    await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"],
+                        _localization.Format("Home.LaunchFailed.NativeExit", code), icon: Icon.Error,
+                        windowStartupLocation: WindowStartupLocation.CenterOwner);
+                }
+                return;
+            }
             if (started)
             {
                 appeared = true;

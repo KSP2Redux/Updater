@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Game;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
 
@@ -170,13 +171,23 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             using Process process = context.GameProcesses.StartTracked(startInfo)
                 ?? throw new InvalidOperationException("The direct game launch returned no process handle.");
             handedOff = true;
-            if (lease is not null)
+            if (runtime == NATIVE_MAC_RUNTIME || lease is not null)
             {
-                bool appeared = await context.GameProcesses.WaitForStartAsync(installRoot,
-                    TimeSpan.FromSeconds(runtime is null or NATIVE_MAC_RUNTIME ? 30 : 120), cancellationToken);
+                bool appeared;
+                int? earlyExit = null;
+                if (runtime == NATIVE_MAC_RUNTIME)
+                    (appeared, earlyExit) = await GameProcessService.WaitForNativeMacStartAsync(
+                        context.GameProcesses, process, installRoot, TimeSpan.FromSeconds(30), cancellationToken);
+                else
+                    appeared = await context.GameProcesses.WaitForStartAsync(installRoot,
+                        TimeSpan.FromSeconds(runtime is null ? 30 : 120), cancellationToken);
                 // Release before an optional session wait. Mutation now checks the observed game process.
-                lease.Dispose();
-                if (!appeared)
+                lease?.Dispose();
+                if (earlyExit is not null and not 0)
+                    return context.Output.Fail(ExitCode.LAUNCH_FAILED,
+                        $"KSP2.app closed during startup (exit code {earlyExit}). " +
+                        $"Check {startInfo.Environment["REDUX_GAME_OUTPUT"]} and whether macOS blocked the app. Try repairing the install.");
+                if (!appeared && earlyExit is null)
                     context.Output.Detail("The startup reservation expired before KSP2 appeared. A later external start cannot be excluded.");
             }
             context.Output.Heading($"Started {description} (pid {process.Id}).");

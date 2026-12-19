@@ -55,8 +55,15 @@ public class MacSteamLaunchOptionsTest
         entry.LaunchArguments = "-popupwindow";
         home.RefreshMainButtonState();
         Assert.That(home.MainButtonEnabled, Is.True);
+        TestAppBuilder.GameProcessService.Setup(g => g.StartTracked(It.IsAny<ProcessStartInfo>())).Returns(Process.GetCurrentProcess);
+        TestAppBuilder.GameProcessService.Setup(g => g.WaitForStartAsync(root, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var events = new List<string>();
+        home.GameLaunched += (_, _) => events.Add("started");
+        home.GameExited += (_, _) => events.Add("exited");
         await home.LaunchGameCommand.ExecuteAsync(null);
-        TestAppBuilder.GameProcessService.Verify(g => g.Start(It.Is<ProcessStartInfo>(s =>
+        Assert.That(events, Is.EqualTo(new[] { "started", "exited" }));
+        TestAppBuilder.GameProcessService.Verify(g => g.StartTracked(It.Is<ProcessStartInfo>(s =>
             s.FileName == binary && s.WorkingDirectory == root && s.Arguments == "-popupwindow")), Times.Once);
         TestAppBuilder.WineRuntimeService.Verify(w => w.IsRosettaInstalled(), Times.Never);
 
@@ -72,6 +79,62 @@ public class MacSteamLaunchOptionsTest
         Assert.That(settings.ShowNativeLaunchOption, Is.False);
         Assert.That(settings.ShowGraphicsJobsOption, Is.True);
         Assert.That(home.MainButtonTooltip, Does.Contain("runtime"));
+    }
+
+    [AvaloniaTest]
+    public async Task NativeLaunch_EarlyMacRejectionShowsFailureAndDoesNotStartASession()
+    {
+        var settings = Start(isMacOS: true, native: true);
+        var home = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
+        var fs = TestAppBuilder.FileSystem;
+        var entry = settings.SelectedInstall!;
+        var root = fs.Path.GetDirectoryName(entry.ExePath)!;
+        Ksp2InstallTest.PutMacLayer(fs, root);
+        entry.LaunchNatively = true;
+        TestAppBuilder.GameProcessService.Setup(g => g.StartTracked(It.IsAny<ProcessStartInfo>()))
+            .Returns(() => TestHelpers.StartShortLivedPlayer(137));
+        TestAppBuilder.GameProcessService.Setup(g => g.WaitForStartAsync(root, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var launched = false;
+        home.GameLaunched += (_, _) => launched = true;
+
+        await home.LaunchGameCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(launched, Is.False);
+        Assert.That(home.MainButtonEnabled, Is.True);
+        Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Launch));
+        var message = LocalizationService.Default.Format("Home.LaunchFailed.NativeExit", 137);
+        TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(
+            "Couldn't Launch", message, It.IsAny<ButtonEnum>(), It.IsAny<Icon>(), It.IsAny<object>(),
+            It.IsAny<WindowStartupLocation>()), Times.Once);
+        TestAppBuilder.GameProcessService.Verify(g => g.WaitForExitAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [AvaloniaTest]
+    public async Task NativeLaunch_StopDuringStartupDoesNotShowARejection()
+    {
+        var settings = Start(isMacOS: true, native: true);
+        var home = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
+        var fs = TestAppBuilder.FileSystem;
+        var entry = settings.SelectedInstall!;
+        Ksp2InstallTest.PutMacLayer(fs, fs.Path.GetDirectoryName(entry.ExePath)!);
+        entry.LaunchNatively = true;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TestAppBuilder.GameProcessService.Setup(g => g.StartTracked(It.IsAny<ProcessStartInfo>()))
+            .Callback(() => started.TrySetResult()).Returns(Process.GetCurrentProcess);
+        TestAppBuilder.GameProcessService.Setup(g => g.WaitForStartAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, TimeSpan _, CancellationToken token) => new TaskCompletionSource<bool>().Task.WaitAsync(token));
+
+        var launching = home.LaunchGameCommand.ExecuteAsync(null);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        home.CancelCurrentMainButtonActionCommand.Execute(null);
+        await launching.WaitAsync(TimeSpan.FromSeconds(5));
+
+        TestAppBuilder.GameProcessService.Verify(g => g.StopAsync(), Times.Once);
+        TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(
+            "Couldn't Launch", It.IsAny<string>(), It.IsAny<ButtonEnum>(), It.IsAny<Icon>(), It.IsAny<object>(),
+            It.IsAny<WindowStartupLocation>()), Times.Never);
+        Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Launch));
     }
 
     [AvaloniaTest]
@@ -154,7 +217,7 @@ public class MacSteamLaunchOptionsTest
         // Assert
         TestAppBuilder.WineRuntimeService.Verify(w => w.Detect(), Times.AtLeastOnce);
         TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(
-                "Couldn't Launch", It.Is<string>(s => s.Contains("compatibility runtime")),
+                "Couldn't Launch", LocalizationService.Default["Home.LaunchFailed.NoRuntime"],
                 It.IsAny<ButtonEnum>(), It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()),
             Times.Once);
     }

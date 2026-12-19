@@ -3,6 +3,7 @@ using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
 using Ksp2Redux.Tools.Launcher.Tests.Models;
 using Moq;
@@ -225,6 +226,68 @@ public class InstallsProfileCommandsTest
     }
 
     [Test]
+    public async Task Launch_ImmediatelyRejectedNativePlayerFailsEvenWithoutWaiting([Values] bool wait)
+    {
+        var (harness, lease) = WithNativeLaunch(() => TestHelpers.StartShortLivedPlayer(137));
+        harness.GameProcesses.Setup(g => g.WaitForStartAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, TimeSpan _, CancellationToken token) => new TaskCompletionSource<bool>().Task.WaitAsync(token));
+        var exit = await new LaunchCommand().RunWithContextAsync(harness.Context,
+            new LaunchSettings { NoBanner = true, ShouldWait = wait }).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(exit, Is.EqualTo(ExitCode.LAUNCH_FAILED));
+        Assert.That(harness.Json.GetProperty("ok").GetBoolean(), Is.False);
+        Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("137").And.Contain("game-output.log"));
+        lease.Verify(l => l.Dispose(), Times.AtLeastOnce);
+        harness.Wine.Verify(w => w.Detect(), Times.Never);
+    }
+
+    [Test]
+    public async Task Launch_CleanEarlyNativeExitKeepsWaitResult()
+    {
+        var (harness, lease) = WithNativeLaunch(() => TestHelpers.StartShortLivedPlayer(0));
+        var exit = await new LaunchCommand().RunWithContextAsync(harness.Context,
+            new LaunchSettings { NoBanner = true, ShouldWait = true }).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(exit, Is.EqualTo(ExitCode.SUCCESS));
+        Assert.That(harness.Json.GetProperty("exitCode").GetInt32(), Is.Zero);
+        lease.Verify(l => l.Dispose(), Times.AtLeastOnce);
+    }
+
+    [Test]
+    public async Task Launch_CancellingNativeStartupDoesNotStopThePlayer()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var (harness, lease) = WithNativeLaunch(System.Diagnostics.Process.GetCurrentProcess);
+        harness.GameProcesses.Setup(g => g.WaitForStartAsync(It.IsAny<string>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, TimeSpan _, CancellationToken token) =>
+            {
+                cancellation.Cancel();
+                return Task.FromCanceled<bool>(token);
+            });
+        var exit = await new LaunchCommand().RunWithContextAsync(harness.Context,
+            new LaunchSettings { NoBanner = true }, cancellation.Token).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(exit, Is.EqualTo(ExitCode.CANCELLED));
+        lease.Verify(l => l.Dispose(), Times.AtLeastOnce);
+        harness.GameProcesses.Verify(g => g.StopAsync(), Times.Never);
+    }
+
+    private static (CliCommandHarness Harness, Mock<IDisposable> Lease) WithNativeLaunch(Func<System.Diagnostics.Process> startPlayer)
+    {
+        var lease = new Mock<IDisposable>();
+        var source = new Mock<IFullSourceInstallationService>();
+        source.Setup(s => s.AcquireLaunchLease(GAME, It.IsAny<CancellationToken>())).Returns(lease.Object);
+        var harness = new CliCommandHarness(source.Object);
+        harness.Installs.AddInstall(harness.CreateGame(GAME), "Testing");
+        harness.OperatingSystem.Setup(o => o.IsMacOS()).Returns(true);
+        harness.OperatingSystem.Setup(o => o.IsNativeMacOS()).Returns(true);
+        Ksp2InstallTest.PutMacLayer(harness.FileSystem, GAME);
+        harness.Installs.ActiveEntry!.LaunchNatively = true;
+        harness.GameProcesses.Setup(g => g.StartTracked(It.IsAny<System.Diagnostics.ProcessStartInfo>())).Returns(startPlayer);
+        return (harness, lease);
+    }
+
+    [Test]
     public async Task Launch_OnNativeMac_UsesTheSelectedProfileAndKeepsGameOutputOutOfJson()
     {
         var (harness, _) = WithProfile();
@@ -238,6 +301,7 @@ public class InstallsProfileCommandsTest
         entry.LaunchArguments = "-logFile \"my log.txt\"";
         harness.GameProcesses.Setup(g => g.StartTracked(It.IsAny<System.Diagnostics.ProcessStartInfo>()))
             .Returns(() => System.Diagnostics.Process.GetCurrentProcess());
+        harness.GameProcesses.Setup(g => g.WaitForStartAsync(mixed, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
 
         var exit = await new LaunchCommand().RunWithContextAsync(harness.Context, new LaunchSettings { Install = "Native", NoBanner = true });
 

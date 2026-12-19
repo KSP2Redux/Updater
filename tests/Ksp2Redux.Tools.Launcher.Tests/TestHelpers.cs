@@ -166,6 +166,15 @@ public static class TestHelpers
             "");
     }
 
+    internal static System.Diagnostics.Process StartShortLivedPlayer(int exitCode)
+    {
+        var start = OperatingSystem.IsWindows()
+            ? new System.Diagnostics.ProcessStartInfo("cmd.exe", ["/d", "/c", "exit", exitCode.ToString()])
+            : new System.Diagnostics.ProcessStartInfo("/bin/sh", ["-c", $"exit {exitCode}"]);
+        start.CreateNoWindow = true;
+        return System.Diagnostics.Process.Start(start)!;
+    }
+
     public static void MockMessageBoxAcceptAll()
     {
         TestAppBuilder.MessageBoxService.Setup(m => m.ShowMessageBoxAsOwnedAsync(
