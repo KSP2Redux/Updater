@@ -2003,6 +2003,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>{0} build {1}</value>
     <comment>Release name inside an install log message. {0} is the release channel name and {1} is the build version.</comment>
   </data>
+  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
+    <value>The launcher restored the original game. Select the snapshot again to retry.</value>
+    <comment>Shown when installation of an older release stops after removing Omni.</comment>
+  </data>
+  <data name="Install.Downgrade.Retry" xml:space="preserve">
+    <value>The older release could not be installed. The launcher restored the original game. Resolve the issue and retry. {0}</value>
+    <comment>Shown after a failed downgrade restored stock. {0} contains the reason for the failure.</comment>
+  </data>
   <data name="Install.StockRestoredDiskSpace" xml:space="preserve">
     <value>Stock has been restored. {0}</value>
     <comment>Error when switching to a legacy release runs out of space after the original game was restored. {0} describes the disk-space shortage.</comment>

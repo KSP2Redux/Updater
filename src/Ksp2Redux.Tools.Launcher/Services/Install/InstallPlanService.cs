@@ -1,5 +1,6 @@
 using System.IO.Abstractions;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
@@ -278,6 +279,9 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             fullSource?.HasCatalog(install) == true;
         if (!restoreStock)
             installationStateService.EnsureLegacyMutationAllowed(install);
+        // Reject unsupported links before undoing a bundle conversion or retiring a managed release.
+        if (cacheService is CacheService && installPlan.Steps.Any(step => step is UninstallStep or RevertToStockStep or PrepatchStep))
+            CacheService.ValidateRestoreTree(fileSystem, install);
         // Patching, rollback and bundle conversion rewrite files in place. A file another program holds open (a
         // running KSP2, or a Unity editor that loaded the game's bundles) fails partway through and leaves old and
         // new files mixed, so nothing starts while any is held.
@@ -337,6 +341,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         {
             // Downloads may share the game volume. Check again while Omni is still intact.
             EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true, handoff: handoff);
+            CacheService.ValidateRestoreTree(fileSystem, install);
             ct.ThrowIfCancellationRequested();
             if (fullSource is FullSourceInstallationService coordinator)
             {
@@ -414,8 +419,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 {
                     log(Loc.Message("Install.ApplyingPrepatch"));
                     var exe = fileSystem.Path.Combine(install, Ksp2Install.KSP2_EXE_NAME);
-                    var ksp2Install = new Ksp2Install(fileSystem, moduleDefinitionService, exe);
-                    if (ksp2Install.Distribution == Distribution.Redux)
+                    var distribution = SelectLegacyPrepatch(new Ksp2Install(fileSystem, moduleDefinitionService, exe), restoredStock);
+                    if (distribution == Distribution.Redux)
                     {
                         throw Loc.Message("Install.Error.PrepatchOnRedux").ToException(message => new Exception(message));
                     }
@@ -435,12 +440,6 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     }
 
                     var patchFile = fileSystem.Path.Combine(fileSystem.Path.GetTempPath(), fileSystem.Path.GetRandomFileName());
-                    // An old marker can survive a store verification. Only a marker in the restored
-                    // contract means these verified bytes are already prepatched.
-                    var distribution = ksp2Install.Distribution;
-                    if (restoredStock is not null && !restoredStock.Files.Any(file => file.Path == Ksp2Install.PrepatchMarker))
-                        distribution = FullSourcePreparationService.OriginalStockDistribution(restoredStock, zipFileService)
-                            ?? ksp2Install.Storefront;
                     switch (distribution)
                     {
                         case Distribution.Portable:
@@ -528,7 +527,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 {
                     throw;
                 }
-                await RollbackOrRethrowAsync(install, log, ex);
+                await RollbackOrRethrowAsync(install, log, ex, installPlan.RestoreManagedStock);
             }
             stepsProgress(++i, installPlan.Steps.Count);
             if (i < installPlan.Steps.Count)
@@ -539,7 +538,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 }
                 catch (OperationCanceledException ex) when (mutationStarted)
                 {
-                    await RollbackOrRethrowAsync(install, log, ex);
+                    await RollbackOrRethrowAsync(install, log, ex, installPlan.RestoreManagedStock);
                 }
             }
         }
@@ -557,7 +556,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             }
             catch (Exception ex)
             {
-                await RollbackOrRethrowAsync(install, log, ex);
+                await RollbackOrRethrowAsync(install, log, ex, installPlan.RestoreManagedStock);
             }
         }
 
@@ -579,6 +578,26 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 bootConfig?.Revert(legacyEntry);
             }
         }
+    }
+
+    private Distribution SelectLegacyPrepatch(Ksp2Install install, StockBaselineManifest? restoredStock)
+    {
+        if (install.Distribution == Distribution.Redux)
+            return Distribution.Redux;
+        if (restoredStock is not null && !restoredStock.Files.Any(file => file.Path == Ksp2Install.PrepatchMarker))
+            return FullSourcePreparationService.OriginalStockDistribution(restoredStock, zipFileService) ?? install.Storefront;
+
+        // Cancelling a downgrade can restore a stale marker from the legacy ZIP after the
+        // Omni catalog has been retired. An exact original executable still needs its prepatch.
+        if (install.Distribution != Distribution.Prepatched || install.Storefront is not (Distribution.Steam or Distribution.Epic))
+            return install.Distribution;
+        string resource = install.Storefront == Distribution.Steam ? STEAM_PREPATCH_NAME : EPIC_PREPATCH_NAME;
+        using var package = assemblyService.GetManifestResourceStream(resource)
+            ?? throw new InvalidDataException("The embedded prepatch package is missing.");
+        var executable = FullSourcePreparationService.PrepatchExecutable(zipFileService, package);
+        using var input = fileSystem.File.OpenRead(install.ExePath);
+        return executable?.OriginalHash is { Length: 32 } original && SHA256.HashData(input).AsSpan().SequenceEqual(original)
+            ? install.Storefront : Distribution.Prepatched;
     }
 
     private static async Task ReleasePreparedTargetAsync(FullSourcePreparationService owner, FullSourcePreparedTarget target,
@@ -656,20 +675,22 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     }
 
     // Runs during a rollback, which may follow a cancellation, so it does not take the plan's token.
-    private async Task TryRevertBundleConversionAsync(string install, Action<LogMessage> log)
+    private async Task<Exception?> TryRevertBundleConversionAsync(string install, Action<LogMessage> log)
     {
         if (bundleConversionService is null)
         {
-            return;
+            return null;
         }
 
         try
         {
             await bundleConversionService.RevertAsync(install, log, CancellationToken.None);
+            return null;
         }
         catch (Exception ex)
         {
             log(Loc.Message("Install.BundleRevertFailed", ex.ToLogMessage()));
+            return ex;
         }
     }
 
@@ -682,7 +703,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     /// If there is no snapshot to restore (nothing has been written to the install dir yet), rethrows the
     /// original exception unchanged.
     /// </summary>
-    private async Task RollbackOrRethrowAsync(string install, Action<LogMessage> log, Exception original)
+    private async Task RollbackOrRethrowAsync(string install, Action<LogMessage> log, Exception original, bool fromOmni)
     {
         installationStateService.EnsureLegacyMutationAllowed(install);
         if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
@@ -696,9 +717,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         // The snapshot is a stock install, and the restore leaves the bundles in StreamingAssets as they are.
         // Converted bundles draw magenta in stock and in Redux builds from before the URP port, so the
         // conversion is undone too. The next install converts again if its build needs it.
-        await TryRevertBundleConversionAsync(install, log);
-
-        Exception? rollbackFailure = null;
+        Exception? rollbackFailure = await TryRevertBundleConversionAsync(install, log);
         try
         {
             cacheService.RecursivelyRestoreCache(install, true);
@@ -707,17 +726,19 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         }
         catch (Exception rollbackEx)
         {
-            rollbackFailure = rollbackEx;
+            rollbackFailure = rollbackFailure is null ? rollbackEx : new AggregateException(rollbackFailure, rollbackEx);
         }
 
         if (rollbackFailure is null)
         {
-            log(Loc.Message("Install.RolledBack"));
+            log(fromOmni ? Loc.Message("Install.Downgrade.StockRestored") : Loc.Message("Install.RolledBack"));
             if (original is OperationCanceledException)
             {
                 ExceptionDispatchInfo.Capture(original).Throw();
             }
-            throw Loc.Message("Install.Error.RolledBack", original.ToLogMessage()).ToException(message =>
+            var error = fromOmni ? Loc.Message("Install.Downgrade.Retry", original.ToLogMessage())
+                : Loc.Message("Install.Error.RolledBack", original.ToLogMessage());
+            throw error.ToException(message =>
                 new InstallFailedException(message, original, rolledBack: true));
         }
 

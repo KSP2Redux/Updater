@@ -149,6 +149,25 @@ public class InstallPlanServiceBundleConversionTest
     }
 
     [Test]
+    public async Task FailedBundleRevert_DoesNotReportSuccessfulRollbackAfterRestoringTheZip()
+    {
+        var (service, _, conversion, calls, _) = MakeService(patchesApply: true);
+        conversion.Setup(c => c.ConvertAsync(InstallDir, It.IsAny<Action<LogMessage>>(), It.IsAny<CancellationToken>()))
+            .Throws(new IOException("Conversion stopped."));
+        conversion.Setup(c => c.RevertAsync(InstallDir, It.IsAny<Action<LogMessage>>(), It.IsAny<CancellationToken>()))
+            .Throws(new IOException("Bundle is locked."));
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile((_, _, _) => Task.FromResult(PatchPath), LogMessage.Literal("patch"));
+
+        var failure = await Assert.ThrowsAsync<InstallFailedException>(() =>
+            service.ApplyToFolder(plan, InstallDir, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+
+        Assert.That(calls, Does.Contain("restore"));
+        Assert.That(failure.RolledBack, Is.False);
+        Assert.That(failure.Message, Does.Contain("Bundle is locked."));
+    }
+
+    [Test]
     public async Task Uninstall_RevertsTheBundleConversionBeforeRestoringTheSnapshot()
     {
         var (service, _, _, calls, _) = MakeService();

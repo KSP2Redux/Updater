@@ -57,6 +57,9 @@ public partial class FullSourcePreparationService
         return manifest;
     }
 
+    internal static PatchOperation? PrepatchExecutable(IZipFileService zip, Stream package) =>
+        ReadPrepatchManifest(zip, package).Operations.FirstOrDefault(op => op.FileName == Ksp2Install.KSP2_EXE_NAME);
+
     // The original executable identifies the storefront even for publisher-defined baseline names.
     // Every candidate still has to match the complete contract before restore.
     internal static Distribution? OriginalStockDistribution(StockBaselineManifest stock, IZipFileService zip)
@@ -67,7 +70,7 @@ public partial class FullSourcePreparationService
         foreach (var storefront in new[] { Distribution.Steam, Distribution.Epic })
         {
             using Stream package = InstallPlanService.OpenEmbeddedPrepatch(storefront.ToString());
-            var executable = ReadPrepatchManifest(zip, package).Operations.FirstOrDefault(op => op.FileName == Ksp2Install.KSP2_EXE_NAME);
+            var executable = PrepatchExecutable(zip, package);
             if (executable?.OriginalHash is { Length: 32 } original && hash.Equals(Convert.ToHexString(original), StringComparison.OrdinalIgnoreCase))
                 return storefront;
             if (executable?.FinalHash is { Length: 32 } portable && hash.Equals(Convert.ToHexString(portable), StringComparison.OrdinalIgnoreCase))
