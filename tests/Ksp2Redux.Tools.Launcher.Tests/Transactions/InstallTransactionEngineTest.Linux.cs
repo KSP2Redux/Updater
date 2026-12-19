@@ -14,6 +14,21 @@ public partial class InstallTransactionEngineTest
 {
     private const int LinuxStreamingAssetsMode = 493;
 
+    [TestCase("Game", "GAME/cache", true)]
+    [TestCase("Spill\u00e5", "Spilla\u030a", true)]
+    [TestCase("Game", "GameBackups", false)]
+    [Platform("MacOsX")]
+    public void NativeMac_PathsOverlapAccountsForMissingAliases(string first, string second, bool overlap)
+    {
+        using var fixture = new NativeLinuxFixture();
+        var engine = new InstallTransactionEngine(fixture.FileSystem);
+        string left = fixture.FileSystem.Path.Combine(fixture.Root, first);
+        string right = fixture.FileSystem.Path.Combine(fixture.Root, second);
+
+        Assert.That(engine.PathsOverlap(left, right), Is.EqualTo(overlap));
+        Assert.That(engine.PathsOverlap(right, left), Is.EqualTo(overlap));
+    }
+
     /// <summary>
     /// Native Linux installation and full fixture archive restoration use the canonical transaction engine.
     /// </summary>

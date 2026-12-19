@@ -962,7 +962,7 @@ public class StockArchiveTest
 
     private static readonly byte[] USER_ARCHIVE_BYTES = [9, 8, 7, 6];
 
-    private static string ResolvedTemporaryDirectory(IFileSystem fs)
+    internal static string ResolvedTemporaryDirectory(IFileSystem fs)
     {
         // Resolve each existing ancestor so macOS /var does not masquerade as an owned tree.
         string path = fs.Path.TrimEndingDirectorySeparator(fs.Path.GetFullPath(fs.Path.GetTempPath()));

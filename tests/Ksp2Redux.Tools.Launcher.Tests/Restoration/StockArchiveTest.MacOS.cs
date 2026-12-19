@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Restoration;
@@ -16,10 +18,7 @@ public class StockArchiveMacOSTest
     [SetUp]
     public void SetUp()
     {
-        // The temp folder sits under /var, a symlink to /private/var, so the canonical root is the resolved one.
-        string temp = _fs.Directory.ResolveLinkTarget("/var", true) is { } target
-            ? _fs.Path.GetTempPath().Replace("/var/", target.FullName + "/")
-            : _fs.Path.GetTempPath();
+        string temp = StockArchiveTest.ResolvedTemporaryDirectory(_fs);
         _root = _fs.Path.Combine(temp, $"redux-native-macos-{Guid.NewGuid():N}");
         _fs.Directory.CreateDirectory(_root);
     }
@@ -63,8 +62,15 @@ public class StockArchiveMacOSTest
     public void ReadUnixPermissions_RejectsACaseAlias()
     {
         Put("game/data.bin");
-
-        Assert.Throws<InvalidDataException>(() => StockArchive.ReadUnixPermissions(_fs, _fs.Path.Combine(_root, "GAME/data.bin")));
+        string alias = _fs.Path.Combine(_root, "GAME/data.bin");
+        if (_fs.File.Exists(alias))
+            Assert.Throws<InvalidDataException>(() => StockArchive.ReadUnixPermissions(_fs, alias));
+        else
+        {
+            // On case-sensitive APFS these are two distinct paths.
+            Put("GAME/data.bin");
+            Assert.That(StockArchive.ReadUnixPermissions(_fs, alias), Is.EqualTo(Mode(alias)));
+        }
     }
 
     [Test]
@@ -112,6 +118,20 @@ public class StockArchiveMacOSTest
     }
 
     [Test]
+    public void ApplyUnixPermissions_AcceptsAnInheritedSupplementaryGroup()
+    {
+        // APFS inherits the containing folder's group, even when it differs from the user's primary group.
+        Run("chgrp", "everyone", _root);
+        string file = Put("game/data.bin");
+        string game = _fs.Path.GetDirectoryName(file)!;
+
+        Assert.That(StockArchive.ReadUnixPermissions(_fs, game), Is.EqualTo(Mode(game)));
+        StockArchive.ApplyUnixPermissions(_fs, file, 448);
+
+        Assert.That(StockArchive.ReadUnixPermissions(_fs, file), Is.EqualTo(448));
+    }
+
+    [Test]
     public void ReadUnixPermissions_RejectsFileFlags()
     {
         string file = Put("game/hidden.bin");
@@ -128,6 +148,63 @@ public class StockArchiveMacOSTest
         Assert.That(StockArchive.ReadUnixPermissions(_fs, composed), Is.Not.Null);
         Assert.Throws<InvalidDataException>(() =>
             StockArchive.ReadUnixPermissions(_fs, _fs.Path.Combine(_root, "Spilla\u030a/data.bin")));
+    }
+
+    [Test]
+    public async Task CreateAsync_RejectsANormalizationAliasOfTheSourceBeforeStaging()
+    {
+        const string name = "Spill\u00e5.bin";
+        string source = Put(name);
+        string alias = _fs.Path.Combine(_root, "Spilla\u030a.bin");
+        byte[] original = _fs.File.ReadAllBytes(source);
+        var manifest = new StockBaselineManifest("stock", "owned APFS source",
+            [new StockBaselineFile(name, original.Length, Convert.ToHexString(SHA256.HashData(original)))]);
+        var archive = new StockArchive(_fs, new ZipFileService(_fs),
+            availableSpace: _ => throw new AssertionException("A destination alias must fail before archive creation."));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => archive.CreateAsync(_root, alias, manifest));
+        Assert.That(_fs.File.ReadAllBytes(source), Is.EqualTo(original));
+    }
+
+    [Test]
+    public void PublishFile_RejectsALinkedDestinationParentBeforeMoving()
+    {
+        string candidate = Put("stage/data.bin");
+        string destination = _fs.Path.Combine(_root, "game");
+        string alias = _fs.Path.Combine(_root, "alias");
+        _fs.Directory.CreateDirectory(destination);
+        _fs.Directory.CreateSymbolicLink(alias, destination);
+
+        Assert.Throws<InvalidDataException>(() =>
+            StockArchive.PublishFile(_fs, candidate, _fs.Path.Combine(alias, "data.bin"), overwrite: false));
+        Assert.That(_fs.File.ReadAllText(candidate), Is.EqualTo("stage/data.bin"));
+        Assert.That(_fs.File.Exists(_fs.Path.Combine(destination, "data.bin")), Is.False);
+    }
+
+    [Test]
+    public void PublishFile_RejectsANormalizationAliasBeforeReplacing()
+    {
+        string candidate = Put("candidate.bin");
+        string existing = Put("Spill\u00e5.bin");
+        string alias = _fs.Path.Combine(_root, "Spilla\u030a.bin");
+
+        Assert.Throws<InvalidDataException>(() => StockArchive.PublishFile(_fs, candidate, alias, overwrite: true));
+        Assert.That(_fs.File.ReadAllText(candidate), Is.EqualTo("candidate.bin"));
+        Assert.That(_fs.File.ReadAllText(existing), Is.EqualTo("Spill\u00e5.bin"));
+    }
+
+    [Test]
+    public void PublishFile_RejectsAChangeOfGroupBeforeReplacing()
+    {
+        string candidate = Put("stage/data.bin");
+        string game = _fs.Path.Combine(_root, "game");
+        _fs.Directory.CreateDirectory(game);
+        Run("chgrp", "everyone", game);
+        string existing = Put("game/data.bin");
+
+        Assert.Throws<InvalidDataException>(() => StockArchive.PublishFile(_fs, candidate, existing, overwrite: true));
+        Assert.That(_fs.File.ReadAllText(candidate), Is.EqualTo("stage/data.bin"));
+        Assert.That(_fs.File.ReadAllText(existing), Is.EqualTo("game/data.bin"));
     }
 
     [Test]
