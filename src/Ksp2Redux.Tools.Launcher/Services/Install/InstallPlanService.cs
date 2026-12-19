@@ -330,11 +330,30 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             await EnsureNoFilesInUseAsync(install, log, ct);
         }
 
+        Task InstallLegacyAsync() => ApplyLegacyStepsAsync(installPlan, install, log, patchLog, downloadProgress,
+            stepsProgress, downloadByStep, ct);
+
         if (managedEntry is not null)
         {
             // Downloads may share the game volume. Check again while Omni is still intact.
             EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true, handoff: handoff);
+            ct.ThrowIfCancellationRequested();
+            if (fullSource is FullSourceInstallationService coordinator)
+            {
+                await coordinator.UninstallToStockWithMessagesAsync(managedEntry.Id, log, ct, install, InstallLegacyAsync);
+                return;
+            }
             await RestoreOriginalAsync(managedEntry.Id);
+        }
+        await InstallLegacyAsync();
+    }
+
+    private async Task ApplyLegacyStepsAsync(InstallPlan installPlan, string install, Action<LogMessage> log,
+        Action<string> patchLog, Action<long, long> downloadProgress, Action<int, int> stepsProgress,
+        IReadOnlyDictionary<int, Task<string>> downloadByStep, CancellationToken ct)
+    {
+        if (installPlan.RestoreManagedStock)
+        {
             installationStateService.EnsureLegacyMutationAllowed(install);
             try
             {
@@ -499,7 +518,6 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             }
             catch (Exception ex)
             {
-                downloadCts.Cancel();
                 if (!mutationStarted)
                 {
                     throw;
@@ -705,6 +723,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     private void EnsureEnoughDiskSpace(InstallPlan installPlan, string install, Action<LogMessage> log, bool downloadsComplete = false,
         (long SnapshotDelta, long InstallGrowth)? handoff = null)
     {
+        void EnsureVolumeSpace(string path, long requiredBytes, string purposeKey) =>
+            DiskSpaceService.Check(diskSpaceService, path, Math.Max(0, requiredBytes), purposeKey, log,
+                requireKnown: installPlan.RestoreManagedStock);
+
         var remotePatches = installPlan.DownloadRequests.ToList();
         if (!downloadsComplete && remotePatches.Count > 0)
         {
@@ -714,10 +736,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             long stagingRequired = checked(remotePatches.Sum(request => request.Patch.Size) + largestPatch + DISK_SAFETY_BYTES);
             EnsureVolumeSpace(
                 remotePatches[0].StorageDirectory, stagingRequired,
-                "Install.Disk.Download", log);
+                "Install.Disk.Download");
             EnsureVolumeSpace(
                 fileSystem.Path.GetTempPath(), checked(largestPatch + DISK_SAFETY_BYTES),
-                "Install.Disk.Temporary", log);
+                "Install.Disk.Temporary");
         }
 
         long requiredBytes = installPlan.Cost;
@@ -742,16 +764,13 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 if (sameVolume)
                     temporaryBytes = checked(temporaryBytes + estimate.InstallGrowth);
             }
-            EnsureVolumeSpace(temp, temporaryBytes, "Install.Disk.Temporary", log);
+            EnsureVolumeSpace(temp, temporaryBytes, "Install.Disk.Temporary");
         }
 
         requiredBytes = (long)(requiredBytes * RequiredSpaceSafetyMargin);
         requiredBytes = checked(requiredBytes + (handoff?.InstallGrowth ?? 0));
-        EnsureVolumeSpace(install, requiredBytes, "Install.Disk.Install", log);
+        EnsureVolumeSpace(install, requiredBytes, "Install.Disk.Install");
     }
-
-    private void EnsureVolumeSpace(string path, long requiredBytes, string purposeKey, Action<LogMessage> log) =>
-        DiskSpaceService.Check(diskSpaceService, path, Math.Max(0, requiredBytes), purposeKey, log, requireKnown: false);
 
     private long GetSnapshotSize(string directory, string prefix, List<string> ignoredDirectories, CancellationToken ct = default)
     {

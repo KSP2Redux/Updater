@@ -129,6 +129,8 @@ public partial class FullSourceInstallationServiceTest
         });
         Assert.That(await v2Feed.UpdateManifest(), Is.True);
 
+        const string updatedSettings = "settings changed in Omni";
+        bool downloadOffline = false;
         var downloads = new Mock<IPatchDownloadService>(MockBehavior.Strict);
         downloads.Setup(service => service.EnqueueAll(It.IsAny<IReadOnlyList<PatchDownloadRequest>>(),
                 It.IsAny<PatchDownloadSource>(), It.IsAny<int>(), It.IsAny<Action<LogMessage>>(),
@@ -137,6 +139,8 @@ public partial class FullSourceInstallationServiceTest
                 Action<long, long> _, CancellationToken _) => requests.Select(request =>
             {
                 Assert.That(request.Patch, Is.EqualTo(versionPatch));
+                if (downloadOffline)
+                    return Task.FromException<string>(new HttpRequestException("Interrupted snapshot download."));
                 string staged = At(fs, fixture.Storage, $"{Guid.NewGuid():N}.patch");
                 fs.File.Copy(overlayPatch, staged);
                 return Task.FromResult(staged);
@@ -182,7 +186,7 @@ public partial class FullSourceInstallationServiceTest
             {
                 AssertStockBytes();
                 Assert.That(fs.File.Exists(At(fs, fixture.Install, deletedPreference)), Is.False);
-                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, livePreference)), Is.EqualTo(configContents));
+                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, livePreference)), Is.EqualTo(preparations < 2 ? configContents : updatedSettings));
                 Assert.That(fs.File.Exists(fixture.Archive), Is.False);
                 preparations++;
                 if (preparations is 1 or 3)
@@ -219,6 +223,12 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
 
         var fromOmni = v2Feed.GetPatchListToVersion(new GameVersion { VersionNumber = new Version(2, 0, 0, 1), BuildNumber = "200" }, v2Feed.GetAllVersions().Single(), true);
+        Put(fs, fixture.Install, livePreference, updatedSettings);
+        downloadOffline = true;
+        await Assert.ThrowsAsync<HttpRequestException>(() => ApplyAsync(fromOmni));
+        downloadOffline = false;
+        AssertV3Bytes();
+        Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
         Put(fs, fixture.Install, "player-notes.txt", new string('x', 64 * 1024));
         var disk = Mock.Get(fixture.Space);
         string temp = fs.Path.GetTempPath();
@@ -226,6 +236,13 @@ public partial class FullSourceInstallationServiceTest
         await Assert.ThrowsAsync<InsufficientDiskSpaceException>(() => ApplyAsync(fromOmni));
         AssertV3Bytes();
         Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
+        if (removeBackup)
+        {
+            disk.Setup(service => service.GetAvailableFreeSpace(temp)).Returns((long?)null);
+            await Assert.ThrowsAsync<IOException>(() => ApplyAsync(fromOmni));
+            AssertV3Bytes();
+            Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
+        }
         disk.Setup(service => service.GetAvailableFreeSpace(temp)).Returns(long.MaxValue);
         if (removeBackup)
         {
@@ -235,9 +252,26 @@ public partial class FullSourceInstallationServiceTest
             AssertV3Bytes();
             fixture.Entry.StockSourceFolder = original;
         }
-        await ApplyAsync(fromOmni);
+        // After the catalog is retired a second launcher must still wait for the old patch.
+        int reservedSteps = 0;
+        await plans.ApplyToFolder(fromOmni, fixture.Install, _ => { }, (_, _) => { }, (_, _) =>
+        {
+            Assert.Throws<IOException>(() =>
+            {
+                using var lease = launchState.AcquireLaunchLease(fixture.Install);
+            });
+            reservedSteps++;
+        }, CancellationToken.None);
+        Assert.That(reservedSteps, Is.EqualTo(fromOmni.Steps.Count));
+        using (launchState.AcquireLaunchLease(fixture.Install)) { }
         Assert.That(coordinator.HasCatalog(fixture.Install), Is.False);
+        Assert.That(new Ksp2Install(fs, modules, fixture.Entry.ExePath).GameVersion?.BuildNumber, Is.EqualTo("103184"));
         Assert.That(fs.File.ReadAllText(fixture.Entry.ExePath), Is.EqualTo(legacyExe));
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, shippedFile)), Is.False);
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, "added.bin")), Is.False);
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userMod)), Is.EqualTo(USER_BYTES));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, livePreference)), Is.EqualTo(updatedSettings));
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, deletedPreference)), Is.False);
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userConfig)), Is.EqualTo(configContents));
         AssertLegacySnapshotText(userConfig, configContents);
         string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
