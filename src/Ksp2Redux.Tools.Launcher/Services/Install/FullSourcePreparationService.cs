@@ -47,7 +47,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         internal IReadOnlyList<byte[]> TrustedStageManifests { get; init; } = [];
     }
 
-    private record RecipeArtifact(string Url, string Marker, string Sha256, string PackPrefix, ReleaseRecipeManifest Manifest);
+    private record RecipeArtifact(string Url, string Marker, string Sha256, string PackPrefix, ReleaseRecipeManifest Manifest,
+        bool HasMirror);
     internal record RecipeSource(StockBaselineManifest Contract, string Root, Guid? InstalledId = null, bool Projected = false)
     {
         internal string? PublishedSourceSha256 { get; init; }
@@ -290,18 +291,19 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         }
     }
 
-    private async Task<RecipeArtifact> InspectArtifactAsync(AuthorityRelease release, string url,
+    private async Task<RecipeArtifact> InspectArtifactAsync(AuthorityRelease release, (string Url, bool HasPublicMirrors) source,
         long size, string checksum, string packPrefix, long previousMarkerBytes, long declaredBytes,
         Action<long, long>? downloadProgress, CancellationToken ct)
     {
         using var timing = RecipePerformance.Measure("install-recipe-marker");
-        var request = Request(release.Feed, url, size, checksum, release.Descriptor.Version);
+        bool hasMirror = source.HasPublicMirrors && release.Feed.PublicChannel == release.Descriptor.Channel;
+        var request = Request(release.Feed, source.Url, size, checksum, release.Descriptor.Version, hasMirror);
         var downloads = _downloads.EnqueueAll([request], _configuration.Config.PatchDownloadSource,
             _configuration.Config.MaxConcurrentChunkDownloads, _ => { },
             (bytes, _) => downloadProgress?.Invoke(previousMarkerBytes + bytes, previousMarkerBytes + declaredBytes), ct);
         string marker = await downloads[0];
         var manifest = _pipeline.InspectDownloaded(marker, size, checksum, release.Descriptor.TargetManifestSha256, ct);
-        return new RecipeArtifact(url, marker, checksum, packPrefix, manifest);
+        return new RecipeArtifact(source.Url, marker, checksum, packPrefix, manifest, hasMirror);
     }
 
     private async Task<FullSourcePreparedTarget> PrepareArtifactAsync(AuthorityRelease release, RecipeArtifact artifact,
@@ -471,7 +473,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 int index = requiredPacks[first + offset];
                 var pack = manifest.Packs[index];
                 requests.Add(Request(release.Feed, new Uri(new Uri(artifact.Url), $"{artifact.PackPrefix}pack-{index:D6}.bin").AbsoluteUri,
-                    pack.Length, pack.Sha256, release.Descriptor.Version));
+                    pack.Length, pack.Sha256, release.Descriptor.Version, artifact.HasMirror));
             }
             long batchStart = completedBytes;
             IReadOnlyList<Task<string>> tasks = _downloads.EnqueueAll(requests, _configuration.Config.PatchDownloadSource,
@@ -1241,7 +1243,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         StockArchive.PublishFile(_fs, candidate, destination, _fs.File.Exists(destination));
     }
 
-    private PatchDownloadRequest Request(FeedInfo feed, string url, long length, string sha256, string version)
+    private PatchDownloadRequest Request(FeedInfo feed, string url, long length, string sha256, string version, bool hasMirror)
     {
         string storage = At(CacheRoot(), "downloads");
         string patches = At(storage, "patches");
@@ -1255,7 +1257,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             Version = version, Requires = new PatchRequirement(), ReleasedAt = DateTime.MinValue,
             Url = url, Size = length, ChecksumSha256 = sha256
-        }, storage);
+        }, storage) { HasRecipeMirror = hasMirror };
     }
 
     private FullSourceReleaseIdentity Identity(AuthorityRelease release)
@@ -1269,8 +1271,17 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         };
     }
 
-    private string ArtifactUrl(string r2Url, string githubUrl) =>
-        _configuration.Config.PatchDownloadSource == PatchDownloadSource.R2 ? r2Url : githubUrl;
+    private (string Url, bool HasPublicMirrors) ArtifactUrl(string r2Url, string githubUrl)
+    {
+        // The feed validator already checked both HTTPS marker names. Private feeds can repeat one location.
+        // Keep only the selected URL so switching mirrors requires authenticating the release again.
+        string selected = _configuration.Config.PatchDownloadSource == PatchDownloadSource.R2 ? r2Url : githubUrl;
+        var github = new Uri(githubUrl);
+        bool mirrored = new Uri(r2Url).GetLeftPart(UriPartial.Authority) == LauncherConfig.R2_MANIFEST_BASE_URL &&
+            github.AbsoluteUri.StartsWith($"{LauncherConfig.PUBLIC_REPOSITORY}/", StringComparison.OrdinalIgnoreCase) &&
+            github.Segments is ["/", _, _, "releases/", "download/", { Length: > 1 }, _];
+        return (selected, mirrored);
+    }
 
     private string BaselineRoot(StockBaselineManifest stock) => At(CacheRoot(), $"baselines/{Digest(stock.ToJson())}");
 
