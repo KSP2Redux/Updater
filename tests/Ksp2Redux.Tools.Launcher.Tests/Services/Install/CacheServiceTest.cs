@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Moq;
 using Testably.Abstractions.Testing;
@@ -146,6 +147,100 @@ public class CacheServiceTest
         {
             Assert.That(fs.File.ReadAllText(liveConfig), Is.EqualTo("live"));
             Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.False);
+        });
+    }
+
+    [Test]
+    public void RecursivelyRestoreCache_ArchiveCannotOverwriteParkedSettings()
+    {
+        var (service, fs, zip) = MakeService();
+        string config = fs.Path.Combine(InstallDir, "Redux", "Config");
+        string preference = fs.Path.Combine(config, "settings.json");
+        fs.Directory.CreateDirectory(config);
+        fs.File.WriteAllText(preference, "current");
+        fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
+        var entry = new Mock<IZipArchiveEntry>();
+        entry.SetupGet(item => item.FullName).Returns(@"UninstallTemp\Redux\Config\settings.json");
+        entry.Setup(item => item.Open()).Returns(Stream.Null);
+        var archive = new Mock<IZipArchive>();
+        archive.SetupGet(a => a.Entries).Returns(new[] { entry.Object });
+        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(archive.Object);
+
+        Assert.Throws<InvalidDataException>(() => service.RecursivelyRestoreCache(InstallDir, keepConfig: true));
+        Assert.That(fs.File.ReadAllText(preference), Is.EqualTo("current"));
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.False);
+    }
+
+    [Test]
+    public void RecursivelyRestoreCache_MigrationPreservesDeletedSettingsDirectory()
+    {
+        var (service, fs, zip) = MakeService();
+        string config = fs.Path.Combine(InstallDir, "Redux", "Config");
+        RestoreArchivedSettings(fs, zip);
+
+        service.RecursivelyRestoreCache(InstallDir, keepConfig: true);
+
+        Assert.That(fs.Directory.Exists(config), Is.False);
+        Assert.That(fs.File.Exists(fs.Path.Combine(InstallDir, "uninstall.zip")), Is.False);
+    }
+
+    [Test]
+    public void RecursivelyRestoreCache_InterruptedRestoreKeepsSettingsAcrossRetry(
+        [Values] bool repatch, [Values] bool reset, [Values] bool interruptRecovery)
+    {
+        var (service, fs, zip) = MakeService();
+        string config = fs.Path.Combine(InstallDir, "Redux", "Config");
+        string preference = fs.Path.Combine(config, "settings.json");
+        if (!reset)
+        {
+            fs.Directory.CreateDirectory(config);
+            fs.File.WriteAllText(preference, "current");
+        }
+        RestoreArchivedSettings(fs, zip, interrupt: true);
+
+        // A second failure prevents the restore from replacing the settings extracted from the ZIP.
+        using (interruptRecovery ? fs.Intercept.Deleting(FileSystemTypes.Directory,
+                   _ => throw new IOException("Interrupted during recovery."), "Config") : null)
+        {
+            Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(InstallDir, repatch, keepConfig: !repatch));
+        }
+        if (interruptRecovery)
+            Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.True);
+        else
+            AssertCurrentSettings();
+
+        // A new launcher has only the on-disk state. A rollback uses the same repatch route.
+        var retry = new CacheService(fs, zip.Object, Mock.Of<IInstallationStateService>());
+        retry.RecursivelyRestoreCache(InstallDir, isForRepatch: true);
+
+        AssertCurrentSettings();
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.False);
+        Assert.That(fs.File.Exists(fs.Path.Combine(InstallDir, "uninstall.zip")), Is.True);
+
+        void AssertCurrentSettings()
+        {
+            Assert.That(fs.Directory.Exists(config), Is.EqualTo(!reset));
+            if (!reset)
+                Assert.That(fs.File.ReadAllText(preference), Is.EqualTo("current"));
+            Assert.That(fs.File.Exists(fs.Path.Combine(config, "deleted.json")), Is.False);
+        }
+    }
+
+    private static void RestoreArchivedSettings(MockFileSystem fs, Mock<IZipFileService> zip, bool interrupt = false)
+    {
+        string config = fs.Path.Combine(InstallDir, "Redux", "Config");
+        fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
+        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+        zip.Setup(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), InstallDir, true)).Callback(() =>
+        {
+            fs.Directory.CreateDirectory(config);
+            fs.File.WriteAllText(fs.Path.Combine(config, "settings.json"), "archived");
+            fs.File.WriteAllText(fs.Path.Combine(config, "deleted.json"), "archived");
+            if (interrupt)
+            {
+                interrupt = false;
+                throw new IOException("Interrupted after extracting settings.");
+            }
         });
     }
 
