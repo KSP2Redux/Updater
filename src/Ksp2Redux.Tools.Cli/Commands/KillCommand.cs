@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Game;
 
 namespace Ksp2Redux.Tools.Cli.Commands;
 
@@ -21,7 +22,7 @@ public sealed class KillCommand : ReduxCommand<KillSettings>
     {
         if (context.OperatingSystemService.IsMacOS())
         {
-            return KillUnderWineAsync(context, settings, cancellationToken);
+            return KillOnMacAsync(context, settings, cancellationToken);
         }
 
         var processName = context.FileSystem.Path.GetFileNameWithoutExtension(Ksp2Install.KSP2_EXE_NAME);
@@ -116,11 +117,18 @@ public sealed class KillCommand : ReduxCommand<KillSettings>
         return Task.FromResult(failures.Count == 0 ? ExitCode.SUCCESS : ExitCode.KILL_FAILED);
     }
 
-    // Only ending the Wine session frees the game's files and prefix. Killing pids is the fallback.
-    private static async Task<int> KillUnderWineAsync(CliContext context, KillSettings settings, CancellationToken cancellationToken)
+    private static async Task<int> KillOnMacAsync(CliContext context, KillSettings settings, CancellationToken cancellationToken)
     {
-        var pids = CliWineProcesses.FindGame();
-        if (pids.Count == 0)
+        IReadOnlyList<(int Pid, bool UnderWine)> running;
+        try
+        {
+            running = GameProcessFinder.FindOnMacOS();
+        }
+        catch (IOException failure)
+        {
+            return context.Output.Fail(ExitCode.KILL_FAILED, failure.Message);
+        }
+        if (running.Count == 0)
         {
             context.Output.Heading("KSP2 is not running.");
             context.Output.Payload(
@@ -129,9 +137,10 @@ public sealed class KillCommand : ReduxCommand<KillSettings>
             return ExitCode.SUCCESS;
         }
 
-        foreach (var pid in pids)
+        foreach (var game in running)
         {
-            context.Output.Detail($"  pid {pid}  {Ksp2Install.KSP2_EXE_NAME} under Wine");
+            var player = game.UnderWine ? $"{Ksp2Install.KSP2_EXE_NAME} under Wine" : Ksp2Install.MAC_APP_NAME;
+            context.Output.Detail($"  pid {game.Pid}  {player}");
         }
 
         switch (CliConfirm.Ask(context.Output, settings.AssumeYes, "Stop KSP2? Anything unsaved is lost.", requireAnswer: true))
@@ -145,42 +154,20 @@ public sealed class KillCommand : ReduxCommand<KillSettings>
                 break;
         }
 
-        if (context.WineRuntimeService.Detect() is { } runtime)
+        IReadOnlyList<(int Pid, string Error)> errors;
+        try
         {
-            try
-            {
-                using var stop = Process.Start(context.WineRuntimeService.CreateStopInfo(runtime));
-                if (stop is not null)
-                {
-                    await stop.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromMilliseconds(KILL_TIMEOUT_MILLISECONDS), cancellationToken);
-                }
-            }
-            catch (Exception e) when (e is not OperationCanceledException)
-            {
-                context.Output.Warn($"Could not end the Wine session: {e.Message}");
-            }
+            errors = await GameProcessService.StopMacGamesAsync(running, context.WineRuntimeService, context.Output.Warn, cancellationToken);
         }
-
-        List<string> failures = [];
-        foreach (var pid in CliWineProcesses.FindGame())
+        catch (IOException failure)
         {
-            try
-            {
-                using var process = Process.GetProcessById(pid);
-                process.Kill(entireProcessTree: true);
-                process.WaitForExit(KILL_TIMEOUT_MILLISECONDS);
-            }
-            catch (Exception e)
-            {
-                failures.Add($"pid {pid}: {e.Message}");
-            }
+            return context.Output.Fail(ExitCode.KILL_FAILED, failure.Message);
         }
-
+        var failures = errors.Select(error => $"pid {error.Pid}: {error.Error}").ToList();
         foreach (var failure in failures)
-        {
             context.Output.Warn($"Could not stop {failure}");
-        }
 
+        var pids = running.Select(game => game.Pid).Except(errors.Select(error => error.Pid)).ToList();
         context.Output.Payload(
             new { ok = failures.Count == 0, killed = pids.Count, pids, failures },
             () => context.Output.Result(pids.Count.ToString()));

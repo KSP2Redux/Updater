@@ -58,22 +58,22 @@ public partial class SettingsTabViewModel : ViewModelBase
     public IReadOnlyList<PatchDownloadSource> PatchDownloadSources { get; } = Enum.GetValues<PatchDownloadSource>();
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowNativeLaunchOption))]
     public partial Ksp2InstallRowViewModel? SelectedInstall { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowSteamLaunchOptions))]
-    [NotifyPropertyChangedFor(nameof(ShowNativeLaunchOption))]
     public partial bool HasSelectedInstall { get; set; }
 
-    /// <summary>False on macOS, where the game always starts through the launcher's Wine runtime.</summary>
+    /// <summary>False on macOS, where the game starts natively or through Wine.</summary>
     public bool IsSteamLaunchSupported { get; }
 
     public bool ShowSteamLaunchOptions => HasSelectedInstall && IsSteamLaunchSupported;
 
-    /// <summary>True on Apple Silicon macOS, where an install can start its native KSP2.app instead of Wine.</summary>
-    public bool IsNativeLaunchSupported { get; }
-
-    public bool ShowNativeLaunchOption => HasSelectedInstall && IsNativeLaunchSupported;
+    // Keep the opt-out available if a downgrade removes the app. Automatically selecting Wine would
+    // also switch the active saves and backups without the player's consent.
+    public bool ShowNativeLaunchOption => SelectedInstall is { } row && _operatingSystemService.IsMacOS()
+        && (row.LaunchNatively || _homeTabViewModel.HasNativeMacApp);
 
     [ObservableProperty]
     public partial bool CanRemoveSelectedInstall { get; set; }
@@ -263,7 +263,6 @@ public partial class SettingsTabViewModel : ViewModelBase
         _gameProcessService = gameProcessService;
         _gameUninstallService = gameUninstallService;
         IsSteamLaunchSupported = !operatingSystemService.IsMacOS();
-        IsNativeLaunchSupported = operatingSystemService.IsNativeMacOS();
         _steamSession = steamSession;
         _steamDialogs = steamDialogs;
         _steamSession.SignInChanged += (_, _) => Dispatcher.UIThread.Post(SyncSteamStatus);
@@ -274,6 +273,11 @@ public partial class SettingsTabViewModel : ViewModelBase
         _launcherConfigService = launcherConfigService;
         _ksp2InstallService = ksp2InstallService;
         _homeTabViewModel = homeTabViewModel;
+        _homeTabViewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(HomeTabViewModel.HasNativeMacApp))
+                OnPropertyChanged(nameof(ShowNativeLaunchOption));
+        };
         _assemblyService = assemblyService;
         _messageBoxService = messageBoxService;
         _environmentProvider = environmentProvider;
@@ -284,6 +288,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         _ksp2InstallService.ActiveInstallChanged += (_, _) =>
         {
             SyncSelectedInstall();
+            OnPropertyChanged(nameof(ShowNativeLaunchOption));
             RefreshSaveBackups();
         };
         RebuildInstalls();
@@ -717,7 +722,7 @@ public partial class SettingsTabViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Opens the folder KSP2 keeps its saves, settings and its own log file in.
+    /// Opens the folder KSP2 keeps its saves and settings in.
     /// </summary>
     // Unity only creates this the first time the game runs, so a path that resolves but is not there
     // yet is a different problem from one that cannot be worked out at all, and says so.
@@ -1090,7 +1095,9 @@ public partial class SettingsTabViewModel : ViewModelBase
         foreach (var install in _ksp2InstallService.Entries)
         {
             var active = install.Id == _ksp2InstallService.ActiveEntry?.Id;
-            var launch = install.LaunchThroughSteam ? "steam" : "direct";
+            var launch = _operatingSystemService.IsMacOS()
+                ? install.LaunchNatively ? "native" : "wine"
+                : install.LaunchThroughSteam ? "steam" : "direct";
             var free = _diskSpaceService.GetAvailableFreeSpace(install.ExePath) is { } bytes ? SteamDownloadViewModel.FormatBytes(bytes) : "unknown";
             var arguments = string.IsNullOrWhiteSpace(install.LaunchArguments) ? "none" : "set";
             sb.AppendLine($"{(active ? "*" : " ")} {install.Name} [{install.ReleaseChannel}] launch={launch}, graphicsJobs={(install.DisableGraphicsJobs ? "off" : "on")}, launchArguments={arguments}, free={free}");
@@ -1116,7 +1123,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         sb.AppendLine($"Game data folder: {gameDataFolder ?? "(unknown)"}");
 
         AppendLogTail(sb, "Recent log", _log.CurrentLogFilePath, 100);
-        AppendLogTail(sb, "KSP2 Player.log", gameDataFolder is null ? null : _fileSystem.Path.Combine(gameDataFolder, "Player.log"), 50);
+        AppendLogTail(sb, "KSP2 Player.log", _gameDataFolderService.ResolvePlayerLog(_ksp2InstallService.ActiveEntry), 50);
 
         // The report gets pasted into public support threads, and the home folder name is often the player's real name.
         // Unity and Wine write paths with either separator, so both spellings of the home folder are replaced.

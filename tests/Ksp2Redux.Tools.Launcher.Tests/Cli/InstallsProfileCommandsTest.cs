@@ -4,6 +4,7 @@ using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
+using Ksp2Redux.Tools.Launcher.Tests.Models;
 using Moq;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Cli;
@@ -168,7 +169,122 @@ public class InstallsProfileCommandsTest
         Assert.That(json.GetProperty("launchArguments").GetString(), Is.EqualTo("-popupwindow"));
         Assert.That(json.GetProperty("graphicsJobs").GetBoolean(), Is.True);
         Assert.That(json.GetProperty("steamLaunch").GetBoolean(), Is.False);
+        Assert.That(json.GetProperty("nativeLaunch").GetBoolean(), Is.False);
+        Assert.That(json.GetProperty("nativeAvailable").GetBoolean(), Is.False);
         Assert.That(json.GetProperty("active").GetBoolean(), Is.True);
+    }
+
+    [Test]
+    public async Task Set_NativeLaunchValidatesTheNewPathAndCanBeClearedAfterDowngrade()
+    {
+        var (harness, id) = WithProfile();
+        harness.OperatingSystem.Setup(o => o.IsMacOS()).Returns(true);
+        harness.OperatingSystem.Setup(o => o.IsNativeMacOS()).Returns(true);
+        const string mixed = @"C:\Games\Mixed";
+        var exe = harness.CreateGame(mixed);
+        var binary = Ksp2InstallTest.PutMacLayer(harness.FileSystem, mixed);
+        var entry = harness.Installs.Entries.Single(e => e.Id == id);
+        var command = new InstallsSetCommand();
+        var exit = await command.RunWithContextAsync(harness.Context, new InstallsSetSettings
+        {
+            Install = "Testing", Path = mixed, NativeLaunch = "on",
+        });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.SUCCESS));
+        Assert.That(harness.Json.GetProperty("nativeLaunch").GetBoolean(), Is.True);
+        Assert.That(entry.ExePath, Is.EqualTo(exe));
+        Assert.That(entry.LaunchNatively, Is.True);
+        harness.Results.GetStringBuilder().Clear();
+        await new InstallsShowCommand().RunWithContextAsync(harness.Context, new InstallsShowSettings { Install = "Testing" });
+        Assert.That(harness.Json.GetProperty("nativeAvailable").GetBoolean(), Is.True);
+        Assert.That(harness.Json.GetProperty("nativeLaunch").GetBoolean(), Is.True);
+
+        harness.FileSystem.File.Delete(binary);
+        harness.Results.GetStringBuilder().Clear();
+        exit = await command.RunWithContextAsync(harness.Context, new InstallsSetSettings { Install = "Testing", NativeLaunch = "off" });
+        Assert.That(exit, Is.EqualTo(ExitCode.SUCCESS));
+        Assert.That(entry.LaunchNatively, Is.False);
+    }
+
+    [TestCase("on", false, true)]
+    [TestCase("on", true, false)]
+    [TestCase("maybe", true, true)]
+    public async Task Set_InvalidNativeLaunchDoesNotPartiallyEditAProfile(string option, bool supported, bool installed)
+    {
+        var (harness, id) = WithProfile();
+        harness.OperatingSystem.Setup(o => o.IsMacOS()).Returns(true);
+        harness.OperatingSystem.Setup(o => o.IsNativeMacOS()).Returns(supported);
+        if (installed) Ksp2InstallTest.PutMacLayer(harness.FileSystem, GAME);
+        var exit = await new InstallsSetCommand().RunWithContextAsync(harness.Context,
+            new InstallsSetSettings { Install = "Testing", Arguments = "-changed", NativeLaunch = option });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.USAGE_ERROR));
+        var entry = harness.Installs.Entries.Single(e => e.Id == id);
+        Assert.That(entry.LaunchNatively, Is.False);
+        Assert.That(entry.LaunchArguments, Is.EqualTo("-popupwindow"));
+    }
+
+    [Test]
+    public async Task Launch_OnNativeMac_UsesTheSelectedProfileAndKeepsGameOutputOutOfJson()
+    {
+        var (harness, _) = WithProfile();
+        harness.OperatingSystem.Setup(o => o.IsMacOS()).Returns(true);
+        harness.OperatingSystem.Setup(o => o.IsNativeMacOS()).Returns(true);
+        const string mixed = @"C:\Games\Mixed";
+        var entry = harness.Installs.AddInstall(harness.CreateGame(mixed), "Native");
+        var binary = Ksp2InstallTest.PutMacLayer(harness.FileSystem, mixed);
+        entry.LaunchNatively = true;
+        entry.LaunchThroughSteam = true;
+        entry.LaunchArguments = "-logFile \"my log.txt\"";
+        harness.GameProcesses.Setup(g => g.StartTracked(It.IsAny<System.Diagnostics.ProcessStartInfo>()))
+            .Returns(() => System.Diagnostics.Process.GetCurrentProcess());
+
+        var exit = await new LaunchCommand().RunWithContextAsync(harness.Context, new LaunchSettings { Install = "Native", NoBanner = true });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.SUCCESS));
+        Assert.That(harness.Json.GetProperty("runtime").GetString(), Is.EqualTo("native"));
+        harness.Wine.Verify(w => w.Detect(), Times.Never);
+        harness.GameProcesses.Verify(g => g.StartTracked(It.Is<System.Diagnostics.ProcessStartInfo>(s =>
+            s.WorkingDirectory == mixed && s.Environment["REDUX_GAME_PROGRAM"] == binary &&
+            s.Environment["REDUX_GAME_OUTPUT"]!.EndsWith("game-output.log") && s.Arguments.EndsWith(entry.LaunchArguments))), Times.Once);
+    }
+
+    [Test]
+    public async Task Doctor_ReportsTheNativeOptInAndWhetherThisInstallCanLaunchIt()
+    {
+        var (harness, id) = WithProfile();
+        harness.OperatingSystem.Setup(o => o.IsMacOS()).Returns(true);
+        harness.OperatingSystem.Setup(o => o.IsNativeMacOS()).Returns(true);
+        harness.Installs.Entries.Single(e => e.Id == id).LaunchNatively = true;
+        var binary = Ksp2InstallTest.PutMacLayer(harness.FileSystem, GAME);
+        var doctor = new DoctorCommand();
+        await doctor.RunWithContextAsync(harness.Context, new DoctorSettings { IsOffline = true });
+        Assert.That(harness.Json.GetProperty("nativeLaunch").GetBoolean(), Is.True);
+        Assert.That(harness.Json.GetProperty("nativeAvailable").GetBoolean(), Is.True);
+
+        harness.FileSystem.File.Delete(binary);
+        harness.Results.GetStringBuilder().Clear();
+        await doctor.RunWithContextAsync(harness.Context, new DoctorSettings { IsOffline = true });
+        Assert.That(harness.Json.GetProperty("nativeLaunch").GetBoolean(), Is.True);
+        Assert.That(harness.Json.GetProperty("nativeAvailable").GetBoolean(), Is.False);
+    }
+
+    [Test]
+    public async Task Launch_OnMacWhenNativeLayerIsGone_OffersAnExplicitSwitchBackToWine()
+    {
+        var (harness, id) = WithProfile();
+        var entry = harness.Installs.Entries.Single(e => e.Id == id);
+        entry.LaunchNatively = true;
+        harness.OperatingSystem.Setup(o => o.IsMacOS()).Returns(true);
+        harness.OperatingSystem.Setup(o => o.IsNativeMacOS()).Returns(true);
+
+        var exit = await new LaunchCommand().RunWithContextAsync(harness.Context, new LaunchSettings { NoBanner = true });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.LAUNCH_FAILED));
+        Assert.That(entry.LaunchNatively, Is.True);
+        harness.Wine.Verify(w => w.Detect(), Times.Never);
+        Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("--native-launch off"));
+        Assert.That(CliParsingTest.Parse<InstallsSetSettings>(["installs", "set", "Testing", "--native-launch", "off"]), Is.Zero);
     }
 
     [Test]

@@ -66,6 +66,9 @@ public partial class HomeTabViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool MainButtonEnabled { get; set; }
 
+    [ObservableProperty]
+    internal partial bool HasNativeMacApp { get; private set; }
+
     // Null/empty means "no tooltip" - the enabled states below intentionally clear this, since
     // a tooltip that just repeats the button's own label (e.g. "Install Ksp2Redux" on an already
     // labeled INSTALL button) is redundant clutter. It's only worth showing when it explains why
@@ -482,7 +485,8 @@ public partial class HomeTabViewModel : ViewModelBase
         try
         {
             string root = install.InstallDir;
-            _ksp2InstallService.ApplyActiveInstallBootConfig();
+            if (!_operatingSystemService.IsMacOS())
+                _ksp2InstallService.ApplyActiveInstallBootConfig();
             using IDisposable? lease = await Task.Run(
                 () => _installationStateService.AcquireLaunchLease(root, cancellationToken), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
@@ -578,7 +582,7 @@ public partial class HomeTabViewModel : ViewModelBase
 
     private async Task LaunchNativeMacApp(Ksp2Install ksp2, string? launchArguments, CancellationToken cancellationToken)
     {
-        if (ksp2.FindNativeMacExecutable() is not { } executable)
+        if (!_operatingSystemService.IsNativeMacOS() || ksp2.FindNativeMacExecutable() is not { } executable)
         {
             await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"],
                 _localization["Home.LaunchFailed.NoNativeApp"], windowStartupLocation: WindowStartupLocation.CenterOwner);
@@ -690,6 +694,7 @@ public partial class HomeTabViewModel : ViewModelBase
 
         _ksp2InstallService.TryLoadKsp2Install();
         var ksp2 = _ksp2InstallService.Ksp2;
+        HasNativeMacApp = _operatingSystemService.IsNativeMacOS() && ksp2?.FindNativeMacExecutable() is not null;
         IsRepairAvailable = CanRepair(ksp2);
         IsRepairSuggested = IsRepairAvailable && ksp2 is not null &&
             (!ksp2.IsValid || _repairSuggestedExe == ksp2.ExePath);
@@ -722,54 +727,31 @@ public partial class HomeTabViewModel : ViewModelBase
             return;
         }
 
-        var linuxLaunchBlocked = (_operatingSystemService.IsLinux() && !(_ksp2InstallService.ActiveEntry?.LaunchThroughSteam ?? false))
-                                 || (_operatingSystemService.IsMacOS() && !(_ksp2InstallService.ActiveEntry?.LaunchNatively ?? false)
-                                     && _wineRuntimeService.Detect() is null);
-        var linuxLaunchBlockedTooltip = _operatingSystemService.IsMacOS()
-            ? _localization["Home.Tooltip.NoRuntime"]
-            : _localization["Home.Tooltip.LinuxSteam"];
-
-        var installationDisabledTooltip = _localization["Home.Tooltip.LauncherUpdate"];
-
-        if (ksp2.Distribution != Distribution.Redux)
-        {
-            MainButtonEnabled = true;
-            MainButtonTooltip = null;
-            if (selectedVersion.Channel == "installed" || IsInstalledSelection(ksp2, selectedVersion))
-            {
-                MainButtonShown = MainButtonState.Launch;
-                if (linuxLaunchBlocked)
-                {
-                    MainButtonEnabled = false;
-                    MainButtonTooltip = linuxLaunchBlockedTooltip;
-                }
-            }
-            else
-            {
-                MainButtonEnabled = !InstallationDisabled;
-                MainButtonShown = MainButtonState.Install;
-                if (InstallationDisabled) MainButtonTooltip = installationDisabledTooltip;
-            }
-            return;
-        }
-
         if (selectedVersion.Channel == "installed" || IsInstalledSelection(ksp2, selectedVersion))
         {
-            MainButtonEnabled = true;
             MainButtonShown = MainButtonState.Launch;
-            MainButtonTooltip = null;
-            if (linuxLaunchBlocked)
-            {
-                MainButtonEnabled = false;
-                MainButtonTooltip = linuxLaunchBlockedTooltip;
-            }
+            MainButtonTooltip = LaunchBlockedReason();
+            MainButtonEnabled = MainButtonTooltip is null;
         }
         else
         {
             MainButtonEnabled = !InstallationDisabled;
-            MainButtonShown = MainButtonState.Update;
-            MainButtonTooltip = InstallationDisabled ? installationDisabledTooltip : null;
+            MainButtonShown = ksp2.Distribution == Distribution.Redux ? MainButtonState.Update : MainButtonState.Install;
+            MainButtonTooltip = InstallationDisabled ? _localization["Home.Tooltip.LauncherUpdate"] : null;
         }
+    }
+
+    private string? LaunchBlockedReason()
+    {
+        var entry = _ksp2InstallService.ActiveEntry;
+        if (_operatingSystemService.IsMacOS())
+        {
+            if (entry?.LaunchNatively == true)
+                return HasNativeMacApp ? null : _localization["Home.LaunchFailed.NoNativeApp"];
+            return _wineRuntimeService.Detect() is null ? _localization["Home.Tooltip.NoRuntime"] : null;
+        }
+        return _operatingSystemService.IsLinux() && entry?.LaunchThroughSteam != true
+            ? _localization["Home.Tooltip.LinuxSteam"] : null;
     }
 
     private bool IsInstalledSelection(Ksp2Install install, GameVersionViewModel selection)

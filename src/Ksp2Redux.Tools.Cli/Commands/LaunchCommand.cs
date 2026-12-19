@@ -14,6 +14,7 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
 {
     private const string DEFAULT_STEAM_APP_ID = "954850";
     private const string GAME_OUTPUT_LOG = "game-output.log";
+    private const string NATIVE_MAC_RUNTIME = "native";
 
     protected override bool ChangesConfig => true;
 
@@ -51,25 +52,26 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             return context.Output.Fail(ExitCode.LAUNCH_FAILED, ex.Message);
         }
 
-        context.InstallService.ApplyActiveInstallBootConfig();
-
         // Steam on macOS cannot run KSP2, so LaunchThroughSteam is ignored there.
         if (context.OperatingSystemService.IsMacOS() && entry.LaunchNatively)
         {
-            if (install.FindNativeMacExecutable() is not { } executable)
+            if (!context.OperatingSystemService.IsNativeMacOS() || install.FindNativeMacExecutable() is not { } executable)
             {
                 return context.Output.Fail(ExitCode.LAUNCH_FAILED,
-                    $"'{entry.Name}' is set to launch natively, but the install has no {Ksp2Install.MAC_APP_NAME}.");
+                    $"'{entry.Name}' is set to launch natively, but {Ksp2Install.MAC_APP_NAME} is unavailable. " +
+                    $"Repair the install or run 'redux-launcher-cli installs set {entry.Id} --native-launch off' to use Wine and its separate saves.");
             }
             ProcessStartInfo nativeLaunch = new(executable) { WorkingDirectory = install.InstallDir };
             if (!string.IsNullOrWhiteSpace(entry.LaunchArguments))
             {
                 nativeLaunch.Arguments = entry.LaunchArguments;
             }
-            return await StartAndReportAsync(context, nativeLaunch, install.InstallDir!, Ksp2Install.MAC_APP_NAME, settings, null,
-                cancellationToken, null);
+            var output = GameOutputPath(context);
+            return await StartAndReportAsync(context, CliWineProcesses.WithOutputTo(nativeLaunch, output), install.InstallDir,
+                Ksp2Install.MAC_APP_NAME, settings, NATIVE_MAC_RUNTIME, cancellationToken, $"  Game output goes to {output}");
         }
 
+        context.InstallService.ApplyActiveInstallBootConfig();
         if (context.OperatingSystemService.IsMacOS())
         {
             return await LaunchThroughWineAsync(context, entry, install, settings, cancellationToken);
@@ -94,6 +96,13 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
         }
 
         return await StartAndReportAsync(context, startInfo, install.InstallDir, install.ExePath, settings, null, cancellationToken, null);
+    }
+
+    private static string GameOutputPath(CliContext context)
+    {
+        var directory = context.FileSystem.Path.Combine(context.ConfigService.GetLocalStorageDirectory(), "logs");
+        context.FileSystem.Directory.CreateDirectory(directory);
+        return context.FileSystem.Path.Combine(directory, GAME_OUTPUT_LOG);
     }
 
     private static async Task<int> LaunchThroughWineAsync(
@@ -129,9 +138,7 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             return context.Output.Fail(ExitCode.LAUNCH_FAILED, $"Could not set up {runtime.DisplayName}: {e.Message}");
         }
 
-        var logDirectory = context.FileSystem.Path.Combine(context.ConfigService.GetLocalStorageDirectory(), "logs");
-        context.FileSystem.Directory.CreateDirectory(logDirectory);
-        var gameOutput = context.FileSystem.Path.Combine(logDirectory, GAME_OUTPUT_LOG);
+        var gameOutput = GameOutputPath(context);
         var startInfo = CliWineProcesses.WithOutputTo(
             context.WineRuntimeService.CreateLaunchInfo(runtime, install.ExePath, install.InstallDir!, entry.LaunchArguments),
             gameOutput);
@@ -162,7 +169,7 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             if (lease is not null)
             {
                 bool appeared = await context.GameProcesses.WaitForStartAsync(installRoot,
-                    TimeSpan.FromSeconds(runtime is null ? 30 : 120), cancellationToken);
+                    TimeSpan.FromSeconds(runtime is null or NATIVE_MAC_RUNTIME ? 30 : 120), cancellationToken);
                 // Release before an optional session wait. Mutation now checks the observed game process.
                 lease.Dispose();
                 if (!appeared)

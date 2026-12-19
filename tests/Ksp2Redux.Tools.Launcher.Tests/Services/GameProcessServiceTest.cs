@@ -1,7 +1,12 @@
 using System.Text;
+using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Game;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
+using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
+using Ksp2Redux.Tools.Launcher.Tests.Models;
+using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Moq;
 using Testably.Abstractions.Testing;
 
@@ -9,6 +14,41 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services;
 
 public class GameProcessServiceTest
 {
+    [Test, Platform("MacOsX")]
+    public async Task NativeMacPlayerIsRecognisedByPsAndStoppedWithoutWine()
+    {
+        using var temp = new NativeLinuxFixture("-mac-player");
+        var fs = temp.FileSystem;
+        var exe = fs.Path.Combine(temp.Root, Ksp2Install.KSP2_EXE_NAME);
+        fs.File.WriteAllText(exe, "fixture");
+        var binary = Ksp2InstallTest.PutMacLayer(fs, temp.Root);
+        fs.File.WriteAllBytes(binary, fs.File.ReadAllBytes("/bin/sleep"));
+        var install = new Ksp2Install(fs, Mock.Of<IModuleDefinitionService>(), exe);
+        StockArchive.ApplyUnixPermissions(fs, binary, 420);
+        Assert.That(install.FindNativeMacExecutable(), Is.Null);
+        StockArchive.ApplyUnixPermissions(fs, binary, 493);
+        Assert.That(install.FindNativeMacExecutable(), Is.EqualTo(binary));
+
+        var wine = new Mock<IWineRuntimeService>(MockBehavior.Strict);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var player = System.Diagnostics.Process.Start(binary, "30")!;
+        try
+        {
+            var ownPlayer = (player.Id, UnderWine: false);
+            Assert.That(GameProcessFinder.FindOnMacOS(), Does.Contain(ownPlayer));
+            var errors = await GameProcessService.StopMacGamesAsync([ownPlayer], wine.Object, _ => { }, timeout.Token);
+            Assert.That(errors, Is.Empty);
+            await player.WaitForExitAsync(timeout.Token);
+            Assert.That(GameProcessFinder.FindOnMacOS(), Does.Not.Contain(ownPlayer));
+            wine.VerifyNoOtherCalls();
+        }
+        finally
+        {
+            if (!player.HasExited) player.Kill();
+            player.WaitForExit(5000);
+        }
+    }
+
     [Test]
     public async Task ProtonGameIsDetectedAfterUnityRenamesTheMainThread()
     {
@@ -36,8 +76,32 @@ public class GameProcessServiceTest
             102 C:\Games\KSP2\KSP2_x64.exe
             103 /Applications/KSP2 Redux.app/Contents/MacOS/KSP2 Redux
             104 /Users/eivind/Games/KSP2.app.bak/Contents/MacOS/Kerbal Space Program 2
+            105 /Users/eivind/Games/KSP2.app/Contents/MacOS/UnityCrashHandler
+            106 /Users/eivind/Games/KSP2.app/Contents/MacOS/Other/Kerbal Space Program 2
+            107 /Users/eivind/Games/KSP2.app/Contents/MacOS/Kerbal Space Program 2.bak
+              0 KSP2_x64.exe
+             -1 KSP2_x64.exe
             """;
 
         Assert.That(GameProcessFinder.ParseWineListing(listing), Is.EqualTo(new[] { 101, 102 }));
+        Assert.That(GameProcessFinder.ParseMacListing(listing), Is.EqualTo(new[] { (101, false), (102, true) }));
+    }
+
+    [Test]
+    public void StoppingOnlyANativePlayerDoesNotSelectTheWinePrefix()
+    {
+        const string listing = """
+            201 /Users/eivind/Games/KSP2/KSP2.app/Contents/MacOS/KSP2
+            202 /Users/eivind/Games/KSP2/KSP2.app/Contents/MacOS/UnityCrashHandler
+            203 /Users/eivind/Library/Wine/wineserver
+            """;
+        var native = GameProcessFinder.ParseMacListing(listing);
+        Assert.That(native, Is.EqualTo(new[] { (201, false) }));
+        Assert.That(GameProcessService.CanEndWineSession(native, native), Is.False);
+        var mixed = GameProcessFinder.ParseMacListing(listing + "\n204 KSP2_x64.exe");
+        Assert.That(GameProcessService.CanEndWineSession(mixed, mixed), Is.True);
+        Assert.That(GameProcessService.CanEndWineSession(mixed, native), Is.False);
+        Assert.That(GameProcessService.CanEndWineSession(native, mixed), Is.False);
+        Assert.That(GameProcessService.CanEndWineSession(mixed, [.. mixed, (205, true)]), Is.False);
     }
 }
