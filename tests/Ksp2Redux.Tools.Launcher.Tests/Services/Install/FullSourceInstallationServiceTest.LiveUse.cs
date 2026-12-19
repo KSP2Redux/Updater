@@ -3,6 +3,7 @@ using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Common.Transactions;
 using System.Diagnostics;
+using System.Text.Json;
 using Avalonia.Headless.NUnit;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Localization;
@@ -81,10 +82,14 @@ public partial class FullSourceInstallationServiceTest
         fixture.GameProcesses.Setup(service => service.IsRunning(fixture.Install)).Returns(true);
         Dictionary<string, string> before = LiveUseSnapshot(fixture);
         using var output = new StringWriter();
-        await Assert.ThrowsAsync<IOException>(async () => await new FullSourceCommand().RunWithContextAsync(Context(fixture, output), new FullSourceSettings
+        int result = await new FullSourceCommand().RunWithContextAsync(Context(fixture, output), new FullSourceSettings
         {
             Operation = operation, Release = target.Identity.ReleaseId, Channel = target.Identity.Channel, AssumeYes = true
-        }));
+        });
+        Assert.That(result, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        using var json = JsonDocument.Parse(output.ToString());
+        Assert.That(json.RootElement.GetProperty("error").GetString(),
+            Is.EqualTo(LocalizationService.Default.Message("Install.Error.GameRunningOrUnknown").English));
         LiveUseUnchanged(fixture, before);
     }
 

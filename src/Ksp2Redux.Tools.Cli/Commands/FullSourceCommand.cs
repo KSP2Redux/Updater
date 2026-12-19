@@ -16,6 +16,18 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
     /// <inheritdoc />
     protected override async Task<int> RunAsync(CliContext context, FullSourceSettings settings, CancellationToken cancellationToken)
     {
+        try
+        {
+            return await RunOperationAsync(context, settings, cancellationToken);
+        }
+        catch (Exception e) when (InstallWorkflow.RecoveryMessage(e) is { } message)
+        {
+            return context.Output.Fail(ExitCode.INSTALL_FAILED, message);
+        }
+    }
+
+    private static async Task<int> RunOperationAsync(CliContext context, FullSourceSettings settings, CancellationToken cancellationToken)
+    {
         var entry = context.ResolveInstallEntry(settings.Install);
         if (entry is null)
             return context.FailInstallNotFound(settings.Install);

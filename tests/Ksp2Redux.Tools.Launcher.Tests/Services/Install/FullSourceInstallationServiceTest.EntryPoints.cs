@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
@@ -70,6 +71,41 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(output.ToString(), Does.Contain("no full-source catalog"));
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "Redux/legacy-marker.txt")), Is.EqualTo("legacy redux bytes"));
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "uninstall.zip")), Is.False);
+    }
+
+    [TestCase("apply")]
+    [TestCase("repair")]
+    [TestCase("uninstall")]
+    [TestCase("standalone-uninstall")]
+    public async Task CliMissingStock_ReportsTheProfileRecoveryCommandAndKeepsTheCurrentRelease(string operation)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        var target = operation == "repair" ? fixture.Target2 : fixture.Target3;
+        ConfigureCliRelease(fixture, target);
+        // Request a backup on the next apply or repair. Uninstall already needs the original.
+        fixture.Entry.KeepStockBackup = operation is "apply" or "repair";
+        using var output = new StringWriter();
+        var context = Context(fixture, output);
+        string install = fixture.Entry.Id.ToString();
+
+        int result = operation == "standalone-uninstall"
+            ? await new UninstallCommand().RunWithContextAsync(context, new UninstallSettings { Install = install, AssumeYes = true })
+            : await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
+            {
+                Operation = operation, Release = target.Identity.ReleaseId, Channel = target.Identity.Channel,
+                Install = install, AssumeYes = true
+            });
+
+        Assert.That(result, Is.EqualTo(ExitCode.INSTALL_FAILED), output.ToString());
+        using var json = JsonDocument.Parse(output.ToString());
+        Assert.That(json.RootElement.GetProperty("ok").GetBoolean(), Is.False);
+        Assert.That(json.RootElement.GetProperty("exitCode").GetInt32(), Is.EqualTo(result));
+        Assert.That(json.RootElement.GetProperty("error").GetString(), Does.Contain($"installs set {install} --stock-source <FOLDER>"));
+        Assert.That(fixture.Service().GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target2.Identity));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Preserved(fixture);
     }
 
     private static ISaveBackupService ObserveBackups(Fixture fixture, List<string> backedUpBefore)

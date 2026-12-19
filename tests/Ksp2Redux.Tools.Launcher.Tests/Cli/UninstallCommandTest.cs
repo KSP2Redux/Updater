@@ -134,6 +134,26 @@ public class UninstallCommandTest
     }
 
     [Test]
+    public async Task CliMissingStock_PrintsStorefrontAndRecoveryCommandOnTheErrorStream()
+    {
+        var harness = new CliCommandHarness(Mock.Of<IFullSourceInstallationService>(service => service.HasCatalog(GAME)));
+        using var errors = new StringWriter();
+        var console = CliConsole.Create(errors, isFancy: false, isInteractive: false);
+        console.Profile.Width = 500;
+        harness.Output = new CliOutput(harness.Results, isJson: false,
+            CliCapabilities.Detect(ColorMode.Always, isJson: false, isVerbose: false), null, console);
+        var profile = harness.Installs.AddInstall(harness.CreateGame(GAME));
+        harness.InstallPlan.Setup(InstallCommandTest.Apply).ThrowsAsync(
+            FullSourcePreparationService.MissingStockSource(profile.Id, Launcher.Models.Distribution.Epic));
+
+        int result = await new UninstallCommand().RunWithContextAsync(harness.Context, new UninstallSettings { AssumeYes = true });
+
+        Assert.That(result, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        Assert.That(harness.Results.ToString(), Is.Empty);
+        Assert.That(errors.ToString(), Does.Contain("Epic").And.Contain($"installs set {profile.Id} --stock-source <FOLDER>"));
+    }
+
+    [Test]
     public async Task Uninstall_ManagedStockWithoutLiveArchive_RunsUninstallPlan()
     {
         var fullSource = new Mock<IFullSourceInstallationService>();
