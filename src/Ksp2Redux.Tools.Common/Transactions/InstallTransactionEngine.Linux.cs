@@ -8,6 +8,35 @@ public partial class InstallTransactionEngine
 {
     private bool IsNativeLinux => _fileSystem is RealFileSystem && RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
 
+    // Another library may be reached through a link. Resolve it only for protection.
+    // The selected installation, sources and writable paths still require canonical paths.
+    internal string ProtectedProfileDirectory(string directory)
+    {
+        if (!IsNativeLinux || !_fileSystem.Directory.Exists(directory))
+            return directory;
+
+        DiskPath(directory);
+        for (var current = _fileSystem.DirectoryInfo.New(directory); current.Parent is not null; current = current.Parent)
+        {
+            if (current.LinkTarget is null) continue;
+            var target = current.ResolveLinkTarget(returnFinalTarget: true)
+                ?? throw new InvalidDataException("An installation link changed while checking profile paths.");
+            string physical = target.FullName + directory[current.FullName.Length..];
+            ValidateControlledPath(physical);
+            return physical;
+        }
+        return directory;
+    }
+
+    internal bool OverlapsProfileDirectory(string path, string directory)
+    {
+        string physical = ProtectedProfileDirectory(directory);
+        if (physical != directory && (path == directory || path.StartsWith(directory + "/", StringComparison.Ordinal) ||
+            directory.StartsWith(path + "/", StringComparison.Ordinal)))
+            return true;
+        return PathsOverlap(path, physical);
+    }
+
     private void ValidateNativePathIdentity(string path)
     {
         if (IsNativeLinux)

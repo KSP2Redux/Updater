@@ -87,6 +87,51 @@ public partial class FullSourcePreparationServiceTest
         return fixture;
     }
 
+    [Test, Platform("Linux")]
+    public async Task LinuxPrepatch_OtherLibraryLinkDoesNotBlockLaunchOrUpgradeAsync()
+    {
+        using var native = new NativeLinuxFixture("-other-library");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        string library = At(fs, native.Root, "External Library");
+        string alias = At(fs, native.Root, "linked");
+        string other = At(fs, library, "steamapps/common/Other");
+        fs.Directory.CreateDirectory(other);
+        fs.Directory.CreateSymbolicLink(alias, library);
+        string original = At(fs, other, Ksp2Install.KSP2_EXE_NAME);
+        fs.File.WriteAllText(original, "another legacy game");
+        string linked = At(fs, alias, "steamapps/common/Other");
+        var sibling = new Ksp2InstallEntry { ExePath = At(fs, linked, Ksp2Install.KSP2_EXE_NAME) };
+        fixture.Config.Ksp2Installs.Insert(0, sibling);
+        using var services = (ServiceProvider)Services(fixture);
+        var state = services.GetRequiredService<IInstallationStateService>();
+        using (var lease = state.AcquireLaunchLease(fixture.Install))
+        {
+            Assert.That(lease, Is.Not.Null);
+            Assert.Catch<IOException>(() => state.AcquireLaunchLease(fixture.Install));
+        }
+        var plan = await SelectedPlan(fixture);
+        await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(plan, fixture.Install,
+            _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        AssertTree(fs, fixture.Install, fixture.Target);
+        using (state.AcquireLaunchLease(fixture.Install)) { }
+        Assert.That(fs.File.ReadAllText(original), Is.EqualTo("another legacy game"));
+        Assert.That(sibling.ExePath, Is.EqualTo(At(fs, linked, Ksp2Install.KSP2_EXE_NAME)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Coordinator().UpgradeLegacyAsync(sibling.Id,
+            () => throw new AssertionException("The linked game must never be uninstalled."),
+            () => throw new AssertionException("The link is not a preparation source."),
+            _ => { }, CancellationToken.None, linked));
+
+        // A real overlap through the same link must still block launch and writes.
+        string redirect = At(fs, library, "same");
+        fs.Directory.CreateSymbolicLink(redirect, fixture.Install);
+        sibling.ExePath = At(fs, alias, "same/" + Ksp2Install.KSP2_EXE_NAME);
+        Assert.Throws<InvalidDataException>(() => state.AcquireLaunchLease(fixture.Install));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            fixture.Coordinator().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        AssertTree(fs, fixture.Install, fixture.Target);
+    }
+
     [TestCase(false), TestCase(true), Platform("Linux")]
     public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync(bool migrateLegacy)
     {

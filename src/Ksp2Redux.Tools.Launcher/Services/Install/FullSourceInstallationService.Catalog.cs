@@ -94,7 +94,16 @@ public partial class FullSourceInstallationService
     {
         // A mistyped executable name still reserves its directory. Only the selected executable needs to be valid.
         return !string.IsNullOrWhiteSpace(profile.ExePath) && _fs.Path.IsPathFullyQualified(profile.ExePath) && _fs.Path.GetDirectoryName(profile.ExePath) is { } directory
-            && Overlaps(path, directory);
+            && _engine.OverlapsProfileDirectory(path, directory);
+    }
+
+    private string ProtectedRoot(Ksp2InstallEntry profile)
+    {
+        string? directory = _fs.Path.GetDirectoryName(profile.ExePath);
+        if (directory is null) return Root(profile);
+        string physical = _engine.ProtectedProfileDirectory(directory);
+        return physical == directory ? Root(profile)
+            : ValidatedRoot(_fs.Path.Combine(physical, _fs.Path.GetFileName(profile.ExePath)));
     }
 
     private StringComparison RootComparison => _os.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -116,12 +125,14 @@ public partial class FullSourceInstallationService
             throw new InvalidDataException("The configured installation folder changed. Select the installation again.");
     }
 
-    private string Root(Ksp2InstallEntry entry)
+    private string Root(Ksp2InstallEntry entry) => ValidatedRoot(entry.ExePath);
+
+    private string ValidatedRoot(string exePath)
     {
-        _engine.ValidateControlledPath(entry.ExePath);
-        if (_fs.Path.GetFileName(entry.ExePath) != Ksp2Install.KSP2_EXE_NAME)
+        _engine.ValidateControlledPath(exePath);
+        if (_fs.Path.GetFileName(exePath) != Ksp2Install.KSP2_EXE_NAME)
             throw new InvalidDataException("The configured executable identity is not KSP2.");
-        string root = _fs.Path.GetDirectoryName(entry.ExePath)!;
+        string root = _fs.Path.GetDirectoryName(exePath)!;
         _engine.ValidateControlledPath(root);
         return root;
     }
@@ -390,7 +401,7 @@ public partial class FullSourceInstallationService
             _engine.ValidateControlledPath(root);
             if (root != CatalogRoot(entry) &&
                 _fs.Path.GetDirectoryName(root) != StorageRoot(entry) &&
-                !_configuration.Config.Ksp2Installs.Where(other => other.Id != entry.Id).Select(Root).Contains(root))
+                !_configuration.Config.Ksp2Installs.Where(other => other.Id != entry.Id).Select(ProtectedRoot).Contains(root))
                 throw new InvalidDataException("Protected paths are outside configured installations and controlled storage.");
         }
         // The digest of an earlier build's plan covers contracts that listed boot.config, so it cannot match this build's plan.

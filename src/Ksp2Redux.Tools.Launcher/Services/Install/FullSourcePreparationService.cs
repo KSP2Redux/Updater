@@ -1382,7 +1382,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         foreach (var entry in _configuration.Config.Ksp2Installs)
         {
             if (!string.IsNullOrWhiteSpace(entry.ExePath) && _fs.Path.IsPathFullyQualified(entry.ExePath) && _fs.Path.GetDirectoryName(entry.ExePath) is { } install &&
-                Overlaps(root, install))
+                _paths.OverlapsProfileDirectory(root, install))
                 throw new InvalidDataException("Preparation storage overlaps a configured installation.");
         }
         return root;
@@ -1430,7 +1430,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     private Ksp2InstallEntry Entry(Guid id) => _configuration.Config.Ksp2Installs.Single(entry => entry.Id == id && id != Guid.Empty);
 
     private bool IsSourceProfile(Ksp2InstallEntry entry) =>
-        !string.IsNullOrWhiteSpace(entry.ExePath) && _fs.Path.IsPathFullyQualified(entry.ExePath) && _fs.Path.GetFileName(entry.ExePath) == Ksp2Install.KSP2_EXE_NAME;
+        !string.IsNullOrWhiteSpace(entry.ExePath) && _fs.Path.IsPathFullyQualified(entry.ExePath) &&
+        _fs.Path.GetFileName(entry.ExePath) == Ksp2Install.KSP2_EXE_NAME &&
+        _fs.Path.GetDirectoryName(entry.ExePath) is { } directory && _paths.ProtectedProfileDirectory(directory) == directory;
 
     private string InstallRoot(Ksp2InstallEntry entry)
     {
