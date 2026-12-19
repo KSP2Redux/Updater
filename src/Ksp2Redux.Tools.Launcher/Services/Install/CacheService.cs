@@ -25,6 +25,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     private const string UNINSTALL_TEMP = "UninstallTemp";
     private const string CONFIG = "Redux/Config";
     private const string BUNDLE_CONVERSION = "Redux/BundleConversion";
+    internal const string CORE_CONFIG = "Redux/config.json";
+    private static readonly string[] PlayerSettings = [CORE_CONFIG, "disabled_plugins.cfg", "feature_defaults.cfg"];
     // SpaceWarp uses mods. KSP1 imports can also live under any of the three Mods paths.
     private static readonly string[] ModFolders = ["mods", "Mods", "GameData/Mods", "KSP2_x64_Data/Mods"];
     private static readonly string[] StreamingPurge = ["EntityScenes", "ReduxSDK"];
@@ -43,6 +45,14 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         ignored.Contains(prefix, StringComparer.Ordinal) ||
         (ignored.Contains(prefix, StringComparer.OrdinalIgnoreCase) &&
          PathComparer(fs, fs.Path.GetDirectoryName(directory) ?? directory) == StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsPlayerSetting(IFileSystem fs, string directory, string relative)
+    {
+        string path = relative.Replace(fs.Path.DirectorySeparatorChar, '/');
+        return PlayerSettings.Contains(path, StringComparer.Ordinal) ||
+            (PlayerSettings.Contains(path, StringComparer.OrdinalIgnoreCase) &&
+             PathComparer(fs, directory) == StringComparer.OrdinalIgnoreCase);
+    }
 
     // Most restores leave mods in place. Park only folders an older ZIP would overwrite.
     // Keep distinct folders on case-sensitive volumes and preserve the player's spelling on other volumes.
@@ -120,10 +130,17 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     internal static void PrepareInterruptedRestore(IFileSystem fs, IZipFileService zip, string root)
     {
         var comparer = PathComparer(fs, root);
+        string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
+        string missing = fs.Path.Combine(temp, "Missing");
         foreach (string path in fs.Directory.EnumerateFileSystemEntries(root))
         {
             string name = fs.Path.GetFileName(path);
             if (Ksp2GameUninstallService.IsKnownGameEntry(name)) continue;
+            if (IsPlayerSetting(fs, root, name) && fs.File.Exists(path))
+            {
+                RejectLink(fs.FileInfo.New(path));
+                continue;
+            }
             if (!comparer.Equals(name, "GameData") || !fs.Directory.Exists(path))
                 throw UnsafeInterruptedRestore();
             RejectLink(fs.DirectoryInfo.New(path));
@@ -131,10 +148,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         }
 
         // RestoreSavedDirectories consumes the whole staging directory, including deletion markers.
-        string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
         CheckStaging(temp, "Redux", "Missing", "mods", "Mods", "KSP2_x64_Data", "GameData");
         CheckStaging(fs.Path.Combine(temp, "Redux"), "Config", "BundleConversion");
-        string missing = fs.Path.Combine(temp, "Missing");
         CheckStaging(missing, "Redux", "mods", "Mods", "KSP2_x64_Data", "GameData");
         foreach (string stage in new[] { temp, missing })
         {
@@ -184,6 +199,13 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             foreach (var item in fs.DirectoryInfo.New(path).EnumerateFileSystemInfos())
             {
                 RejectLink(item);
+                string relative = fs.Path.GetRelativePath(temp, item.FullName);
+                if (item is IFileInfo && IsPlayerSetting(fs, root, relative) &&
+                    fs.Directory.Exists(missing) && !fs.Directory.Exists(fs.Path.Combine(missing, relative)))
+                    continue;
+                if (item is IDirectoryInfo marker && IsPlayerSetting(fs, root, fs.Path.GetRelativePath(missing, item.FullName)) &&
+                    !marker.EnumerateFileSystemInfos().Any())
+                    continue;
                 if (item is not IDirectoryInfo || !allowed.Contains(item.Name, comparer))
                     throw UnsafeInterruptedRestore();
             }
@@ -221,6 +243,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 if (item is IDirectoryInfo child)
                 {
                     string path = fs.Path.Combine(prefix, child.Name);
+                    if (IsPlayerSetting(fs, directory, path))
+                        throw UnsafeInterruptedRestore();
                     if (!ModFolders.Contains(path.Replace('\\', '/'), comparer))
                     {
                         RejectLink(child);
@@ -295,6 +319,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
         ValidateRestoreTree(fileSystem, directory);
         string[] keep = isForRepatch ? [.. SavedDirectories] : keepConfig ? [CONFIG] : [];
+        bool keepSettings = isForRepatch || keepConfig;
         string[] mods;
         string temp = fileSystem.Path.Combine(directory, UNINSTALL_TEMP);
         string missing = fileSystem.Path.Combine(temp, "Missing");
@@ -365,12 +390,42 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(saved)!);
                 fileSystem.Directory.Move(live, saved);
             }
+            if (!keepSettings) return;
+            foreach (string setting in PlayerSettings)
+            {
+                string live = fileSystem.Path.Combine(directory, setting);
+                if (!fileSystem.File.Exists(live))
+                {
+                    fileSystem.Directory.CreateDirectory(fileSystem.Path.Combine(missing, setting));
+                    continue;
+                }
+                string saved = fileSystem.Path.Combine(temp, setting);
+                fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(saved)!);
+                fileSystem.File.Move(live, saved);
+            }
         }
 
         void RestoreSavedDirectories()
         {
             bool recorded = fileSystem.Directory.Exists(missing);
-            // Keep the Config marker discoverable if a locked mod prevents recovery.
+            // Restore individual settings before consuming the Config marker used for crash recovery.
+            foreach (string setting in PlayerSettings)
+            {
+                string saved = fileSystem.Path.Combine(temp, setting);
+                string absent = fileSystem.Path.Combine(missing, setting);
+                string live = fileSystem.Path.Combine(directory, setting);
+                if (fileSystem.File.Exists(saved))
+                {
+                    if (!recorded || fileSystem.Directory.Exists(absent)) throw UnsafeInterruptedRestore();
+                    fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(live)!);
+                    fileSystem.File.Move(saved, live, overwrite: true);
+                }
+                else if (fileSystem.Directory.Exists(absent))
+                {
+                    if (fileSystem.Directory.EnumerateFileSystemEntries(absent).Any()) throw UnsafeInterruptedRestore();
+                    if (fileSystem.File.Exists(live)) fileSystem.File.Delete(live);
+                }
+            }
             foreach (string dir in mods.Concat(SavedDirectories))
             {
                 string saved = fileSystem.Path.Combine(temp, dir);
@@ -403,6 +458,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         string[] parts = name.Split('/', '\\');
         string root = parts[0].TrimEnd(' ', '.');
         if (fileSystem.Path.IsPathRooted(name) || parts.Any(part => part is "." or "..") ||
+            (parts.Length > 1 && IsPlayerSetting(fileSystem, directory, root)) ||
+            (parts.Length > 2 && IsPlayerSetting(fileSystem, directory, $"{root}/{parts[1]}")) ||
             (fileSystem.Path.DirectorySeparatorChar == '\\' && parts.Any(part => part.EndsWith('.') || part.EndsWith(' '))) ||
             root.Equals(UNINSTALL_TEMP, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The uninstall snapshot contains an ambiguous or reserved path.");

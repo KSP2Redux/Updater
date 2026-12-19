@@ -293,14 +293,14 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
 
     internal async Task<FullSourceInstallationStatus> ApplyWithMessagesAsync(Guid installationId, FullSourcePreparedTarget target,
         FullSourceStockPreparation? stock, bool repair, Action<LogMessage> log, CancellationToken ct,
-        string? expectedInstallRoot = null)
+        string? expectedInstallRoot = null, Action? backUpSaves = null)
     {
         EnsureSupported();
         if (_cleanup is not null)
             await _cleanup.ForInstallation(installationId).WaitAsync(ct).ConfigureAwait(false);
         Ksp2InstallEntry entry = Entry(installationId, expectedInstallRoot);
         using FileSystemStream lease = Lock(entry);
-        return await ApplyLockedAsync(entry, target, stock, repair, log, ct);
+        return await ApplyLockedAsync(entry, target, stock, repair, log, ct, backUpSaves);
     }
 
     /// <summary>Run legacy removal and fresh preparation under the same lease as generation application.</summary>
@@ -367,12 +367,19 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         {
             string redux = At(root, "Redux");
             string config = At(root, "Redux/Config");
-            if (_fs.Directory.Exists(config))
+            string core = At(root, CacheService.CORE_CONFIG);
+            bool hasConfig = _fs.Directory.Exists(config);
+            bool hasCore = _fs.File.Exists(core);
+            if (hasConfig || hasCore)
             {
-                _engine.ValidateControlledPath(config);
+                if (hasConfig) _engine.ValidateControlledPath(config);
+                if (hasCore) _engine.ValidateControlledPath(core);
                 foreach (string child in _fs.Directory.EnumerateFileSystemEntries(redux))
-                    if (!string.Equals(child, config, RootComparison))
-                        RemoveLegacyConversionArtifact(redux, _fs.Path.GetFileName(child));
+                {
+                    if ((hasConfig && string.Equals(child, config, RootComparison)) ||
+                        (hasCore && string.Equals(child, core, RootComparison))) continue;
+                    RemoveLegacyConversionArtifact(redux, _fs.Path.GetFileName(child));
+                }
             }
             else
             {
@@ -400,7 +407,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private async Task<FullSourceInstallationStatus> ApplyLockedAsync(Ksp2InstallEntry entry,
-        FullSourcePreparedTarget target, FullSourceStockPreparation? stock, bool repair, Action<LogMessage> log, CancellationToken ct)
+        FullSourcePreparedTarget target, FullSourceStockPreparation? stock, bool repair, Action<LogMessage> log,
+        CancellationToken ct, Action? backUpSaves = null)
     {
         using var timing = RecipePerformance.Measure("install-apply-total");
         EnsureMutationAllowed(entry);
@@ -538,6 +546,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 : string.Equals(_fs.Path.GetPathRoot(target.SourceRoot), _fs.Path.GetPathRoot(sourceParent), StringComparison.OrdinalIgnoreCase)) &&
             HasExactSourceLayout(_fs, target.SourceRoot, preparedLayout, ct);
         EnsureMutationAllowed(entry);
+        // Legacy upgrades already backed up saves before removing the old snapshot.
+        backUpSaves?.Invoke();
         long archiveBytes = !omitBackup && catalog.Archive is null && target.PreparedArchive is null &&
             (catalog.ExistingBackup is not null || (!Exists(At(Root(entry), "uninstall.zip")) &&
                 !Exists(ReleasedStockArchivePath(entry, catalog.Stock))))

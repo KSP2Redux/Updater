@@ -72,7 +72,16 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "uninstall.zip")), Is.False);
     }
 
-    private static CliContext Context(Fixture fixture, StringWriter output, bool bootSettings = false)
+    private static ISaveBackupService ObserveBackups(Fixture fixture, List<string> backedUpBefore)
+    {
+        var saves = new Mock<ISaveBackupService>();
+        saves.Setup(service => service.BackUp(fixture.Install, It.IsAny<CancellationToken>()))
+            .Callback(() => backedUpBefore.Add(fixture.Fs.File.ReadAllText(fixture.Entry.ExePath)));
+        return saves.Object;
+    }
+
+    private static CliContext Context(Fixture fixture, StringWriter output, bool bootSettings = false,
+        ISaveBackupService? saves = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(fixture.Configuration);
@@ -88,6 +97,8 @@ public partial class FullSourceInstallationServiceTest
         services.AddSingleton<IKsp2InstallService, Ksp2InstallService>();
         if (bootSettings)
             services.AddSingleton<IBootConfigSettingsService, BootConfigSettingsService>();
+        if (saves is not null)
+            services.AddSingleton(saves);
         services.AddSingleton<IInstallPlanService, InstallPlanService>();
         services.AddSingleton(new Mock<IBundleConversionService>(MockBehavior.Strict).Object);
         services.AddSingleton(Mock.Of<ILogService>());
@@ -120,7 +131,8 @@ public partial class FullSourceInstallationServiceTest
         ConfigureCliRelease(fixture, fixture.Target2, fixture.Stock);
         ConfigureCliRelease(fixture, fixture.Target3);
         using var output = new StringWriter();
-        CliContext context = Context(fixture, output, bootSettings: true);
+        List<string> backedUpBefore = [];
+        CliContext context = Context(fixture, output, bootSettings: true, saves: ObserveBackups(fixture, backedUpBefore));
         Assert.That(await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
         {
             Operation = "apply", Release = "release-two", Channel = "beta", Install = fixture.Entry.Id.ToString()
@@ -147,6 +159,10 @@ public partial class FullSourceInstallationServiceTest
         Preserved(fixture);
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BOOT)), Is.EqualTo(STOCK_BOOT));
         Assert.That(fixture.Entry.BootConfigOriginals, Is.Empty);
+        Assert.That(backedUpBefore, Is.EqualTo(new[]
+        {
+            "original stock executable", "full source generation two", "full source generation three", "full source generation three"
+        }));
     }
 
     private static void ConfigureCliRelease(Fixture fixture, FullSourcePreparedTarget target,

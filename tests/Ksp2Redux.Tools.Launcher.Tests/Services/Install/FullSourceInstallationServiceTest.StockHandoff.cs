@@ -32,7 +32,8 @@ public partial class FullSourceInstallationServiceTest
     private static async Task VerifyStockHandoffAndReinstallAsync(Fixture fixture, bool useFullSourceCli)
     {
         using var output = new StringWriter();
-        CliContext context = Context(fixture, output, bootSettings: true);
+        List<string> backedUpBefore = [];
+        CliContext context = Context(fixture, output, bootSettings: true, saves: ObserveBackups(fixture, backedUpBefore));
 
         Task ApplyPlanAsync(InstallPlan plan) =>
             context.InstallPlanService.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
@@ -63,6 +64,7 @@ public partial class FullSourceInstallationServiceTest
             await ApplyPlanAsync(uninstall);
         }
 
+        Assert.That(backedUpBefore, Is.EqualTo(new[] { "original stock executable", "full source generation two" }));
         foreach (var file in fixture.Stock.Stock.Files)
         {
             Assert.That(fixture.Fs.File.ReadAllBytes(At(fixture.Fs, fixture.Install, file.Path)),
