@@ -10,6 +10,30 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 public partial class FullSourcePreparationServiceTest
 {
     [Test, Platform("MacOsX")]
+    public async Task NativeMac_MovedGameWithMismatchedGroupIsRejectedBeforeLegacyRemoval()
+    {
+        using var native = new NativeLinuxFixture("-mac-moved-game");
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        using var change = Process.Start(new ProcessStartInfo("chgrp", ["everyone", fixture.Install]))!;
+        await change.WaitForExitAsync();
+        Assert.That(change.ExitCode, Is.Zero);
+        Assert.That(StockArchive.CanRenameOnLinux(fixture.Install, native.Root, requireSameGroup: true), Is.False);
+        bool removed = false;
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Coordinator().UpgradeLegacyAsync(
+            fixture.Entry.Id, () =>
+            {
+                removed = true;
+                return Task.CompletedTask;
+            }, () => throw new InvalidDataException("Attempted to prepare after removing the legacy snapshot."),
+            _ => { }, CancellationToken.None, fixture.Install));
+
+        Assert.That(removed, Is.False);
+        Assert.That(failure!.Message, Does.Contain("group"));
+        AssertTree(native.FileSystem, fixture.Install, fixture.Stock);
+    }
+
+    [Test, Platform("MacOsX")]
     public async Task NativeMac_DifferentCacheGroupBudgetsACopyAndRestoresStock()
     {
         using var native = new NativeLinuxFixture("-mac-cache-group");
