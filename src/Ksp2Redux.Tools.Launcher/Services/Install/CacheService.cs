@@ -32,20 +32,25 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         => [fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets"), UNINSTALL_TEMP,
             .. ModFolders.Select(path => path.Replace('/', fileSystem.Path.DirectorySeparatorChar))];
 
-    private static StringComparer PathComparer(IFileSystem fs) =>
-        fs.Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private static StringComparer PathComparer(IFileSystem fs, string root) =>
+        fs.Path.DirectorySeparatorChar == '\\' ||
+        (OperatingSystem.IsMacOS() && fs is RealFileSystem && !StockArchive.MacVolumeIsCaseSensitive(root))
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
 
-    internal static bool IsIgnored(IFileSystem fileSystem, string prefix, IReadOnlyList<string> ignored) =>
-        ignored.Contains(prefix, PathComparer(fileSystem));
+    internal static bool IsIgnored(IFileSystem fs, string directory, string prefix, IReadOnlyList<string> ignored) =>
+        ignored.Contains(prefix, StringComparer.Ordinal) ||
+        (ignored.Contains(prefix, StringComparer.OrdinalIgnoreCase) &&
+         PathComparer(fs, fs.Path.GetDirectoryName(directory) ?? directory) == StringComparer.OrdinalIgnoreCase);
 
     // Most restores leave mods in place. Park only folders an older ZIP would overwrite.
-    // On Linux mods and Mods may both exist. On Windows preserve the player's spelling.
+    // Keep distinct folders on case-sensitive volumes and preserve the player's spelling on other volumes.
     private static string[] ModFoldersToPreserve(IFileSystem fs, string root, IReadOnlyList<IZipArchiveEntry> entries)
     {
         string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
         string missing = fs.Path.Combine(temp, "Missing");
-        var comparer = PathComparer(fs);
-        var comparison = fs.Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var comparer = PathComparer(fs, root);
+        var comparison = comparer == StringComparer.OrdinalIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var names = entries.Select(entry => entry.FullName.Replace('\\', '/')).ToArray();
         List<string> keep = [];
         foreach (string folder in ModFolders.Distinct(comparer))
@@ -113,11 +118,12 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     internal static void PrepareInterruptedRestore(IFileSystem fs, IZipFileService zip, string root)
     {
+        var comparer = PathComparer(fs, root);
         foreach (string path in fs.Directory.EnumerateFileSystemEntries(root))
         {
             string name = fs.Path.GetFileName(path);
             if (Ksp2GameUninstallService.IsKnownGameEntry(name)) continue;
-            if (!PathComparer(fs).Equals(name, "GameData") || !fs.Directory.Exists(path))
+            if (!comparer.Equals(name, "GameData") || !fs.Directory.Exists(path))
                 throw UnsafeInterruptedRestore();
             RejectLink(fs.DirectoryInfo.New(path));
             CheckStaging(path, "Mods");
@@ -177,7 +183,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             foreach (var item in fs.DirectoryInfo.New(path).EnumerateFileSystemInfos())
             {
                 RejectLink(item);
-                if (item is not IDirectoryInfo || !allowed.Contains(item.Name, PathComparer(fs)))
+                if (item is not IDirectoryInfo || !allowed.Contains(item.Name, comparer))
                     throw UnsafeInterruptedRestore();
             }
         }
@@ -200,7 +206,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     internal static void ValidateRestoreTree(IFileSystem fs, string directory, string initialPrefix = "")
     {
         string streaming = fs.Path.Combine("KSP2_x64_Data", "StreamingAssets");
-        var comparer = PathComparer(fs);
+        var comparer = PathComparer(fs, directory);
         Visit(fs.DirectoryInfo.New(directory), initialPrefix);
 
         void Visit(IDirectoryInfo folder, string prefix)
@@ -250,7 +256,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     public void AddFolder(IZipArchive archive, string directory, string prefix)
     {
-        if (IsIgnored(fileSystem, prefix, IgnoredDirectories))
+        if (IsIgnored(fileSystem, directory, prefix, IgnoredDirectories))
         {
             return;
         }
@@ -413,7 +419,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     private bool ClearOutFolder(string dir, string prefix="")
     {
-        if (IsIgnored(fileSystem, prefix, IgnoredDirectories))
+        if (IsIgnored(fileSystem, dir, prefix, IgnoredDirectories))
         {
             return false;
         }

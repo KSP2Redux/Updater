@@ -28,6 +28,19 @@ public partial class StockArchive
         ["com.apple.provenance", "com.apple.quarantine", "com.apple.FinderInfo", "com.apple.lastuseddate#PS"];
     private const string MacSpotlightAttributePrefix = "com.apple.metadata:";
 
+    // Darwin's _PC_CASE_SENSITIVE is a volume property. Both APFS variants are in use.
+    internal static bool MacVolumeIsCaseSensitive(string directory)
+    {
+        const int caseSensitive = 11;
+        nint value = MacPathConfiguration(directory, caseSensitive);
+        if (value < 0)
+            throw LinuxFailure("read volume case sensitivity", directory);
+        return value != 0;
+    }
+
+    [DllImport("libc", EntryPoint = "pathconf", SetLastError = true)]
+    private static safe extern nint MacPathConfiguration([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int name);
+
     // Offsets are pinned from the arm64 macOS SDK headers sys/stat.h and sys/mount.h.
     [StructLayout(LayoutKind.Explicit, Size = 144)]
     private struct MacStatus
