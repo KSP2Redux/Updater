@@ -3,6 +3,7 @@ using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Moq;
+using Testably.Abstractions;
 using Testably.Abstractions.Testing;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
@@ -247,6 +248,78 @@ public class CacheServiceTest
                 throw new IOException("Interrupted after extracting settings.");
             }
         });
+    }
+
+    [TestCase("Redux/linked", true)]
+    [TestCase("Redux/linked", false)]
+    [TestCase("Redux/user.txt", true)]
+    [TestCase("Redux/user.txt", false)]
+    [TestCase("uninstall.zip", true)]
+    [TestCase("uninstall.zip", false)]
+    [TestCase("UninstallTemp", false)]
+    [TestCase("KSP2_x64_Data/StreamingAssets", false)]
+    [TestCase("KSP2_x64_Data/StreamingAssets/ReduxSDK", false)]
+    [TestCase("mods", false)]
+    [TestCase("KSP2_x64_Data/StreamingAssets/user", false)]
+    [Platform("Win,Linux")]
+    public void LegacyCache_RejectsLinksBeforeChangingFiles(string path, bool create)
+    {
+        var fs = new RealFileSystem();
+        var zip = new ZipFileService(fs);
+        var service = new CacheService(fs, zip, new InstallationStateService(fs, zip));
+        string root = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-legacy-links-{Guid.NewGuid():N}");
+        string install = fs.Path.Combine(root, "game");
+        string outside = fs.Path.Combine(root, "outside");
+        string user = fs.Path.Combine(outside, "user.txt");
+        string game = fs.Path.Combine(install, "game.txt");
+        string archive = fs.Path.Combine(install, "uninstall.zip");
+        try
+        {
+            fs.Directory.CreateDirectory(install);
+            fs.Directory.CreateDirectory(outside);
+            fs.File.WriteAllText(user, "user");
+            fs.File.WriteAllText(game, "stock");
+            service.RecursivelyCreateCache(install);
+            byte[] backup = fs.File.ReadAllBytes(archive);
+            fs.File.WriteAllText(game, "patched");
+            string link = fs.Path.Combine(install, path);
+            fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(link)!);
+            if (path == "uninstall.zip")
+            {
+                string target = fs.Path.Combine(outside, "backup.zip");
+                fs.File.Move(archive, target);
+                fs.File.CreateSymbolicLink(archive, target);
+            }
+            else if (path == "Redux/user.txt")
+                fs.File.CreateSymbolicLink(link, user);
+            else
+                fs.Directory.CreateSymbolicLink(link, outside);
+
+            if (path is "mods" or "KSP2_x64_Data/StreamingAssets/user")
+            {
+                // An ordinary snapshot skips these links. Only a ZIP targeting one must be blocked.
+                service.RecursivelyCreateCache(install);
+                service.RecursivelyRestoreCache(install, true);
+                using (var stream = fs.File.Open(archive, FileMode.Open, FileAccess.ReadWrite))
+                using (var update = zip.NewArchive(stream, ZipArchiveMode.Update, true))
+                using (var writer = new StreamWriter(update.CreateEntry(path + "/user.txt").Open()))
+                    writer.Write("archived");
+                backup = fs.File.ReadAllBytes(archive);
+            }
+            if (create)
+                Assert.Throws<IOException>(() => service.RecursivelyCreateCache(install));
+            else
+                Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(install, true));
+
+            Assert.That(fs.File.ReadAllText(game), Is.EqualTo("patched"));
+            Assert.That(fs.File.ReadAllText(user), Is.EqualTo("user"));
+            Assert.That(fs.File.ReadAllBytes(archive), Is.EqualTo(backup));
+            Assert.That(fs.File.GetAttributes(link).HasFlag(FileAttributes.ReparsePoint), Is.True);
+        }
+        finally
+        {
+            fs.Directory.Delete(root, true);
+        }
     }
 
     [Test]

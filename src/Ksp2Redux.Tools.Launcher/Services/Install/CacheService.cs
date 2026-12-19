@@ -18,9 +18,11 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 {
     private const string UNINSTALL_TEMP = "UninstallTemp";
     private const string CONFIG = "Redux/Config";
+    private const string MODS = "mods";
+    private static readonly string[] StreamingPurge = ["EntityScenes", "ReduxSDK"];
 
     public List<string> IgnoredDirectories
-        => [fileSystem.Path.Combine("KSP2_x64_Data","StreamingAssets"), UNINSTALL_TEMP, "mods"];
+        => [fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets"), UNINSTALL_TEMP, MODS];
 
     // Redux/BundleConversion holds the bundle conversion journal and the converted copies. The edits it
     // records live in StreamingAssets, which a restore leaves alone, so the journal has to survive a
@@ -31,21 +33,42 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     // fall under an IgnoredDirectories subtree. Used for Redux-produced artifacts that live inside
     // otherwise-ignored stock folders (e.g. baked subscenes under StreamingAssets).
     public List<string> PurgeOnRestore =>
-    [
-        fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets", "EntityScenes"),
-        // The player build's linked addressables: its copy of the game catalog and its build manifest.
-        fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets", "ReduxSDK")
-    ];
+        [.. StreamingPurge.Select(name => fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets", name))];
 
+    internal static void RejectLink(IFileSystemInfo item)
+    {
+        if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"The launcher cannot back up or restore a linked file or directory: '{item.FullName}'.");
+    }
+
+    // Check before moving settings or deleting any files. The staging folder participates in recovery.
+    // Only the two Redux-owned subtrees in StreamingAssets participate in a normal legacy restore.
+    internal static void ValidateRestoreTree(IFileSystem fs, string directory)
+    {
+        string streaming = fs.Path.Combine("KSP2_x64_Data", "StreamingAssets");
+        Visit(fs.DirectoryInfo.New(directory), "");
+
+        void Visit(IDirectoryInfo folder, string prefix)
+        {
+            RejectLink(folder);
+            foreach (var item in folder.EnumerateFileSystemInfos())
+            {
+                if (prefix == streaming && !StreamingPurge.Contains(item.Name, StringComparer.OrdinalIgnoreCase))
+                    continue;
+                if (item is IDirectoryInfo child)
+                {
+                    if (prefix.Length != 0 || child.Name != MODS)
+                        Visit(child, fs.Path.Combine(prefix, child.Name));
+                }
+                else
+                    RejectLink(item);
+            }
+        }
+    }
 
     public void RecursivelyCreateCache(string directory)
     {
         installationStateService.EnsureLegacyMutationAllowed(directory);
-        if (fileSystem.File.Exists(fileSystem.Path.Combine(directory, "uninstall.zip")))
-        {
-            fileSystem.File.Delete(fileSystem.Path.Combine(directory, "uninstall.zip"));
-        }
-
         var tempFile = fileSystem.Path.Combine(fileSystem.Path.GetTempPath(), $"uninstall-{Guid.CreateVersion7()}.zip");
         try
         {
@@ -57,7 +80,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 }
             }
 
-            fileSystem.File.Move(tempFile, fileSystem.Path.Combine(directory, "uninstall.zip"));
+            // Preserve the last good backup if a link or read error stops the new snapshot.
+            fileSystem.File.Move(tempFile, fileSystem.Path.Combine(directory, "uninstall.zip"), overwrite: true);
         }
         catch
         {
@@ -75,8 +99,10 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             return;
         }
         var dir = fileSystem.DirectoryInfo.New(directory);
+        RejectLink(dir);
         foreach (var file in dir.GetFiles())
         {
+            RejectLink(file);
             if (file.Name == "uninstall.zip" && prefix == "") continue;
             archive.CreateEntryFromFile(file.FullName, fileSystem.Path.Combine(prefix, file.Name));
         }
@@ -95,6 +121,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             throw new CacheRestoreException(directory, "uninstall.zip");
         }
 
+        ValidateRestoreTree(fileSystem, directory);
         string[] keep = isForRepatch ? [.. SavedDirectories] : keepConfig ? [CONFIG] : [];
         string temp = fileSystem.Path.Combine(directory, UNINSTALL_TEMP);
         string missing = fileSystem.Path.Combine(temp, "Missing");
@@ -104,11 +131,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             // leave it half restored. Reading every entry through first checks each one's CRC while nothing is touched.
             foreach (var entry in zipFile.Entries)
             {
-                // A snapshot must not address the parked settings, even after path normalization.
-                string[] parts = entry.FullName.Split('/', '\\');
-                if (fileSystem.Path.IsPathRooted(entry.FullName) || parts.Any(part => part is "." or "..") ||
-                    parts[0].TrimEnd(' ', '.').Equals(UNINSTALL_TEMP, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("The uninstall snapshot contains an ambiguous or reserved path.");
+                ValidateArchiveDestination(directory, entry.FullName);
                 using var stream = entry.Open();
                 stream.CopyTo(Stream.Null);
             }
@@ -196,6 +219,34 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         }
     }
 
+    private void ValidateArchiveDestination(string directory, string name)
+    {
+        // A snapshot must not address the parked settings, even after path normalization.
+        string[] parts = name.Split('/', '\\');
+        string root = parts[0].TrimEnd(' ', '.');
+        if (fileSystem.Path.IsPathRooted(name) || parts.Any(part => part is "." or "..") ||
+            root.Equals(UNINSTALL_TEMP, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The uninstall snapshot contains an ambiguous or reserved path.");
+
+        // An older ZIP may write into a subtree the normal restore walk leaves alone.
+        if (!root.Equals(MODS, StringComparison.OrdinalIgnoreCase) &&
+            !(parts.Length > 1 && root.Equals("KSP2_x64_Data", StringComparison.OrdinalIgnoreCase) &&
+              parts[1].TrimEnd(' ', '.').Equals("StreamingAssets", StringComparison.OrdinalIgnoreCase)))
+            return;
+        foreach (string part in parts)
+        {
+            directory = fileSystem.Path.Combine(directory, part);
+            if (fileSystem.Directory.Exists(directory))
+                RejectLink(fileSystem.DirectoryInfo.New(directory));
+            else
+            {
+                if (fileSystem.File.Exists(directory))
+                    RejectLink(fileSystem.FileInfo.New(directory));
+                break;
+            }
+        }
+    }
+
     private bool ClearOutFolder(string dir, string prefix="")
     {
         if (IgnoredDirectories.Contains(prefix))
@@ -204,8 +255,10 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         }
 
         var info = fileSystem.DirectoryInfo.New(dir);
+        RejectLink(info);
         foreach (var file in info.GetFiles())
         {
+            RejectLink(file);
             if (file.Name == "uninstall.zip" && prefix == "") continue;
             // Windows refuses to delete a read-only file.
             file.IsReadOnly = false;
