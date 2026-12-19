@@ -19,6 +19,8 @@ public class Ksp2Install
     /// </summary>
     public Distribution Distribution { get; }
 
+    internal Distribution Storefront { get; }
+
     /// <summary>
     /// Game version deteced from reflection.
     /// </summary>
@@ -80,7 +82,7 @@ public class Ksp2Install
     // Exists in Steam based installations, but doesn't exist in portable version.
     private const string SteamworksText = "KSP2_x64_Data/Plugins/Steamworks.NET.txt";
     private const string EpicGamesMarker = ".egstore";
-    private const string PrepatchMarker = "prepatched.nodelete";
+    internal const string PrepatchMarker = "prepatched.nodelete";
 
     // Revert-to-stock keeps these folders under Redux: the config, and the bundle conversion journal with its
     // converted copies. A Redux folder holding only them is a stock install.
@@ -132,11 +134,9 @@ public class Ksp2Install
 
             // Verifying the game files through the store puts the stock game code back but leaves everything Redux
             // added, so the Redux folder alone is not proof. When the game code was read, it decides.
+            Storefront = isSteam ? Distribution.Steam : isEpic ? Distribution.Epic : Distribution.Portable;
             Distribution = gameCodeIsRedux ?? isRedux ? Distribution.Redux :
-                isPrepatch ? Distribution.Prepatched :
-                isSteam ? Distribution.Steam :
-                isEpic ? Distribution.Epic :
-                Distribution.Portable;
+                isPrepatch ? Distribution.Prepatched : Storefront;
         }
         else
         {

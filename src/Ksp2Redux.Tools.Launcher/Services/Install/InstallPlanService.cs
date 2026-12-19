@@ -330,8 +330,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             await EnsureNoFilesInUseAsync(install, log, ct);
         }
 
-        Task InstallLegacyAsync() => ApplyLegacyStepsAsync(installPlan, install, log, patchLog, downloadProgress,
-            stepsProgress, downloadByStep, ct);
+        Task InstallLegacyAsync(StockBaselineManifest? stock) => ApplyLegacyStepsAsync(installPlan, install, log, patchLog,
+            downloadProgress, stepsProgress, downloadByStep, stock, ct);
 
         if (managedEntry is not null)
         {
@@ -345,12 +345,12 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             }
             await RestoreOriginalAsync(managedEntry.Id);
         }
-        await InstallLegacyAsync();
+        await InstallLegacyAsync(null);
     }
 
     private async Task ApplyLegacyStepsAsync(InstallPlan installPlan, string install, Action<LogMessage> log,
         Action<string> patchLog, Action<long, long> downloadProgress, Action<int, int> stepsProgress,
-        IReadOnlyDictionary<int, Task<string>> downloadByStep, CancellationToken ct)
+        IReadOnlyDictionary<int, Task<string>> downloadByStep, StockBaselineManifest? restoredStock, CancellationToken ct)
     {
         if (installPlan.RestoreManagedStock)
         {
@@ -435,7 +435,13 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     }
 
                     var patchFile = fileSystem.Path.Combine(fileSystem.Path.GetTempPath(), fileSystem.Path.GetRandomFileName());
-                    switch (ksp2Install.Distribution)
+                    // An old marker can survive a store verification. Only a marker in the restored
+                    // contract means these verified bytes are already prepatched.
+                    var distribution = ksp2Install.Distribution;
+                    if (restoredStock is not null && !restoredStock.Files.Any(file => file.Path == Ksp2Install.PrepatchMarker))
+                        distribution = FullSourcePreparationService.OriginalStockDistribution(restoredStock, zipFileService)
+                            ?? ksp2Install.Storefront;
+                    switch (distribution)
                     {
                         case Distribution.Portable:
                         {

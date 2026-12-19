@@ -252,6 +252,9 @@ public partial class FullSourceInstallationServiceTest
             AssertV3Bytes();
             fixture.Entry.StockSourceFolder = original;
         }
+        // Store verification restores the executable, but can leave old launcher markers behind.
+        if (!removeBackup)
+            Put(fs, fixture.Install, prepatchMarker, "stale marker");
         // After the catalog is retired a second launcher must still wait for the old patch.
         int reservedSteps = 0;
         await plans.ApplyToFolder(fromOmni, fixture.Install, _ => { }, (_, _) => { }, (_, _) =>
@@ -266,6 +269,7 @@ public partial class FullSourceInstallationServiceTest
         using (launchState.AcquireLaunchLease(fixture.Install)) { }
         Assert.That(coordinator.HasCatalog(fixture.Install), Is.False);
         Assert.That(new Ksp2Install(fs, modules, fixture.Entry.ExePath).GameVersion?.BuildNumber, Is.EqualTo("103184"));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, prepatchMarker)), Is.EqualTo("test prepatch content"));
         Assert.That(fs.File.ReadAllText(fixture.Entry.ExePath), Is.EqualTo(legacyExe));
         Assert.That(fs.File.Exists(At(fs, fixture.Install, shippedFile)), Is.False);
         Assert.That(fs.File.Exists(At(fs, fixture.Install, "added.bin")), Is.False);

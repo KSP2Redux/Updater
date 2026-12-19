@@ -58,7 +58,7 @@ public partial class FullSourcePreparationService
     }
 
     // The original executable identifies the storefront even for publisher-defined baseline names.
-    // This selects recovery instructions only. Every candidate still has to match the complete contract.
+    // Every candidate still has to match the complete contract before restore.
     internal static Distribution? OriginalStockDistribution(StockBaselineManifest stock, IZipFileService zip)
     {
         string? hash = stock.Files.FirstOrDefault(file => file.Path == Ksp2Install.KSP2_EXE_NAME)?.Sha256;

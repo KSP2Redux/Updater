@@ -38,7 +38,7 @@ public partial class FullSourceInstallationService
         UninstallToStockWithMessagesAsync(installationId, message => log(message.English), ct, expectedInstallRoot);
 
     internal async Task<FullSourceInstallationStatus> UninstallToStockWithMessagesAsync(Guid installationId, Action<LogMessage> log,
-        CancellationToken ct, string expectedInstallRoot, Func<Task>? installLegacy = null)
+        CancellationToken ct, string expectedInstallRoot, Func<StockBaselineManifest, Task>? installLegacy = null)
     {
         EnsureSupported();
         using var qos = InstallQualityOfService.Acquire(_log);
@@ -60,7 +60,7 @@ public partial class FullSourceInstallationService
         // Retiring the catalog enables legacy writes. Keep the launch reservation through patching
         // and any rollback so a second launcher never sees an intermediate game.
         if (installLegacy is not null)
-            await installLegacy();
+            await installLegacy(Manifest(catalog.Stock));
         return status;
     }
 
