@@ -20,7 +20,9 @@ public class MessageBoxLanguageFontsTest
     [TestCase("Choisir un dossier", ButtonResult.Yes)]
     [TestCase("Télécharger depuis Steam", ButtonResult.No)]
     [TestCase("Annuler", ButtonResult.Cancel)]
-    public async Task StockSourceChoiceUsesTranslatedButtons(string selected, ButtonResult expected)
+    [TestCase("Choisir un dossier", ButtonResult.Yes, "Epic Games")]
+    [TestCase("Annuler", ButtonResult.Cancel, "Portable")]
+    public async Task StockSourceChoiceUsesTranslatedButtons(string selected, ButtonResult expected, string? folderOnly = null)
     {
         var localization = new Mock<ILocalizationService>();
         localization.SetupGet(service => service.Culture).Returns(CultureInfo.GetCultureInfo("fr"));
@@ -39,12 +41,14 @@ public class MessageBoxLanguageFontsTest
         using var subscription = Window.WindowOpenedEvent.AddClassHandler<Window>((window, _) => opened = window);
         try
         {
-            var choice = new MessageBoxService(localization.Object).ShowStockSourceChoiceAsync(owner);
+            var choice = new MessageBoxService(localization.Object).ShowStockSourceChoiceAsync(owner, folderOnly);
             for (var i = 0; i < 5; i++) Dispatcher.UIThread.RunJobs();
             if (choice.IsCompleted) await choice;
 
             Assert.That(opened, Is.Not.Null);
-            var button = opened!.GetVisualDescendants().OfType<Button>().Single(candidate => Equals(candidate.Content, selected));
+            var buttons = opened!.GetVisualDescendants().OfType<Button>().ToArray();
+            Assert.That(buttons.Any(button => Equals(button.Content, "Télécharger depuis Steam")), Is.EqualTo(folderOnly is null));
+            var button = buttons.Single(candidate => Equals(candidate.Content, selected));
             button.Command!.Execute(button.CommandParameter);
 
             Assert.That(await choice.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(expected));

@@ -15,7 +15,8 @@ public partial class FullSourcePreparationService
     private FileSystemStream OpenStageLease(string stage, StockBaselineManifest manifest, StockBaselineManifest? stock)
     {
         RequireCacheChild(stage, "stages");
-        if (_fs.File.Exists(stage) || _fs.Directory.Exists(stage))
+        if (_fs.File.Exists(stage) || _fs.Directory.Exists(stage) ||
+            (stock is not null && (_fs.File.Exists(stage + ".zip") || _fs.Directory.Exists(stage + ".zip"))))
             throw new InvalidDataException("The new prepared stage already exists. Evidence retained.");
         string receipt = stage + STAGE_RECEIPT_SUFFIX;
         _paths.ValidateControlledPath(receipt);
@@ -99,12 +100,15 @@ public partial class FullSourcePreparationService
                 StageReceipt? recorded = JsonSerializer.Deserialize<StageReceipt>(bytes);
                 if (recorded?.Stage is null || !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(recorded)))
                     return;
-                if (recorded.Stock is not null && !_os.IsWindows())
+                var stock = recorded.Stock is null ? null : ReadStageContract(recorded.Stock);
+                if (_os.IsLinux() && stock is { HasUnixMetadata: false })
                     return;
                 StockBaselineManifest manifest = ReadStageContract(recorded.Stage);
+                // Either writer may have finished before the other was interrupted.
+                bool archiveRetired = stock is null || TryRetireStageArchive(stage + ".zip", stock, ct);
                 _paths.DiscardVerifiedSourceTree(stage, manifest, ct);
-                if (recorded.Stock is { } stockBytes)
-                    RetireWindowsStageArchive(stage + ".zip", ReadStageContract(stockBytes));
+                if (!archiveRetired)
+                    return;
             }
             _paths.ValidateControlledPath(receipt);
             _fs.File.Delete(receipt);
@@ -122,7 +126,7 @@ public partial class FullSourcePreparationService
         {
             manifest = StockBaselineManifest.FromJson(bytes, StageReceiptLimits);
         }
-        catch (Exception error) when (IsInvalidStageContract(error))
+        catch (Exception error) when (IsInvalidManifest(error))
         {
             throw new InvalidDataException("The prepared stage receipt is unreadable. Evidence retained.", error);
         }
@@ -131,25 +135,44 @@ public partial class FullSourcePreparationService
         return manifest;
     }
 
-    private static bool IsInvalidStageContract(Exception error) =>
+    private static bool IsInvalidManifest(Exception error) =>
         error is ArgumentException or FormatException or OverflowException or InvalidOperationException or KeyNotFoundException;
 
-    private void RetireWindowsStageArchive(string path, StockBaselineManifest stock)
+    private bool TryRetireStageArchive(string path, StockBaselineManifest stock, CancellationToken ct)
     {
-        _paths.ValidateControlledPath(path);
-        if (_fs.Directory.Exists(path))
-            throw new InvalidDataException("The prepared recovery ZIP is a directory. Evidence retained.");
-        if (!_fs.File.Exists(path))
-            return;
         try
         {
-            _archive.VerifyAsync(path, stock, CancellationToken.None).GetAwaiter().GetResult();
+            _paths.ValidateControlledPath(path);
+            if (_fs.Directory.Exists(path))
+                return false;
+            if (!_fs.File.Exists(path))
+                return true;
+            bool linux = UsesNativeLinuxStageChecks;
+            var original = linux ? StockArchive.LinuxIdentity(path) : default;
+            // Only the current canonical format is written beside a stage. Avoid accepting a
+            // legacy archive whose extra boot.config entry is ignored during ordinary restore.
+            if (_archive.ReadEmbeddedManifest(path, ct) is not { } embedded || !embedded.AsSpan().SequenceEqual(stock.ToJson()))
+                return false;
+            if (linux)
+            {
+                string parent = _fs.Path.GetDirectoryName(path)!;
+                using var input = OpenLegacyStageInput(parent, path);
+                _archive.VerifyAsync(input, stock, ct).GetAwaiter().GetResult();
+                var current = StockArchive.LinuxIdentity(path);
+                if (current.Inode != original.Inode || current.Mount != original.Mount)
+                    return false;
+                _fs.File.Delete(path);
+                StockArchive.FlushLinuxDirectory(_fs, parent);
+                return true;
+            }
+            _archive.VerifyAsync(path, stock, ct).GetAwaiter().GetResult();
+            _paths.ValidateControlledPath(path);
+            _fs.File.Delete(path);
+            return true;
         }
-        catch (Exception error) when (IsInvalidStageContract(error))
+        catch (Exception error) when (IsArchiveReadFailure(error))
         {
-            throw new InvalidDataException("The prepared recovery ZIP is unreadable. Evidence retained.", error);
+            return false;
         }
-        _paths.ValidateControlledPath(path);
-        _fs.File.Delete(path);
     }
 }

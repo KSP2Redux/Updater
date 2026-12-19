@@ -20,6 +20,10 @@ public class Ksp2InstallEntry
     public bool KeepStockBackup { get; set; } = true;
     public string? StockSourceFolder { get; set; }
 
+    // Keep the picker result out of configuration saves until the operation verifies it and succeeds.
+    internal string? PendingStockSourceFolder { get; set; }
+    internal string? SelectedStockSourceFolder => PendingStockSourceFolder ?? StockSourceFolder;
+
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
     public string ExePath { get; set; } = "";

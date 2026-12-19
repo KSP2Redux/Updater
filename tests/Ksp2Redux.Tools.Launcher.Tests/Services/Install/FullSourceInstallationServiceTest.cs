@@ -63,6 +63,65 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(installs.Entries, Is.Empty);
     }
 
+    /// <summary>
+    /// Removing a deleted game forgets its profile without reusing the identity or touching recovery data.
+    /// </summary>
+    /// <param name="empty">Whether the empty game folder was left in place.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task DeletedGame_RemovalPreservesEvidenceAndRetargetStaysBlockedAsync(bool empty)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        var installs = Installs(fixture).Installs;
+        fixture.Fs.File.Delete(fixture.Entry.ExePath);
+        Assert.Throws<IOException>(() => installs.RemoveInstall(fixture.Entry.Id));
+
+        fixture.Fs.Directory.Delete(fixture.Install, recursive: true);
+        if (empty)
+            fixture.Fs.Directory.CreateDirectory(fixture.Install);
+        var before = LiveUseSnapshot(fixture);
+        Assert.Throws<IOException>(() => installs.UpdateInstallExePath(fixture.Entry.Id, @"C:\Elsewhere\KSP2_x64.exe"));
+        installs.RemoveInstall(fixture.Entry.Id);
+        Assert.That(installs.Entries, Is.Empty);
+        Assert.That(LiveUseSnapshot(fixture), Is.EquivalentTo(before));
+        Assert.That(installs.AddInstall(fixture.Entry.ExePath).Id, Is.Not.EqualTo(fixture.Entry.Id));
+    }
+
+    /// <summary>
+    /// An absent directory cannot bypass pending recovery or make an offline drive look deleted.
+    /// </summary>
+    /// <param name="pending">Whether the deleted game has a pending installation.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task DeletedGame_RequiresOnlineStorageAndNoPendingTransactionAsync(bool pending)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        if (pending)
+        {
+            var interrupted = fixture.Service((operation, after) =>
+            {
+                if (operation == "catalog-pending:publish" && after)
+                    throw new IOException("Simulated interruption after publishing the pending catalog.");
+            });
+            await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted, fixture.Target3, initial: false));
+        }
+        else
+        {
+            string storage = fixture.Fs.Path.Combine(fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+            fixture.Fs.Directory.Move(storage, storage + "-offline");
+        }
+        fixture.Fs.Directory.Delete(fixture.Install, recursive: true);
+        var installs = Installs(fixture).Installs;
+        var before = LiveUseSnapshot(fixture);
+        Assert.Throws<IOException>(() => installs.RemoveInstall(fixture.Entry.Id));
+        Assert.That(installs.Entries, Does.Contain(fixture.Entry));
+        Assert.That(LiveUseSnapshot(fixture), Is.EquivalentTo(before));
+    }
+
     [Test]
     public void LaunchWithMismatchedSecondaryExecutableStillProtectsOverlappingFolders()
     {
@@ -89,7 +148,7 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(coordinator.HasCatalog(fixture.Install), Is.True);
     }
 
-    private static Fixture Create(IFileSystem? fileSystem = null, string? root = null, bool bootBom = false)
+    private static Fixture Create(IFileSystem? fileSystem = null, string? root = null, bool bootBom = false, bool includeD3D12 = false)
     {
         IFileSystem fs = fileSystem ?? new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         root ??= @"C:\full-source-disposable";
@@ -110,6 +169,8 @@ public partial class FullSourceInstallationServiceTest
             [Ksp2Install.KSP2_EXE_NAME] = "full source generation two", [BOOT] = (bootBom ? "\uFEFF" : "") + STOCK_BOOT.Replace("stock=exact", "release=two"),
             [BUNDLE] = "full source streaming generation two", ["added.bin"] = "generation two addition", [RETAINED] = "explicit retained bytes"
         };
+        if (includeD3D12)
+            target2Files.Add("D3D12/runtime.dll", "Redux runtime");
         Dictionary<string, string> target3Files = new()
         {
             [Ksp2Install.KSP2_EXE_NAME] = "full source generation three", [BOOT] = (bootBom ? "\uFEFF" : "") + STOCK_BOOT.Replace("stock=exact", "release=three"),

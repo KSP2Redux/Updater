@@ -125,6 +125,9 @@ public partial class FullSourceInstallationServiceTest
             await Coordinator().ApplyAsync(entry.Id, stable, null, true, _ => { }, CancellationToken.None);
             await new StockArchive(fs, new ZipFileService(fs)).VerifyAsync(archive, stock);
             fs.File.Delete(archive);
+            await Assert.ThrowsAsync<IOException>(() =>
+                Coordinator(InterruptBeforeReady).UninstallToStockAsync(entry.Id, _ => { }, CancellationToken.None, game));
+            Assert.That(fs.Directory.GetDirectories(operations, "*-source"), Has.Length.EqualTo(1));
             await Coordinator().UninstallToStockAsync(entry.Id, _ => { }, CancellationToken.None, game);
             Assert.That(Coordinator().HasCatalog(game), Is.False);
             Assert.That(StockArchive.ReadUnixPermissions(fs, donorExe), Is.EqualTo(384));

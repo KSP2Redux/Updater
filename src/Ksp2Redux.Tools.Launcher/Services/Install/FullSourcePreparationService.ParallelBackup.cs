@@ -10,13 +10,12 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 public partial class FullSourcePreparationService
 {
     private async Task<(StockBaselineManifest Target, PreparedStockArchive? Archive)> ReconstructWithBackupAsync(
-        string stage, long stageBytes, string recipeSource, bool hasPrepatchOverlay, FullSourceStockPreparation? stock,
+        string stage, (string SourceRoot, StockBaselineManifest Stock)? backup,
         Func<CancellationToken, StockBaselineManifest> reconstruct, Action<bool> reportStart, Action<LogMessage>? progress,
         CancellationToken ct)
     {
-        bool overlap = CanBuildBackupAlongsideTarget(stage, stageBytes, recipeSource, hasPrepatchOverlay, stock);
-        reportStart(overlap);
-        if (!overlap)
+        reportStart(backup.HasValue);
+        if (backup is not { } source)
             return (await Task.Run(() => reconstruct(ct), ct), null);
 
         using var timing = RecipePerformance.Measure("install-overlapped-backup-and-reconstruction");
@@ -25,16 +24,13 @@ public partial class FullSourcePreparationService
         string archivePath = stage + ".zip";
         _paths.ValidateControlledPath(archivePath);
         var archive = new StockArchive(_fs, _zip, availableSpace: _space.GetAvailableFreeSpace, compressEntries: _os.IsWindows());
-        StockBaselineManifest archiveContract = _os.IsNativeUnix()
-            ? FullSourceInstallationService.ObserveLinuxStockPermissions(_fs, _paths, stock!.Stock, stock.SourceRoot, ct)
-            : stock!.Stock;
         var targetTask = Task.Run(() => reconstruct(token), token);
         var archiveTask = Task.Run(async () =>
         {
             using var background = InstallProgressClock.EnterBackground();
-            StockBaselineFile pin = await archive.CreateWithPinAsync(stock.SourceRoot, archivePath, archiveContract, token,
+            StockBaselineFile pin = await archive.CreateWithPinAsync(source.SourceRoot, archivePath, source.Stock, token,
                 progress is null ? null : text => progress(InstallProgressLocalization.KnownMessage(text)));
-            return new PreparedStockArchive(pin, Digest(archiveContract.ToJson()));
+            return new PreparedStockArchive(pin, Digest(source.Stock.ToJson()));
         }, token);
 
         try
@@ -66,25 +62,32 @@ public partial class FullSourcePreparationService
         }
     }
 
-    private bool CanBuildBackupAlongsideTarget(string stage, long stageBytes, string recipeSource, bool hasPrepatchOverlay,
-        FullSourceStockPreparation? stock)
+    private (string SourceRoot, StockBaselineManifest Stock)? SelectParallelBackup(string stage, long stageBytes,
+        string recipeSource, bool hasPrepatchOverlay, FullSourceStockPreparation? stock, CancellationToken ct)
     {
         bool linux = _os.IsNativeUnix();
         if ((!_os.IsWindows() && !linux) || _fs is not RealFileSystem ||
             stock is not { ExistingArchive: null, InstallationId: { } id, SourceRoot.Length: > 0 } ||
             stock.SourceRoot != InstallRoot(Entry(id)))
-            return false;
+            return null;
         string stageParent = _fs.Path.GetDirectoryName(stage)!;
         // The Linux overlay and backup both open the original stock tree read-only.
         if (linux
             ? !hasPrepatchOverlay || recipeSource != stock.SourceRoot || !StockArchive.CanRenameOnLinux(stock.SourceRoot, stageParent)
             : !string.Equals(_fs.Path.GetPathRoot(stage), _fs.Path.GetPathRoot(stock.SourceRoot), StringComparison.OrdinalIgnoreCase) ||
               Overlaps(stock.SourceRoot, recipeSource))
-            return false;
+            return null;
 
         // Preparation has already excluded installations with a reusable backup.
         long required = checked(stageBytes + EstimateArchiveSpace(stock.Stock));
-        return _space.GetAvailableFreeSpace(stageParent) is { } free && free >= required;
+        if (_space.GetAvailableFreeSpace(stageParent) is not { } free || free < required)
+            return null;
+
+        // The cleanup receipt and the ZIP must describe the same observed permissions.
+        var contract = linux
+            ? FullSourceInstallationService.ObserveLinuxStockPermissions(_fs, _paths, stock.Stock, stock.SourceRoot, ct)
+            : stock.Stock;
+        return (stock.SourceRoot, contract);
     }
 
     internal void ValidatePreparedArchivePath(string stage, PreparedStockArchive archive)

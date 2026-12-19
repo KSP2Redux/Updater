@@ -40,7 +40,12 @@ public partial class FullSourcePreparationService
     private PatchManifest ReadPrepatch(FullSourceReleaseDescriptor descriptor, string distribution)
     {
         using Stream input = OpenVerifiedPrepatch(descriptor, distribution);
-        using IZipArchive archive = _zip.NewArchive(input, ZipArchiveMode.Read, true);
+        return ReadPrepatchManifest(_zip, input);
+    }
+
+    private static PatchManifest ReadPrepatchManifest(IZipFileService zip, Stream input)
+    {
+        using IZipArchive archive = zip.NewArchive(input, ZipArchiveMode.Read, true);
         IZipArchiveEntry metadata = archive.GetEntry("manifest.json")
             ?? throw new InvalidDataException("The embedded prepatch has no manifest.");
         if (metadata.Length > 16 * 1024 * 1024)
@@ -53,6 +58,28 @@ public partial class FullSourcePreparationService
         return manifest;
     }
 
+    internal static PatchOperation? PrepatchExecutable(IZipFileService zip, Stream package) =>
+        ReadPrepatchManifest(zip, package).Operations.FirstOrDefault(op => op.FileName == Ksp2Install.KSP2_EXE_NAME);
+
+    // The original executable identifies the storefront even for publisher-defined baseline names.
+    // Every candidate still has to match the complete contract before restore.
+    internal static Distribution? OriginalStockDistribution(StockBaselineManifest stock, IZipFileService zip)
+    {
+        string? hash = stock.Files.FirstOrDefault(file => file.Path == Ksp2Install.KSP2_EXE_NAME)?.Sha256;
+        if (hash is null) return null;
+
+        foreach (var storefront in new[] { Distribution.Steam, Distribution.Epic })
+        {
+            using Stream package = InstallPlanService.OpenEmbeddedPrepatch(storefront.ToString());
+            var executable = PrepatchExecutable(zip, package);
+            if (executable?.OriginalHash is { Length: 32 } original && hash.Equals(Convert.ToHexString(original), StringComparison.OrdinalIgnoreCase))
+                return storefront;
+            if (executable?.FinalHash is { Length: 32 } portable && hash.Equals(Convert.ToHexString(portable), StringComparison.OrdinalIgnoreCase))
+                return Distribution.Portable;
+        }
+        return null;
+    }
+
     private List<FullSourceBaselineDefinition> BaselineDefinitions(FullSourceReleaseDescriptor descriptor, Ksp2InstallEntry? selected = null)
     {
         var result = descriptor.Baselines.ToList();
@@ -63,7 +90,18 @@ public partial class FullSourcePreparationService
         {
             string root = InstallRoot(entry);
             string archive = At(root, "uninstall.zip");
-            IReadOnlyDictionary<string, long>? lengths = _fs.File.Exists(archive) ? _archive.GetCandidateFileLengths(archive) : null;
+            IReadOnlyDictionary<string, long>? lengths = null;
+            if (_fs.File.Exists(archive))
+            {
+                try
+                {
+                    lengths = _archive.GetCandidateFileLengths(archive);
+                }
+                catch (Exception error) when (selected is null && IsArchiveReadFailure(error))
+                {
+                    // Optional length hints from a broken donor must not block a verified stock folder.
+                }
+            }
             foreach (string distribution in new[] { "Steam", "Epic", "Portable" })
             {
                 // A normalized tree alone never authenticates an original portable install.
@@ -126,8 +164,8 @@ public partial class FullSourcePreparationService
                     length = final.Length;
                 else if (observedLengths is not null && observedLengths.TryGetValue(path, out long archived))
                     length = archived;
-                else if (_fs.File.Exists(At(root, path)))
-                    length = _fs.FileInfo.New(At(root, path)).Length;
+                else if (TryOriginalFileLength(At(root, path)) is { } observed)
+                    length = observed;
                 else
                     return null;
                 // Length observations are never authority. Original SHA-256 comes from the pinned package,
@@ -139,6 +177,20 @@ public partial class FullSourcePreparationService
             $"Original Windows {distribution} bytes derived from pinned prepatch {descriptor.PrepatchManifestSha256}",
             files.Values, prepatch.Directories);
         return new FullSourceBaselineDefinition(stock.ToJson(), []);
+    }
+
+    private long? TryOriginalFileLength(string path)
+    {
+        try
+        {
+            _paths.ValidateControlledPath(path);
+            return _fs.File.Exists(path) ? _fs.FileInfo.New(path).Length : null;
+        }
+        catch (Exception failure) when (IsUnavailableStockSource(failure))
+        {
+            // A linked or unavailable file cannot supply a length hint for this distribution.
+            return null;
+        }
     }
 
     private async Task<RecipeSource> PreparePrepatchSourceAsync(FullSourceReleaseDescriptor descriptor,
@@ -166,7 +218,7 @@ public partial class FullSourcePreparationService
         string cache = CacheRoot();
         string staging = At(cache, $"{PREPATCH_STAGE_PREFIX}{Guid.NewGuid():N}");
         string? distribution = _os.IsNativeUnix() && stockPreparation is null
-            ? await RestorePrepatchArchiveAsync(descriptor, prepatch, staging, ct, reportPreparation)
+            ? await RestorePrepatchArchiveAsync(descriptor, prepatch, staging, installationId, ct, reportPreparation)
             : null;
         RecipeSource? original = null;
         string? backup = null;
@@ -306,37 +358,63 @@ public partial class FullSourcePreparationService
             error: message => throw new InvalidDataException(message));
     }
 
-    private async Task<string?> RestorePrepatchArchiveAsync(FullSourceReleaseDescriptor descriptor,
-        StockBaselineManifest prepatch, string staging, CancellationToken ct, Action<LogMessage>? reportPreparation)
+    private static bool IsArchiveReadFailure(Exception error) =>
+        error is InvalidDataException or IOException or UnauthorizedAccessException or JsonException || IsInvalidManifest(error);
+
+    private async Task<bool> TryRestoreLinuxDonorAsync(string archive, StockBaselineManifest stock, string staging, CancellationToken ct)
     {
-        foreach (var entry in _configuration.Config.Ksp2Installs.Where(IsSourceProfile))
+        try
         {
-            string archive = At(InstallRoot(entry), "uninstall.zip");
-            _paths.ValidateControlledPath(archive);
-            if (!_fs.File.Exists(archive))
-                continue;
+            await _archive.RestoreToNewDirectoryAsync(archive, stock, staging, ct);
+            return true;
+        }
+        catch (Exception failure) when (failure is InvalidDataException or EndOfStreamException &&
+                                        !failure.Data.Contains("StockArchiveCleanupFailure"))
+        {
+            // Restore publishes only after verifying every file. A bad ZIP leaves the destination
+            // absent. Cancellation, write failures and incomplete cleanup must still stop repair.
+            return false;
+        }
+    }
+
+    private async Task<string?> RestorePrepatchArchiveAsync(FullSourceReleaseDescriptor descriptor,
+        StockBaselineManifest prepatch, string staging, Guid? installationId, CancellationToken ct, Action<LogMessage>? reportPreparation)
+    {
+        var candidates = _configuration.Config.Ksp2Installs.Where(IsSourceProfile)
+            .OrderByDescending(entry => entry.Id == installationId);
+        foreach (var entry in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            string archive;
             StockBaselineManifest? stored;
+            List<FullSourceBaselineDefinition> definitions;
             try
             {
+                archive = At(InstallRoot(entry), "uninstall.zip");
+                _paths.ValidateControlledPath(archive);
+                if (!_fs.File.Exists(archive))
+                    continue;
                 var bytes = _archive.ReadEmbeddedManifest(archive, ct);
                 stored = bytes is null ? null : StockBaselineManifest.FromJson(bytes);
+                if (stored is not { HasUnixMetadata: true })
+                    continue;
+                definitions = BaselineDefinitions(descriptor, entry);
             }
-            catch (InvalidDataException)
+            catch (Exception error) when (IsArchiveReadFailure(error))
             {
                 continue;
             }
-            if (stored is not { HasUnixMetadata: true })
-                continue;
             var storedFiles = stored.Files.Select(file => file with { UnixMode = null }).ToArray();
-            foreach (var definition in BaselineDefinitions(descriptor, entry))
+            foreach (var definition in definitions)
             {
                 var original = StockBaselineManifest.FromJson(definition.Manifest);
                 if (!original.Files.SequenceEqual(storedFiles) || !original.Directories.SequenceEqual(stored.Directories) ||
                     MatchPrepatchDistribution(descriptor, prepatch, new RecipeSource(original, staging)) is not { } distribution)
                     continue;
                 reportPreparation?.Invoke(Loc.Message("Install.Preparation.RestoringPrepatchCopy"));
-                await _archive.RestoreToNewDirectoryAsync(archive, stored, staging, ct);
-                return distribution;
+                if (await TryRestoreLinuxDonorAsync(archive, stored, staging, ct))
+                    return distribution;
+                break;
             }
         }
         return null;
@@ -363,10 +441,43 @@ public partial class FullSourcePreparationService
                 return (admitted, admittedDistribution);
         }
 
-        RecipeSource original = await SelectBaselineAsync(BaselineDefinitions(descriptor), ct, reportPreparation: reportPreparation, installationId: installationId);
+        RecipeSource original = await TrySelectedOriginalAsync(descriptor, prepatch, installationId, ct) ??
+            await SelectBaselineAsync(BaselineDefinitions(descriptor), ct, reportPreparation: reportPreparation, installationId: installationId);
         string distribution = MatchPrepatchDistribution(descriptor, prepatch, original)
             ?? throw new InvalidDataException("No pinned storefront prepatch matches the verified original stock contract.");
         return (original, distribution);
+    }
+
+    private async Task<RecipeSource?> TrySelectedOriginalAsync(FullSourceReleaseDescriptor descriptor,
+        StockBaselineManifest prepatch, Guid? installationId, CancellationToken ct)
+    {
+        if (installationId is not { } id || Entry(id) is not { SelectedStockSourceFolder: { } folder } profile ||
+            ResolveStockSourceFolder(_fs, folder, InstallRoot(profile)) is not { } root)
+            return null;
+
+        // Without a recovery ZIP the installed files can be missing or have Redux lengths.
+        // Read length hints from the chosen copy and verify every byte against the pinned hashes.
+        foreach (string distribution in new[] { "Steam", "Epic", "Portable" })
+        {
+            ct.ThrowIfCancellationRequested();
+            if (distribution == "Portable" && _fs.File.Exists(At(root, Ksp2Install.PrepatchMarker)))
+                continue;
+            var definition = DeriveOriginalBaseline(descriptor, prepatch, distribution, root, null);
+            if (definition is null)
+                continue;
+            var stock = StockBaselineManifest.FromJson(definition.Manifest);
+            try
+            {
+                if (await TreeMatchesAsync(root, stock, ct, externalStock: true))
+                    return new RecipeSource(stock, root);
+            }
+            catch (Exception failure) when (IsUnavailableStockSource(failure))
+            {
+                // A disconnected or linked source must not block the other verified inputs.
+                return null;
+            }
+        }
+        return null;
     }
 
     private string? MatchPrepatchDistribution(FullSourceReleaseDescriptor descriptor, StockBaselineManifest prepatch,

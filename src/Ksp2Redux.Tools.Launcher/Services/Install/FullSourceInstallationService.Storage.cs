@@ -66,7 +66,8 @@ public partial class FullSourceInstallationService
                     if (head is not { Pending: null })
                         return;
                     RetirePreparingSourcesLocked(entry, head, CancellationToken.None);
-                    if (head.LastTransaction is not { } last || HasFinishedPayloadRetirement(entry, last))
+                    if (head.LastTransaction is not { } last ||
+                        (head.BackupToRemove is null && HasFinishedPayloadRetirement(entry, last)))
                         return;
                     pending = PreparePayloadRetirementLocked(entry, head, CancellationToken.None);
                 }
@@ -113,6 +114,8 @@ public partial class FullSourceInstallationService
             return null;
         if (catalog.Pending is not null || Exists(_fs.Path.Combine(Root(entry), ".redux-transaction.active")))
             throw new IOException("Pending transaction authority prevents payload retirement. Evidence retained.");
+        // Pin the final published catalog even if cleanup is the first call after a restart.
+        catalog = FinishBackupRemoval(entry, catalog);
         if (catalog.ReleaseIdentityMigrationPending)
             return null;
         if (catalog.LastTransaction is not { } id || catalog.LastResult is not { } result)
@@ -224,7 +227,28 @@ public partial class FullSourceInstallationService
         }
         // Acknowledging the separate boot settings restore does not change the owned generation.
         Catalog publishedHead = catalog with { StockBootConfigRestore = null };
-        var authority = new RetirementAuthority(1, JsonSerializer.SerializeToUtf8Bytes(publishedHead, JSON_OPTIONS),
+        byte[] headBytes = JsonSerializer.SerializeToUtf8Bytes(publishedHead, JSON_OPTIONS);
+        if (result == InstallTransactionResult.Committed && operation.BackupOmitted && catalog.BackupOmitted &&
+            persisted?.PublishedHead is { } savedHead && !savedHead.AsSpan().SequenceEqual(headBytes))
+        {
+            // A preview could record the head before finishing backup removal. Reproduce only that
+            // field for the exact receipt comparison. It never authorizes deletion of a live ZIP.
+            StockBaselineFile? pin;
+            try
+            {
+                pin = JsonSerializer.Deserialize<Catalog>(savedHead, JSON_OPTIONS)?.BackupToRemove;
+            }
+            catch (JsonException failure)
+            {
+                throw new InvalidDataException("The retirement receipt has an unreadable catalog.", failure);
+            }
+            if (pin is not null)
+            {
+                ValidateArchiveReference(entry, pin);
+                headBytes = JsonSerializer.SerializeToUtf8Bytes(publishedHead with { BackupToRemove = pin }, JSON_OPTIONS);
+            }
+        }
+        var authority = new RetirementAuthority(1, headBytes,
             Digest(JsonSerializer.SerializeToUtf8Bytes(operation, JSON_OPTIONS)), plan.GetDigest(), source.ToJson(), storageWasAbsent);
         if (persisted is null)
             Write(receipt, authority, "retirement-authority");
@@ -238,7 +262,7 @@ public partial class FullSourceInstallationService
 
     private void RetirePreparingSourcesLocked(Ksp2InstallEntry entry, Catalog catalog, CancellationToken ct)
     {
-        if (!_os.IsWindows() || catalog.Pending is not null ||
+        if (!CanRetirePayloads || catalog.Pending is not null ||
             Exists(At(catalog.InstallRoot, ".redux-transaction.active")) || !_fs.Directory.Exists(catalog.StorageRoot))
             return;
 
@@ -276,7 +300,7 @@ public partial class FullSourceInstallationService
         if (operation.Phase != "preparing" || operation.Result is not null || operation.PlanDigest is not null ||
             operation.FormatVersion != FORMAT_VERSION || operation.TransactionId != id || operation.InstallationId != entry.Id ||
             operation.InstallRoot != catalog.InstallRoot || operation.SourceRoot != source ||
-            operation.WorkRoot != WorkRoot(entry, id) || operation.Release is not { } release || operation.StockArchiveSource ||
+            operation.WorkRoot != WorkRoot(entry, id) || operation.StockArchiveSource ||
             !IsManifestDigest(operation.PreviousDigest) ||
             operation.Target is null || operation.Current is null || operation.ReleaseManifest is null ||
             !operation.Target.SequenceEqual(operation.ReleaseManifest))
@@ -285,9 +309,18 @@ public partial class FullSourceInstallationService
         _engine.ValidateControlledPath(operation.WorkRoot);
         if (Exists(operation.WorkRoot))
             return;
-        ValidateIdentity(release);
-        if (Digest(operation.Target) != release.ManifestSha256)
-            throw new InvalidDataException("The retained source has no matching release contract.");
+        if (operation.Release is { } release)
+        {
+            ValidateIdentity(release);
+            if (Digest(operation.Target) != release.ManifestSha256)
+                throw new InvalidDataException("The retained source has no matching release contract.");
+        }
+        else if (!operation.BackupOmitted || operation.Archive is not null || operation.IsRepair ||
+                 operation.SparseSourceStaging || operation.OwnedSourceStaging || !operation.Target.AsSpan().SequenceEqual(catalog.Stock))
+        {
+            // An external restore stages the complete original game from the recorded stock contract.
+            return;
+        }
         StockBaselineManifest contract;
         try
         {
@@ -337,7 +370,7 @@ public partial class FullSourceInstallationService
     private static StockBaselineManifest SourceContract(Catalog catalog, Operation operation)
     {
         StockBaselineManifest target = Manifest(operation.Target);
-        if (operation.StockArchiveSource)
+        if (operation.StockArchiveSource || operation.IsStockRepair)
             return new StockBaselineManifest(target.BaselineIdentity, target.Provenance, []);
         if (!operation.SparseSourceStaging)
             return target;

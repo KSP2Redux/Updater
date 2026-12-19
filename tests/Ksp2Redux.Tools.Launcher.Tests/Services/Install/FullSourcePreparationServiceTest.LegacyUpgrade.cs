@@ -4,7 +4,9 @@ using Ksp2Redux.Tools.Cli.Settings;
 using System.Text;
 using Ksp2Redux.Tools.Common.Services;
 using Testably.Abstractions;
+using Testably.Abstractions.Testing;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -14,7 +16,7 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 public partial class FullSourcePreparationServiceTest
 {
     [TestCase(false), TestCase(true), Platform("Win")]
-    public async Task InitialInstall_ReportsAllUnownedPathsBeforeRequestingReleaseFiles(bool restoreSnapshot)
+    public async Task InitialInstall_ReportsAllUnownedPathsBeforeRequestingReleasePacks(bool restoreSnapshot)
     {
         const string harmony = "KSP2_x64_Data/Managed/0Harmony.dll";
         const string plugin = "KSP2_x64_Data/Plugins/extra.dll";
@@ -52,7 +54,8 @@ public partial class FullSourcePreparationServiceTest
                     .And.Contain("refused to overwrite").And.Contain("manually delete"));
                 if (restoreSnapshot)
                     Assert.That(failure.Message, Does.Contain("'KSP2_x64_Data/Managed'"));
-                Assert.That(fixture.Requests, Is.Empty);
+                Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()),
+                    Is.EqualTo(restoreSnapshot ? new[] { "release.json" } : Array.Empty<string>()));
                 Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
                 Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, harmony)), Is.EqualTo("published bytes"));
                 Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, plugin)), Is.EqualTo("older bytes"));
@@ -65,6 +68,7 @@ public partial class FullSourcePreparationServiceTest
             await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(plan, fixture.Install,
                 _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
             AssertTree(fs, fixture.Install, fixture.Target);
+            Assert.That(fixture.Requests.Count(request => request.Url.EndsWith("/release.json", StringComparison.Ordinal)), Is.EqualTo(1));
         }
         finally
         {
@@ -121,6 +125,170 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fixture.Requests, Is.Empty);
     }
 
+    [TestCase("space")]
+    [TestCase("installDrive")]
+    [TestCase("cacheDrive")]
+    [TestCase("unknown")]
+    [TestCase("offline")]
+    [TestCase("invalid")]
+    public async Task LegacyUpgrade_PreflightFailurePreservesSnapshot(string fault)
+    {
+        var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
+        fs.WithDrive(@"D:\", _ => { });
+        var fixture = Create(fs, storage: fault is "installDrive" or "cacheDrive" ? @"D:\launcher" : null);
+        PutLegacyBackup(fixture);
+        string originalBackup = BackupHash(fixture);
+        const string config = "Redux/Config/player.json";
+        Put(fs, fixture.Install, config, "player preference"u8.ToArray());
+        Put(fs, fixture.Install, Ksp2Install.KSP2_EXE_NAME, "installed snapshot"u8.ToArray());
+        using var services = (ServiceProvider)Services(fixture);
+        bool uninstalled = false;
+        Mock.Get(services.GetRequiredService<ICacheService>())
+            .Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
+            .Callback(() =>
+            {
+                uninstalled = true;
+                fs.File.Delete(BackupPath(fixture));
+                CopyTree(fs, fixture.StockRoot, fixture.Install, fixture.Stock);
+            });
+        var plan = await SelectedPlan(fixture);
+        if (fault is "space" or "unknown")
+            fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>()))
+                .Returns(fault == "space" ? 1024 * 1024L : (long?)null);
+        if (fault is "installDrive" or "cacheDrive")
+        {
+            string drive = fault == "installDrive" ? fixture.Install : At(fs, fixture.Storage, "full-source-preparation-v1/stages");
+            fixture.Space.Setup(space => space.GetAvailableFreeSpace(drive)).Returns(1024 * 1024L);
+        }
+        if (fault == "offline")
+            fixture.ResponseOverride = (_, _, _) => throw new InvalidDataException("Marker unavailable.");
+        if (fault == "invalid")
+        {
+            var descriptor = fixture.Patch.FullSource!;
+            fixture.Patch = fixture.Patch with { FullSource = descriptor with { DownloadBytes = descriptor.DownloadBytes + 1 } };
+        }
+
+        var error = await Assert.CatchAsync(() => services.GetRequiredService<IInstallPlanService>().ApplyToFolder(
+            plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+        Assert.That(uninstalled, Is.False);
+        Assert.That(error, Is.InstanceOf(fault switch
+        {
+            "space" or "installDrive" or "cacheDrive" => typeof(InsufficientDiskSpaceException),
+            "unknown" => typeof(IOException),
+            "offline" => typeof(PatchDownloadException),
+            _ => typeof(InvalidDataException)
+        }));
+        Assert.That(BackupHash(fixture), Is.EqualTo(originalBackup));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, config)), Is.EqualTo("player preference"));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, Ksp2Install.KSP2_EXE_NAME)), Is.EqualTo("installed snapshot"));
+        Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()), Is.All.EqualTo("release.json"));
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
+    }
+
+    [TestCase("Redux/Config/preferences")]
+    [TestCase("Mods/example/plugin.dll")]
+    public async Task LegacyUpgrade_CreditsOnlyFilesRemovedByRestoreAndReusesTheMarkerOnRetry(string retained)
+    {
+        var fixture = Create();
+        var fs = fixture.Fs;
+        PutLegacyBackup(fixture);
+        fixture.Entry.KeepStockBackup = false;
+        // Start with the spelling a Windows player used when creating their mods folder.
+        fs.File.Delete(At(fs, fixture.Install, "mods/user.txt"));
+        fs.Directory.Delete(At(fs, fixture.Install, "mods"));
+        const string overlay = "Redux/legacy.bin";
+        byte[] contents = new byte[2 * 1024 * 1024];
+        Put(fs, fixture.Install, retained, contents);
+        using var services = (ServiceProvider)Services(fixture);
+        var plan = await SelectedPlan(fixture);
+        Task Apply() => services.GetRequiredService<IInstallPlanService>().ApplyToFolder(
+            plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        // The marker fits, the release does not. Retained files do not count as reclaimed space.
+        long free = 512L * 1024 * 1024 + fixture.Patch.Size + 1024;
+        fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(() => free);
+        var error = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(Apply);
+        Assert.That(error!.Path, Is.EqualTo(fixture.Install));
+        Assert.That(fs.File.Exists(BackupPath(fixture)), Is.True);
+        Put(fs, fixture.Install, overlay, contents);
+        Mock.Get(services.GetRequiredService<ICacheService>())
+            .Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
+            .Callback(() =>
+            {
+                fs.File.Delete(At(fs, fixture.Install, overlay));
+                fs.File.Delete(BackupPath(fixture));
+                free += contents.Length;
+            });
+        await Apply();
+        AssertTree(fs, fixture.Install, fixture.Target);
+        Assert.That(fs.FileInfo.New(At(fs, fixture.Install, retained)).Length, Is.EqualTo(contents.Length));
+        Assert.That(fixture.Requests.Count(request => request.Url.EndsWith("/release.json", StringComparison.Ordinal)), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task LegacyUpgrade_FinalVolumeCheckReportsTheRestoredGame()
+    {
+        var fixture = Create();
+        PutLegacyBackup(fixture);
+        using var services = (ServiceProvider)Services(fixture);
+        string storage = At(fixture.Fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        Mock.Get(services.GetRequiredService<ICacheService>())
+            .Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
+            .Callback(() =>
+            {
+                fixture.Fs.File.Delete(BackupPath(fixture));
+                fixture.Space.Setup(space => space.GetAvailableFreeSpace(storage)).Returns(0L);
+            });
+        var log = new List<string>();
+        var plan = await SelectedPlan(fixture);
+        var error = await Assert.ThrowsAsync<IOException>(() => services.GetRequiredService<IInstallPlanService>().ApplyToFolder(
+            plan, fixture.Install, message => log.Add(message.English), (_, _) => { }, (_, _) => { }, CancellationToken.None));
+        Assert.That(error!.InnerException, Is.TypeOf<InsufficientDiskSpaceException>());
+        Assert.That(FullSourceInstallationService.HasRecoveryGuidance(error), Is.True);
+        Assert.That(log, Has.Some.Contains("Redux was uninstalled").And.Some.Contains("retry"));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
+    }
+
+    [TestCase(false), TestCase(true)]
+    public async Task LegacyUpgrade_FailedPackDownloadExplainsStockFallbackAndCanRetry(bool corruptCachedMarker)
+    {
+        var fixture = Create();
+        PutLegacyBackup(fixture);
+        using var services = (ServiceProvider)Services(fixture);
+        Mock.Get(services.GetRequiredService<ICacheService>())
+            .Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
+            .Callback(() =>
+            {
+                fixture.Fs.File.Delete(BackupPath(fixture));
+                if (!corruptCachedMarker)
+                    return;
+                string marker = At(fixture.Fs, fixture.Storage,
+                    $"full-source-preparation-v1/downloads/patches/{fixture.Patch.ChecksumSha256.ToUpperInvariant()}.patch");
+                byte[] bytes = fixture.Fs.File.ReadAllBytes(marker);
+                bytes[0] ^= 1;
+                fixture.Fs.File.WriteAllBytes(marker, bytes);
+            });
+        fixture.ResponseOverride = (url, offset, _) => url.EndsWith("/release.json", StringComparison.Ordinal)
+            ? fixture.Response(url, offset) : throw new InvalidDataException("Release pack unavailable.");
+        var log = new List<string>();
+        var plan = await SelectedPlan(fixture);
+        Task Apply() => services.GetRequiredService<IInstallPlanService>().ApplyToFolder(
+            plan, fixture.Install, message => log.Add(message.English), (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        var error = await Assert.ThrowsAsync<PatchDownloadException>(Apply);
+        Assert.That(FullSourceInstallationService.HasRecoveryGuidance(error!), Is.True);
+        Assert.That(log, Has.Some.Contains("Redux was uninstalled").And.Some.Contains("retry"));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
+
+        fixture.ResponseOverride = null;
+        await Apply();
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+        Assert.That(fixture.Requests.Count(request => request.Url.EndsWith("/release.json", StringComparison.Ordinal)),
+            Is.EqualTo(corruptCachedMarker ? 2 : 1));
+    }
+
     [TestCase(false, false, false), TestCase(true, false, false), TestCase(false, true, false), TestCase(true, true, false), TestCase(false, false, true)]
     public async Task LegacyUpgrade_SelectedPlanUninstallsBeforeStockVerification(bool damageStock, bool viaCli, bool badAuthority)
     {
@@ -163,7 +331,8 @@ public partial class FullSourcePreparationServiceTest
                 await Run());
             if (badAuthority) Assert.That(failure!.Message, Is.EqualTo("Publisher contract invalid."));
             else Assert.That(failure!.Message, Does.Contain("Verify integrity"));
-            Assert.That(fixture.Requests, Is.Empty, "No recipe download follows failed stock verification.");
+            Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()),
+                Is.EqualTo(new[] { "release.json" }), "Only recipe metadata can precede stock verification.");
             Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
         }
         else

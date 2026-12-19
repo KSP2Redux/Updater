@@ -89,12 +89,20 @@ public static class ReleaseManifestValidator
         if (manifest.Patches == null)
             throw new InvalidDataException("The release manifest has no patch list.");
 
+        var releases = new HashSet<string>(StringComparer.Ordinal);
+        var versions = new HashSet<string>(StringComparer.Ordinal);
         foreach (var patch in manifest.Patches)
         {
+            if (patch is null || patch.Requires is null)
+                throw new InvalidDataException("A release patch or its requirements are missing.");
             if (patch.FullSource is { } descriptor)
             {
                 if (manifest.SchemaVersion < 3 || descriptor.Channel != manifest.Channel)
                     throw new InvalidDataException("Full-source releases require schema 3 and their containing channel.");
+                // Legacy base and delta routes may share a version. A recipe must be unambiguous
+                // by version in the picker and by release ID during repair.
+                if (!releases.Add(descriptor.ReleaseId) || !versions.Add(patch.Version))
+                    throw new InvalidDataException("The release feed repeats an Omni release ID or version.");
             }
             if (manifest.SchemaVersion == 1 && patch.Chunks is not null)
                 throw new InvalidDataException("Chunked patches require release manifest schema 2.");
@@ -161,14 +169,24 @@ public static class ReleaseManifestValidator
                 $"Patch {patch.Version} declares {patch.Size} bytes but its chunks contain {totalSize} bytes.");
     }
 
+    // Identifiers must round-trip through the version picker and the install plan's lookup key.
+    internal static bool IsCanonicalGameVersion(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return false;
+        int separator = value.LastIndexOf('.');
+        return separator > 0 && Version.TryParse(value[..separator], out var version) &&
+               version.Revision >= 0 && version.ToString() == value[..separator] &&
+               uint.TryParse(value.AsSpan(separator + 1), out uint build) &&
+               build.ToString(System.Globalization.CultureInfo.InvariantCulture) == value[(separator + 1)..];
+    }
+
     private static void ValidateFullSource(ReleasePatch patch, FullSourceReleaseDescriptor descriptor, bool hosted, bool requireUnixMetadata)
     {
         if (patch.Url is not null || patch.Chunks is not null || patch.Size is <= 0 or > ReleaseRecipePipeline.MAX_MANIFEST_BYTES ||
             !IsSha256(patch.ChecksumSha256) || descriptor.Version != patch.Version ||
             string.IsNullOrWhiteSpace(descriptor.ReleaseId) || descriptor.ReleaseId.Length > 4096 ||
             string.IsNullOrWhiteSpace(descriptor.Channel) || descriptor.Channel.Length > 4096 ||
-            descriptor.Version.Split('.').Length != 5 ||
-            descriptor.Version.Split('.').Any(part => !uint.TryParse(part, out _)) ||
+            !IsCanonicalGameVersion(descriptor.Version) ||
             !IsSha256(descriptor.TargetManifestSha256) || descriptor.Baselines is null ||
             descriptor.Baselines.Count is < 1 or > 16 || descriptor.DownloadBytes < patch.Size ||
             descriptor.DownloadBytes > 128L * 1024 * 1024 * 1024)

@@ -49,6 +49,35 @@ public class InstallsProfileCommandsTest
     }
 
     [Test]
+    public async Task Set_StockSourceNormalizesTrailingSeparator()
+    {
+        var (harness, id) = WithProfile();
+        const string source = @"C:\Games\Original";
+        harness.CreateGame(source);
+        var exit = await new InstallsSetCommand().RunWithContextAsync(harness.Context,
+            new InstallsSetSettings { Install = "Testing", StockSource = source + @"\" });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.SUCCESS));
+        Assert.That(harness.Installs.Entries.Single(e => e.Id == id).StockSourceFolder, Is.EqualTo(source));
+    }
+
+    [TestCase(@"C:\")]
+    [TestCase(@"C:\Games")]
+    [TestCase(GAME)]
+    [TestCase(@"Z:\Missing")]
+    public async Task Set_InvalidOrOverlappingStockSourceLeavesProfileUnchanged(string source)
+    {
+        var (harness, id) = WithProfile();
+        var exit = await new InstallsSetCommand().RunWithContextAsync(harness.Context,
+            new InstallsSetSettings { Install = "Testing", StockSource = source, KeepStockBackup = "off" });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.USAGE_ERROR));
+        var profile = harness.Installs.Entries.Single(e => e.Id == id);
+        Assert.That(profile.StockSourceFolder, Is.Null);
+        Assert.That(profile.KeepStockBackup, Is.True);
+    }
+
+    [Test]
     public async Task Set_ClearArguments_LeavesNone()
     {
         // Arrange

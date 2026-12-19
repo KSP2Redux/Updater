@@ -322,8 +322,13 @@ public interface IFullSourceInstallationService
     /// <returns>True if a controlled catalog exists, false otherwise.</returns>
     bool HasCatalog(string root);
 
-    /// <summary>Reserve a profile for removal or a folder change. A managed installation must return to stock first.</summary>
-    IDisposable? AcquireProfileChangeLease(Guid installationId);
+    /// <summary>
+    /// Reserve a profile for removal or a folder change.
+    /// </summary>
+    /// <param name="installationId">The configured installation identity.</param>
+    /// <param name="removing">True only when forgetting the profile without reusing its identity.</param>
+    /// <returns>The coordinator lease, or null for an unmanaged profile.</returns>
+    IDisposable? AcquireProfileChangeLease(Guid installationId, bool removing = false);
 
     /// <summary>
     /// Read the durable published release identity after reconciliation for installation display.
@@ -377,11 +382,11 @@ public interface IFullSourceInstallationService
     void EnsureReady(string root);
 
     /// <summary>
-    /// Reserve a configured Windows installation, reconcile pending work and verify owned bytes before a launcher handoff.
+    /// Reserve a configured Windows or Linux installation, reconcile pending work and verify owned bytes before a launcher handoff.
     /// </summary>
     /// <remarks>
     /// Hold the lease through handoff until game detection, launch failure or the existing startup timeout.
-    /// Catalog-free legacy POSIX and unconfigured roots return null.
+    /// Legacy hosts without a full-source adapter and unrelated unconfigured roots return null.
     /// </remarks>
     /// <param name="root">The configured intended installation folder.</param>
     /// <param name="ct">Cancellation checked before reservation and during owned-file verification.</param>

@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Threading;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Install;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 
@@ -23,17 +24,17 @@ public class LauncherConfigService : ILauncherConfigService
     private const string LauncherConfigJson = "redux-launcher-config.json";
 
     public LauncherConfigService(IFileSystem fileSystem, IEnvironmentProvider environmentProvider,
-        IMessageBoxService messageBoxService, ILogService log)
+        IMessageBoxService messageBoxService, ILogService log, IOperatingSystemService? operatingSystem = null)
     {
         _fileSystem = fileSystem;
         _environmentProvider = environmentProvider;
         _messageBoxService = messageBoxService;
         _log = log;
-        GetOrCreateCurrentConfig(_fileSystem);
+        GetOrCreateCurrentConfig(_fileSystem, operatingSystem ?? new OperatingSystemService());
     }
 
     [MemberNotNull(nameof(Config))]
-    private void GetOrCreateCurrentConfig(IFileSystem fileSystem)
+    private void GetOrCreateCurrentConfig(IFileSystem fileSystem, IOperatingSystemService operatingSystem)
     {
         var storageDir = GetLocalStorageDirectory();
         _fileSystem.Directory.CreateDirectory(storageDir);
@@ -75,6 +76,8 @@ public class LauncherConfigService : ILauncherConfigService
             Config.StoragePath = configFilePath;
             _log.Info($"Launcher config loaded. Installs={Config.Ksp2Installs.Count}, Feeds={Config.Feeds.Count}, ActiveInstall={Config.ActiveKsp2InstallId}");
             bool didMigrate = MigrateLegacySingleInstall();
+            if (operatingSystem.IsLinux())
+                didMigrate |= MigrateLinuxSteamAliases(storageDir);
             didMigrate |= MigratePublicFeeds();
             didMigrate |= ClampDownloadConcurrency();
             if (didMigrate)
@@ -104,16 +107,7 @@ public class LauncherConfigService : ILauncherConfigService
         bool didMigrate = false;
         foreach (var feed in Config.Feeds)
         {
-            bool isPublicRepository = string.Equals(
-                feed.Repository.TrimEnd('/'),
-                LauncherConfig.PUBLIC_REPOSITORY,
-                StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(
-                    feed.Repository.TrimEnd('/'),
-                    "KSP2Redux/Redux",
-                    StringComparison.OrdinalIgnoreCase);
-            bool isPublicManifest = feed.Filename is "manifest-stable.json" or "manifest-beta.json";
-            if (!isPublicRepository || !isPublicManifest || !string.IsNullOrWhiteSpace(feed.Token))
+            if (feed.PublicChannel is null)
                 continue;
 
             string r2Url = $"{LauncherConfig.R2_MANIFEST_BASE_URL}/{feed.Filename}";
@@ -174,6 +168,24 @@ public class LauncherConfigService : ILauncherConfigService
         }
 
         return didMigrate;
+    }
+
+    private bool MigrateLinuxSteamAliases(string storage)
+    {
+        bool changed = false;
+        foreach (var entry in Config.Ksp2Installs)
+        {
+            string physical = Ksp2DetectorService.ResolveLinuxSteamAlias(_fileSystem, _environmentProvider, entry.ExePath, _log);
+            if (physical == entry.ExePath)
+                continue;
+            // A coordinator may already hold the reservation even before it publishes a catalog.
+            if (_fileSystem.Path.Exists(_fileSystem.Path.Combine(storage, "full-source-v1", entry.Id.ToString("N"))) ||
+                _fileSystem.Path.Exists(_fileSystem.Path.Combine(_fileSystem.Path.GetDirectoryName(physical)!, ".redux-transaction.active")))
+                continue;
+            entry.ExePath = physical;
+            changed = true;
+        }
+        return changed;
     }
 
     public static string DeriveDefaultInstallName(string exePath)

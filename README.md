@@ -78,6 +78,36 @@ the binary and leaves your launcher config alone.
 For scripting, `--json` puts a document on stdout and everything else on stderr, exit codes are
 stable, and `completion pwsh|bash` prints a shell completion script.
 
+### Switching between snapshots on Windows and Linux
+
+On Home, choose the snapshot channel and select the build you want. The list includes
+older patches and newer Omni builds. Use `update` for the latest release, or choose an
+older build explicitly. For example, while 26w43a is still listed, you can preview
+and then install it with these commands.
+
+```sh
+redux-launcher-cli list --channel snapshot
+redux-launcher-cli install 106488 --channel snapshot --dry-run
+redux-launcher-cli install 106488 --channel snapshot
+```
+
+Close the game first. Keep the original game backup if you plan to switch back.
+For a downgrade from Omni the launcher downloads the patches, restores the original
+game, then applies the older release. If the backup is missing or disabled, you may
+need an unmodified copy from the same store. Point the launcher at a separate game
+folder, or verify the original installation through the store.
+
+The launcher keeps your settings and mods. Older builds may be incompatible with
+newer saves and mods, so keep a separate copy of saves you want to use again.
+If installation stops after restoring the original game, fix the reported problem
+and choose the desired release again.
+
+If a legacy restore was interrupted while the game executable was missing, keep
+`uninstall.zip` and `UninstallTemp` in place. Select that profile and use **Uninstall
+Redux** in Settings or `redux-launcher-cli uninstall`. The launcher verifies the
+folder and backup before it resumes the restore. Once the original game is back,
+choose the snapshot again.
+
 ## Development
 
 Requires the .NET 11 SDK (pinned in `global.json`).
@@ -86,6 +116,11 @@ Requires the .NET 11 SDK (pinned in `global.json`).
 dotnet build          # build everything
 dotnet test           # run the test suite
 ```
+
+Public Omni builds use `manifest-beta.v3.json` and `manifest-stable.v3.json` on both
+mirrors. Keep the legacy feeds and their assets available for older launchers and
+explicit downgrades. A missing companion feed is expected before the first Omni
+publication. Installation and repair always recheck the selected recipe online.
 
 For Windows full-source releases, the uploader's `prepare-full-source` command accepts an
 optional `updateSources` array in its publication options. Each entry has a `root` for

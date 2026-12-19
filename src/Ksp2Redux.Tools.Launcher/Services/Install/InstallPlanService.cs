@@ -1,8 +1,10 @@
 using System.IO.Abstractions;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
@@ -93,20 +95,42 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             ? Loc.Message("Install.ReleaseBuild", ReleaseChannels.DisplayName(channel), build)
             : Loc.Message("Install.LabeledReleaseBuild", ReleaseChannels.DisplayName(channel), label, build);
 
-    private bool IsLegacyBackup(string install)
+    private (long Extracted, long Compressed)? LegacyBackupSize(string install)
     {
         string path = fileSystem.Path.Combine(install, "uninstall.zip");
         if (!fileSystem.File.Exists(path))
-            return false;
+            return null;
         using var input = fileSystem.File.OpenRead(path);
         using var archive = zipFileService.NewArchive(input, System.IO.Compression.ZipArchiveMode.Read, false);
-        return !archive.Entries.Any(entry => entry.FullName == ".redux-stock/manifest.json");
+        if (archive.Entries.Any(entry => entry.FullName == StockBaselineManifest.MANIFEST_PATH))
+            return null;
+        return (archive.Entries.Sum(entry => entry.Length), input.Length);
+    }
+
+    private void RequireInterruptedRestoreTarget(Guid id, string root)
+    {
+        var profiles = launcherConfigService.Config.Ksp2Installs;
+        var matches = profiles.Where(profile => profile.Id == id).ToArray();
+        if (id == Guid.Empty || matches.Length != 1 || matches[0].ExePath != fileSystem.Path.Combine(root, Ksp2Install.KSP2_EXE_NAME) ||
+            CacheService.InterruptedRestoreRoot(fileSystem, matches[0].ExePath) != root || fullSource?.HasCatalog(root) == true)
+            throw CacheService.UnsafeInterruptedRestore();
+
+        var paths = new InstallTransactionEngine(fileSystem,
+            validateFileStreams: fileSystem is Testably.Abstractions.RealFileSystem ? null : _ => { });
+        if (paths.PathsOverlap(root, launcherConfigService.GetLocalStorageDirectory()) ||
+            (environmentProvider.ProcessPath is { Length: > 0 } launcher && paths.PathsOverlap(root, launcher)) ||
+            profiles.Any(profile => profile.Id != id && fileSystem.Path.GetDirectoryName(profile.ExePath) is { } other &&
+                                    paths.PathsOverlap(root, other)))
+            throw CacheService.UnsafeInterruptedRestore();
     }
 
     public async Task ApplyToFolder(InstallPlan installPlan, string install, Action<LogMessage> log,
         Action<long, long> downloadProgress, Action<int, int> stepsProgress, CancellationToken ct,
         Action<InstallPhaseProgress>? progress = null)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(install);
+        if (installPlan.Steps is [UninstallStep { InterruptedInstallationId: { } recoveryId }])
+            RequireInterruptedRestoreTarget(recoveryId, install);
         using var qos = InstallQualityOfService.Acquire(diagnostics);
         Action<LogMessage> sink = log;
         using var clock = InstallProgressClock.Current is null
@@ -134,6 +158,14 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             ? service.UninstallToStockWithMessagesAsync(id, log, ct, install)
             : fullSource!.UninstallToStockAsync(id, patchLog, ct, install);
 
+        Task UninstallLegacyAsync()
+        {
+            ct.ThrowIfCancellationRequested();
+            var uninstall = new InstallPlan();
+            uninstall.Uninstall(keepConfig: true);
+            return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
+        }
+
         if (installPlan.FullSourceReleaseId is not null)
         {
             if (preparation is null || fullSource is null || installPlan.Steps.Count != 0 ||
@@ -155,27 +187,43 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             Action<FullSourceStockPreparation, StockBaselineManifest>? preflight = !hasCatalog && fullSource is FullSourceInstallationService coordinator
                 ? (original, target) => coordinator.PreflightInitialInstall(entry.Id, install, original, target, ct)
                 : null;
-            if (!hasCatalog && IsLegacyBackup(install))
+            if (!hasCatalog && LegacyBackupSize(install) is { } backup)
             {
                 var selected = preparation as FullSourcePreparationService;
-                if (selected is not null)
-                    await selected.VerifySelectedPlanAsync(installPlan, ct);
+                FullSourcePreparationService.RecipeArtifact? recipe = null;
                 FullSourcePreparedTarget? legacyStage = null;
+
+                async Task PreflightAndUninstallAsync()
+                {
+                    if (selected is not null)
+                    {
+                        try
+                        {
+                            // Restore removes the overlay before extraction and retires the ZIP afterwards.
+                            long removed = GetSnapshotSize(install, "",
+                                [.. cacheService.IgnoredDirectories, fileSystem.Path.Combine("Redux", "Config")], ct);
+                            recipe = await selected.PreflightLegacyUpgradeAsync(installPlan, entry.Id,
+                                backup.Extracted - removed, backup.Compressed, downloadProgress, log, ct);
+                        }
+                        catch (Exception failure)
+                        {
+                            failure.Data[FullSourceInstallationService.LEGACY_UPGRADE_GUIDANCE] = true;
+                            log(Loc.Message("Install.LegacyStillInstalled"));
+                            throw;
+                        }
+                    }
+                    await UninstallLegacyAsync();
+                }
+
                 try
                 {
-                    await UpgradeLegacyAsync(entry.Id,
-                        () =>
-                        {
-                            var uninstall = new InstallPlan();
-                            uninstall.Uninstall(keepConfig: true);
-                            return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
-                        },
+                    await UpgradeLegacyAsync(entry.Id, PreflightAndUninstallAsync,
                         async () =>
                         {
                             try
                             {
                                 var (preparedTarget, original) = selected is not null
-                                    ? await selected.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log, preflight)
+                                    ? await selected.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log, preflight, legacyRecipe: recipe)
                                     : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, false, null, ct, downloadProgress, log);
                                 legacyStage = preparedTarget;
                                 installPlan.RequireFullSourceMatch(preparedTarget.Identity);
@@ -224,18 +272,12 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             var entry = launcherConfigService.Config.Ksp2Installs.Single(item => item.Id == id);
             if (fileSystem.Path.GetDirectoryName(entry.ExePath) != install)
                 throw new InvalidDataException("The full-source plan root differs from its configured installation.");
-            if (!installPlan.IsFullSourceRepair && !fullSource.HasCatalog(install) && IsLegacyBackup(install))
+            if (!installPlan.IsFullSourceRepair && !fullSource.HasCatalog(install) && LegacyBackupSize(install) is not null)
             {
                 if (preparation is null)
                     throw Loc.Message("Install.LegacyStockVerificationFailed").ToException(message => new InvalidDataException(message));
                 await preparation.VerifyTargetAsync(target, ct);
-                await UpgradeLegacyAsync(id,
-                    () =>
-                    {
-                        var uninstall = new InstallPlan();
-                        uninstall.Uninstall(keepConfig: true);
-                        return ApplyToFolder(uninstall, install, log, downloadProgress, (_, _) => { }, ct);
-                    },
+                await UpgradeLegacyAsync(id, UninstallLegacyAsync,
                     async () => (target, await preparation.FetchStockAsync(id, target, ct)));
                 ApplyPublishedBootConfig(id, install, log);
                 stepsProgress(1, 1);
@@ -258,6 +300,9 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             fullSource?.HasCatalog(install) == true;
         if (!restoreStock)
             installationStateService.EnsureLegacyMutationAllowed(install);
+        // Reject unsupported links before undoing a bundle conversion or retiring a managed release.
+        if (cacheService is CacheService && installPlan.Steps.Any(step => step is UninstallStep or RevertToStockStep or PrepatchStep))
+            CacheService.ValidateRestoreTree(fileSystem, install);
         // Patching, rollback and bundle conversion rewrite files in place. A file another program holds open (a
         // running KSP2, or a Unity editor that loaded the game's bundles) fails partway through and leaves old and
         // new files mixed, so nothing starts while any is held.
@@ -310,11 +355,31 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             await EnsureNoFilesInUseAsync(install, log, ct);
         }
 
+        Task InstallLegacyAsync(StockBaselineManifest? stock) => ApplyLegacyStepsAsync(installPlan, install, log, patchLog,
+            downloadProgress, stepsProgress, downloadByStep, stock, ct);
+
         if (managedEntry is not null)
         {
             // Downloads may share the game volume. Check again while Omni is still intact.
             EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true, handoff: handoff);
+            CacheService.ValidateRestoreTree(fileSystem, install);
+            ct.ThrowIfCancellationRequested();
+            if (fullSource is FullSourceInstallationService coordinator)
+            {
+                await coordinator.UninstallToStockWithMessagesAsync(managedEntry.Id, log, ct, install, InstallLegacyAsync);
+                return;
+            }
             await RestoreOriginalAsync(managedEntry.Id);
+        }
+        await InstallLegacyAsync(null);
+    }
+
+    private async Task ApplyLegacyStepsAsync(InstallPlan installPlan, string install, Action<LogMessage> log,
+        Action<string> patchLog, Action<long, long> downloadProgress, Action<int, int> stepsProgress,
+        IReadOnlyDictionary<int, Task<string>> downloadByStep, StockBaselineManifest? restoredStock, CancellationToken ct)
+    {
+        if (installPlan.RestoreManagedStock)
+        {
             installationStateService.EnsureLegacyMutationAllowed(install);
             try
             {
@@ -343,10 +408,17 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     log(Loc.Message("Install.Uninstalling"));
                     if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
                         throw new CacheRestoreException(install, "uninstall.zip");
+                    if (uninstall.InterruptedInstallationId is { } id)
+                    {
+                        RequireInterruptedRestoreTarget(id, install);
+                        CacheService.PrepareInterruptedRestore(fileSystem, zipFileService, install);
+                    }
                     // The bundle folder is not in the snapshot, and the restore deletes the journal, so undo
                     // the bundle conversion first. A bundle it could not put back would stay converted for good
                     // once the journal is gone, so a failed revert stops here with the Redux install intact.
                     await RevertBundleConversion(install, log, ct);
+                    if (uninstall.InterruptedInstallationId is { } selectedId)
+                        RequireInterruptedRestoreTarget(selectedId, install);
                     mutationStarted = true;
                     cacheService.RecursivelyRestoreCache(install, keepConfig: uninstall.KeepConfig);
                     restoredLegacySnapshot = true;
@@ -375,8 +447,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 {
                     log(Loc.Message("Install.ApplyingPrepatch"));
                     var exe = fileSystem.Path.Combine(install, Ksp2Install.KSP2_EXE_NAME);
-                    var ksp2Install = new Ksp2Install(fileSystem, moduleDefinitionService, exe);
-                    if (ksp2Install.Distribution == Distribution.Redux)
+                    var distribution = SelectLegacyPrepatch(new Ksp2Install(fileSystem, moduleDefinitionService, exe), restoredStock);
+                    if (distribution == Distribution.Redux)
                     {
                         throw Loc.Message("Install.Error.PrepatchOnRedux").ToException(message => new Exception(message));
                     }
@@ -396,7 +468,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     }
 
                     var patchFile = fileSystem.Path.Combine(fileSystem.Path.GetTempPath(), fileSystem.Path.GetRandomFileName());
-                    switch (ksp2Install.Distribution)
+                    switch (distribution)
                     {
                         case Distribution.Portable:
                         {
@@ -479,12 +551,11 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             }
             catch (Exception ex)
             {
-                downloadCts.Cancel();
                 if (!mutationStarted)
                 {
                     throw;
                 }
-                await RollbackOrRethrowAsync(install, log, ex);
+                await RollbackOrRethrowAsync(install, log, ex, installPlan.RestoreManagedStock);
             }
             stepsProgress(++i, installPlan.Steps.Count);
             if (i < installPlan.Steps.Count)
@@ -495,7 +566,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 }
                 catch (OperationCanceledException ex) when (mutationStarted)
                 {
-                    await RollbackOrRethrowAsync(install, log, ex);
+                    await RollbackOrRethrowAsync(install, log, ex, installPlan.RestoreManagedStock);
                 }
             }
         }
@@ -513,7 +584,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             }
             catch (Exception ex)
             {
-                await RollbackOrRethrowAsync(install, log, ex);
+                await RollbackOrRethrowAsync(install, log, ex, installPlan.RestoreManagedStock);
             }
         }
 
@@ -535,6 +606,26 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 bootConfig?.Revert(legacyEntry);
             }
         }
+    }
+
+    private Distribution SelectLegacyPrepatch(Ksp2Install install, StockBaselineManifest? restoredStock)
+    {
+        if (install.Distribution == Distribution.Redux)
+            return Distribution.Redux;
+        if (restoredStock is not null && !restoredStock.Files.Any(file => file.Path == Ksp2Install.PrepatchMarker))
+            return FullSourcePreparationService.OriginalStockDistribution(restoredStock, zipFileService) ?? install.Storefront;
+
+        // Cancelling a downgrade can restore a stale marker from the legacy ZIP after the
+        // Omni catalog has been retired. An exact original executable still needs its prepatch.
+        if (install.Distribution != Distribution.Prepatched || install.Storefront is not (Distribution.Steam or Distribution.Epic))
+            return install.Distribution;
+        string resource = install.Storefront == Distribution.Steam ? STEAM_PREPATCH_NAME : EPIC_PREPATCH_NAME;
+        using var package = assemblyService.GetManifestResourceStream(resource)
+            ?? throw new InvalidDataException("The embedded prepatch package is missing.");
+        var executable = FullSourcePreparationService.PrepatchExecutable(zipFileService, package);
+        using var input = fileSystem.File.OpenRead(install.ExePath);
+        return executable?.OriginalHash is { Length: 32 } original && SHA256.HashData(input).AsSpan().SequenceEqual(original)
+            ? install.Storefront : Distribution.Prepatched;
     }
 
     private static async Task ReleasePreparedTargetAsync(FullSourcePreparationService owner, FullSourcePreparedTarget target,
@@ -612,20 +703,22 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     }
 
     // Runs during a rollback, which may follow a cancellation, so it does not take the plan's token.
-    private async Task TryRevertBundleConversionAsync(string install, Action<LogMessage> log)
+    private async Task<Exception?> TryRevertBundleConversionAsync(string install, Action<LogMessage> log)
     {
         if (bundleConversionService is null)
         {
-            return;
+            return null;
         }
 
         try
         {
             await bundleConversionService.RevertAsync(install, log, CancellationToken.None);
+            return null;
         }
         catch (Exception ex)
         {
             log(Loc.Message("Install.BundleRevertFailed", ex.ToLogMessage()));
+            return ex;
         }
     }
 
@@ -638,7 +731,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     /// If there is no snapshot to restore (nothing has been written to the install dir yet), rethrows the
     /// original exception unchanged.
     /// </summary>
-    private async Task RollbackOrRethrowAsync(string install, Action<LogMessage> log, Exception original)
+    private async Task RollbackOrRethrowAsync(string install, Action<LogMessage> log, Exception original, bool fromOmni)
     {
         installationStateService.EnsureLegacyMutationAllowed(install);
         if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
@@ -652,9 +745,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         // The snapshot is a stock install, and the restore leaves the bundles in StreamingAssets as they are.
         // Converted bundles draw magenta in stock and in Redux builds from before the URP port, so the
         // conversion is undone too. The next install converts again if its build needs it.
-        await TryRevertBundleConversionAsync(install, log);
-
-        Exception? rollbackFailure = null;
+        Exception? rollbackFailure = await TryRevertBundleConversionAsync(install, log);
         try
         {
             cacheService.RecursivelyRestoreCache(install, true);
@@ -663,17 +754,19 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         }
         catch (Exception rollbackEx)
         {
-            rollbackFailure = rollbackEx;
+            rollbackFailure = rollbackFailure is null ? rollbackEx : new AggregateException(rollbackFailure, rollbackEx);
         }
 
         if (rollbackFailure is null)
         {
-            log(Loc.Message("Install.RolledBack"));
+            log(fromOmni ? Loc.Message("Install.Downgrade.StockRestored") : Loc.Message("Install.RolledBack"));
             if (original is OperationCanceledException)
             {
                 ExceptionDispatchInfo.Capture(original).Throw();
             }
-            throw Loc.Message("Install.Error.RolledBack", original.ToLogMessage()).ToException(message =>
+            var error = fromOmni ? Loc.Message("Install.Downgrade.Retry", original.ToLogMessage())
+                : Loc.Message("Install.Error.RolledBack", original.ToLogMessage());
+            throw error.ToException(message =>
                 new InstallFailedException(message, original, rolledBack: true));
         }
 
@@ -685,6 +778,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     private void EnsureEnoughDiskSpace(InstallPlan installPlan, string install, Action<LogMessage> log, bool downloadsComplete = false,
         (long SnapshotDelta, long InstallGrowth)? handoff = null)
     {
+        void EnsureVolumeSpace(string path, long requiredBytes, string purposeKey) =>
+            DiskSpaceService.Check(diskSpaceService, path, Math.Max(0, requiredBytes), purposeKey, log,
+                requireKnown: installPlan.RestoreManagedStock);
+
         var remotePatches = installPlan.DownloadRequests.ToList();
         if (!downloadsComplete && remotePatches.Count > 0)
         {
@@ -694,10 +791,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             long stagingRequired = checked(remotePatches.Sum(request => request.Patch.Size) + largestPatch + DISK_SAFETY_BYTES);
             EnsureVolumeSpace(
                 remotePatches[0].StorageDirectory, stagingRequired,
-                "Install.Disk.Download", log);
+                "Install.Disk.Download");
             EnsureVolumeSpace(
                 fileSystem.Path.GetTempPath(), checked(largestPatch + DISK_SAFETY_BYTES),
-                "Install.Disk.Temporary", log);
+                "Install.Disk.Temporary");
         }
 
         long requiredBytes = installPlan.Cost;
@@ -722,33 +819,32 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 if (sameVolume)
                     temporaryBytes = checked(temporaryBytes + estimate.InstallGrowth);
             }
-            EnsureVolumeSpace(temp, temporaryBytes, "Install.Disk.Temporary", log);
+            EnsureVolumeSpace(temp, temporaryBytes, "Install.Disk.Temporary");
         }
 
         requiredBytes = (long)(requiredBytes * RequiredSpaceSafetyMargin);
         requiredBytes = checked(requiredBytes + (handoff?.InstallGrowth ?? 0));
-        EnsureVolumeSpace(install, requiredBytes, "Install.Disk.Install", log);
+        EnsureVolumeSpace(install, requiredBytes, "Install.Disk.Install");
     }
 
-    private void EnsureVolumeSpace(string path, long requiredBytes, string purposeKey, Action<LogMessage> log) =>
-        DiskSpaceService.Check(diskSpaceService, path, Math.Max(0, requiredBytes), purposeKey, log, requireKnown: false);
-
-    private long GetSnapshotSize(string directory, string prefix, List<string> ignoredDirectories)
+    private long GetSnapshotSize(string directory, string prefix, List<string> ignoredDirectories, CancellationToken ct = default)
     {
-        if (ignoredDirectories.Contains(prefix)) return 0;
+        ct.ThrowIfCancellationRequested();
+        if (CacheService.IsIgnored(fileSystem, prefix, ignoredDirectories)) return 0;
 
         long total = 0;
         var dir = fileSystem.DirectoryInfo.New(directory);
         foreach (var file in dir.GetFiles())
         {
             if (file.Name == "uninstall.zip" && prefix == "") continue;
-            try { total += file.Length; }
+            try { total = checked(total + file.Length); }
             catch (IOException) { /* file may have been removed/locked concurrently; ignore for this estimate */ }
         }
 
         foreach (var subDir in dir.GetDirectories())
         {
-            total += GetSnapshotSize(subDir.FullName, fileSystem.Path.Combine(prefix, subDir.Name), ignoredDirectories);
+            if ((subDir.Attributes & FileAttributes.ReparsePoint) == 0)
+                total = checked(total + GetSnapshotSize(subDir.FullName, fileSystem.Path.Combine(prefix, subDir.Name), ignoredDirectories, ct));
         }
         return total;
     }

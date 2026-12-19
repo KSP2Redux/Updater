@@ -28,6 +28,32 @@ and checks the atomic move. Linux also checks advisory locks and mount identity.
 The macOS adapter must provide equivalent controlled-path, lock, and same-volume
 rename checks before enabling this cache cleanup with the Omni pipeline.
 
+### Interrupted manifest reads
+
+The authority recheck before apply holds the prepared stage lease. If the
+manifest transfer breaks, the launcher retries the GET on the same authority
+after 1, 5, 10, 30, 60 and 120 seconds. The install bar shows the next retry
+number and seconds remaining, then restores the current phase and count.
+Plain CLI output writes one line per wait. Each retry discards the partial body.
+Cancellation
+interrupts the read or delay. A completed response still has to pass validation
+and identify the selected release. A successful retry reuses the live stage and
+backup without downloading the packs or rebuilding the files.
+
+A later launcher process cannot resume from a `.stage-v1` receipt. It describes
+the tree for cleanup and may describe a sparse stage. It does not bind the
+installation, selected release, retained files or observed installed generation.
+After the last failed attempt, `ReleasePreparedTargetAsync` discards the
+prepared backup and releases the stage for verified cleanup. Skipping that
+call alone would still leave the next preparation lease free to sweep the stage.
+
+A cross-run resume would need a separate, bounded reservation before that sweep.
+Under the preparation and installation locks it would have to rule out pending
+transactions, fetch fresh authority for the same release and profile, recheck
+the baseline and retained files, and verify the complete expected stage and
+recovery ZIP again. A receipt or cached digest alone cannot authorize apply.
+Any stage already handed to a transaction belongs to normal transaction recovery.
+
 ## Transaction storage
 
 Retirement runs after successful ownership publication, after pending recovery has
@@ -54,6 +80,17 @@ are read from disk, and rebuilding every other field must reproduce all plan byt
 Original stock identity and the complete stock contract remain fixed. Each operation binds its backup policy. With a retained archive, its reference is published only after complete StockArchive verification. Before deleting transaction payloads, the engine rehashes and holds those ZIP bytes read-only. An archive-free operation uses the verified terminal generation and the same retirement authority. A verified completion record grants no further deletion and avoids
 another stock-sized archive scan. Apply/recovery/uninstall retain their existing
 independent archive-health checks.
+
+After an interrupted change to the backup preference, readiness and startup cleanup
+finish removing the pinned archive before saving retirement authority. A changed ZIP
+blocks removal. Older receipts may still include the cleared `BackupToRemove` pin.
+Only a valid archive reference can reproduce that field for the exact receipt
+comparison. It grants no authority over a file in the game folder.
+
+If the first backup never completed and no release was published, retry and
+uninstall can use the live game once it matches the complete original stock
+contract. A missing archive from a published release still requires verified
+recovery material.
 
 New heads use `retain-contracts-v1`. A legacy `retain-all-v1` head remains readable
 and is durably transitioned under the lease before retirement authority is saved.
@@ -94,10 +131,11 @@ authority witnesses that absence before the engine creates retirement metadata. 
 original pinned plan is retained without inventing an engine journal.
 
 Only the transaction bound by the current head can newly acquire terminal retirement
-authority. On Windows, cleanup also checks preparation-only sources, including sources
-from earlier attempts. The source must have a matching release operation and contract,
-and the catalog must have no pending operation, active engine marker or work directory
-for the candidate. Each remaining entry must match the source contract. A separate
+authority. On Windows and Linux, cleanup also checks preparation-only sources,
+including sources from earlier attempts. The journal must identify a verified
+release or an external restore matching the full stock contract. No pending operation,
+active engine marker or work directory for the candidate may exist. Each remaining
+entry must match the source contract. A separate
 receipt closes this authority before the empty source directory is removed. Unexplained
 payloads remain for review. Future ordinary apply/uninstall operations finish eligible
 preceding terminal retirement before replacing that head. Explicit repair preserves the

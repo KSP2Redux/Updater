@@ -14,10 +14,16 @@ public class Ksp2Install
     /// </summary>
     public bool IsValid { get; }
 
+    /// <summary>A missing executable may still allow explicit restoration of an interrupted legacy install.</summary>
+    public string? InterruptedLegacyRestoreRoot => IsValid || HasManagedCatalog
+        ? null : CacheService.InterruptedRestoreRoot(_fileSystem, ExePath);
+
     /// <summary>
     /// The distribution of the current install
     /// </summary>
     public Distribution Distribution { get; }
+
+    internal Distribution Storefront { get; }
 
     /// <summary>
     /// Game version deteced from reflection.
@@ -42,6 +48,23 @@ public class Ksp2Install
         plan?.IsFullSource == true
             ? plan.MatchesInstalledRelease(ManagedRelease)
             : ManagedRelease is null && version.Equals(GameVersion);
+
+    /// <summary>Keep a managed public release when the preferred channel or mirror only offers older builds.</summary>
+    /// <param name="version">The newest version visible on the selected channel.</param>
+    /// <param name="plan">The full-source plan, or null for a legacy patch.</param>
+    /// <returns>True if the player must select a specific version to leave the installed release.</returns>
+    public bool RequiresExplicitSelection(GameVersion version, InstallPlan? plan)
+    {
+        if (GameVersion is null || ManagedRelease?.Channel is not (ReleaseChannels.SNAPSHOT or ReleaseChannels.STABLE) ||
+            version.Channel is not (ReleaseChannels.SNAPSHOT or ReleaseChannels.STABLE))
+            return false;
+
+        if (plan?.IsFullSource != true || version.VersionNumber < GameVersion.VersionNumber)
+            return true;
+        return version.VersionNumber == GameVersion.VersionNumber &&
+            uint.TryParse(version.BuildNumber, out uint candidate) && uint.TryParse(GameVersion.BuildNumber, out uint installed) &&
+            candidate < installed;
+    }
 
     public Exception? VersionDetectionException { get; private set; }
 
@@ -88,7 +111,7 @@ public class Ksp2Install
     // Exists in Steam based installations, but doesn't exist in portable version.
     private const string SteamworksText = "KSP2_x64_Data/Plugins/Steamworks.NET.txt";
     private const string EpicGamesMarker = ".egstore";
-    private const string PrepatchMarker = "prepatched.nodelete";
+    internal const string PrepatchMarker = "prepatched.nodelete";
 
     // Revert-to-stock keeps these folders under Redux: the config, and the bundle conversion journal with its
     // converted copies. A Redux folder holding only them is a stock install.
@@ -140,11 +163,9 @@ public class Ksp2Install
 
             // Verifying the game files through the store puts the stock game code back but leaves everything Redux
             // added, so the Redux folder alone is not proof. When the game code was read, it decides.
+            Storefront = isSteam ? Distribution.Steam : isEpic ? Distribution.Epic : Distribution.Portable;
             Distribution = gameCodeIsRedux ?? isRedux ? Distribution.Redux :
-                isPrepatch ? Distribution.Prepatched :
-                isSteam ? Distribution.Steam :
-                isEpic ? Distribution.Epic :
-                Distribution.Portable;
+                isPrepatch ? Distribution.Prepatched : Storefront;
         }
         else
         {

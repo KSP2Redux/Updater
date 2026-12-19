@@ -33,6 +33,96 @@ public partial class FullSourceInstallationServiceTest
         return fixture;
     }
 
+    private static async Task<Fixture> InterruptBackupRemoval()
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        fixture.Entry.KeepStockBackup = false;
+        var service = fixture.Service((name, after) =>
+        {
+            if (name == "catalog-ownership:publish" && after)
+                throw new IOException("Interrupted before removing the previous recovery ZIP.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, service, fixture.Target3, initial: false));
+        Assert.That(Decode(fixture.Fs.File.ReadAllBytes(fixture.Head))["BackupToRemove"], Is.Not.Null);
+        return fixture;
+    }
+
+    /// <summary>Recovery finishes the opted-out backup before cleanup pins the published generation.</summary>
+    /// <param name="startup">Whether the cleanup queue is the first caller after restart.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task StorageLifecycle_InterruptedBackupRemovalFinishesBeforeRetirement(bool startup)
+    {
+        Fixture fixture = await InterruptBackupRemoval();
+        var queue = new InstallCleanupQueue(Mock.Of<ILogService>());
+        var restarted = fixture.Service(cleanup: queue);
+        if (startup)
+        {
+            await restarted.QueueStartupPayloadRetirementAsync(Task.CompletedTask);
+            await queue.DrainAsync();
+        }
+        else
+        {
+            restarted.EnsureReady(fixture.Install);
+        }
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Assert.That(restarted.GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target3.Identity));
+        Generation(fixture, await Apply(fixture, restarted, initial: false));
+        await queue.DrainAsync();
+        fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        Generation(fixture, await restarted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+    }
+
+    /// <summary>Neither startup cleanup nor readiness can discard a backup modified after the interruption.</summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task StorageLifecycle_InterruptedBackupRemovalKeepsChangedArchive()
+    {
+        Fixture fixture = await InterruptBackupRemoval();
+        fixture.Fs.File.WriteAllText(fixture.Archive, USER_BYTES);
+        var queue = new InstallCleanupQueue(Mock.Of<ILogService>());
+        var restarted = fixture.Service(cleanup: queue);
+        await restarted.QueueStartupPayloadRetirementAsync(Task.CompletedTask);
+        await queue.DrainAsync();
+        Assert.Throws<InvalidDataException>(() => restarted.EnsureReady(fixture.Install));
+        Assert.That(fixture.Fs.File.ReadAllText(fixture.Archive), Is.EqualTo(USER_BYTES));
+        Assert.That(fixture.Fs.Directory.Exists(LastWork(fixture)[..^5] + "-source"), Is.True);
+    }
+
+    /// <summary>A preview could finish cleanup before clearing the obsolete archive pin in the live head.</summary>
+    /// <param name="conflict">Whether any other published fact differs.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task StorageLifecycle_PreviewBackupRemovalReceiptAcceptsOnlyRetiredPin(bool conflict)
+    {
+        Fixture fixture = await InterruptBackupRemoval();
+        var preview = Decode(fixture.Fs.File.ReadAllBytes(fixture.Head));
+        var restarted = fixture.Service();
+        restarted.Reconcile(fixture.Entry.Id);
+        await restarted.RetireCompletedPayloadsAsync(fixture.Entry.Id, CancellationToken.None);
+
+        // Recreate the preview's receipt and matching engine inventory without changing the current catalog.
+        if (conflict)
+            preview["UnownedDirectories"] = new JsonArray("different");
+        string authority = OperationFile(fixture, preview)[..^5] + "-retirement.json";
+        Rewrite(fixture, authority, record => record["PublishedHead"] = Convert.ToBase64String(Json(preview)));
+        string intent = At(fixture.Fs, LastWork(fixture), "payload-retirement.json");
+        var inventory = JsonNode.Parse(fixture.Fs.File.ReadAllBytes(intent))!;
+        inventory["AuthorizationSha256"] = Digest(Json(Decode(fixture.Fs.File.ReadAllBytes(authority))));
+        fixture.Fs.File.WriteAllBytes(intent, Json(inventory));
+        fixture.Fs.File.WriteAllBytes(At(fixture.Fs, LastWork(fixture), "payload-retirement.complete"),
+            System.Text.Encoding.ASCII.GetBytes(Digest(Json(inventory))));
+
+        if (conflict)
+            await Assert.ThrowsAsync<InvalidDataException>(() => Apply(fixture, initial: false));
+        else
+            Generation(fixture, await Apply(fixture, initial: false));
+        Preserved(fixture);
+    }
+
     [Test]
     public async Task StorageLifecycle_CommittedCleanupSurvivesCancelAndAllowsLaunch()
     {

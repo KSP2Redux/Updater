@@ -1,10 +1,14 @@
 ﻿using System.Reflection;
 using System.Text;
+using System.IO.Compression;
 using Avalonia.Controls;
+using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Tests.HeadlessTests;
 using Mono.Cecil;
 using Moq;
 using MsBox.Avalonia.Enums;
+using Testably.Abstractions.Testing;
 using FieldAttributes = Mono.Cecil.FieldAttributes;
 using TypeAttributes = Mono.Cecil.TypeAttributes;
 
@@ -12,6 +16,49 @@ namespace Ksp2Redux.Tools.Launcher.Tests;
 
 public static class TestHelpers
 {
+    internal static void InterruptLegacyRestore(MockFileSystem fs, Mock<IZipFileService> zip, string root,
+        bool deletedConfig = false, bool includeExe = true)
+    {
+        var archives = new ZipFileService(fs);
+        string archive = fs.Path.Combine(root, "uninstall.zip");
+        using (var output = fs.File.Create(archive))
+        using (var snapshot = archives.NewArchive(output, ZipArchiveMode.Create, false))
+        {
+            void Add(string path, string content)
+            {
+                using var writer = new StreamWriter(snapshot.CreateEntry(path).Open());
+                writer.Write(content);
+            }
+            if (includeExe) Add("KSP2_x64.exe", "original");
+            Add(@"KSP2_x64_Data\Managed\Assembly-CSharp.dll", "game code");
+            Add("Redux/Config/settings.json", "old");
+        }
+        zip.Setup(z => z.NewArchive(It.IsAny<Stream>(), It.IsAny<ZipArchiveMode>(), It.IsAny<bool>()))
+            .Returns((Stream input, ZipArchiveMode mode, bool leaveOpen) => archives.NewArchive(input, mode, leaveOpen));
+        zip.Setup(z => z.OpenRead(archive)).Returns(() => archives.NewArchive(fs.File.OpenRead(archive), ZipArchiveMode.Read, false));
+        // The production extractor uses native disk. Copy the real ZIP entries to the virtual disk instead.
+        zip.Setup(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), root, true))
+            .Callback((IZipArchive snapshot, string destination, bool _) =>
+            {
+                foreach (var entry in snapshot.Entries)
+                {
+                    string path = fs.Path.Combine(destination, entry.FullName);
+                    fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(path)!);
+                    using var input = entry.Open();
+                    using var output = fs.File.Create(path);
+                    input.CopyTo(output);
+                }
+            });
+        string streaming = fs.Path.Combine(root, "KSP2_x64_Data", "StreamingAssets");
+        fs.Directory.CreateDirectory(streaming);
+        fs.File.WriteAllText(fs.Path.Combine(streaming, "game.bundle"), "original bundle");
+        string parked = fs.Path.Combine(root, "UninstallTemp", deletedConfig ? "Missing/Redux/Config" : "Redux/Config");
+        fs.Directory.CreateDirectory(parked);
+        if (!deletedConfig)
+            fs.File.WriteAllText(fs.Path.Combine(parked, "settings.json"), "current");
+        fs.File.Delete(fs.Path.Combine(root, "KSP2_x64.exe"));
+    }
+
     public static (ModuleDefinition module, TypeDefinition type) GenerateMockVersionID(params List<(string name, string? value)> fields)
     {
         AssemblyDefinition? assembly = AssemblyDefinition.CreateAssembly(

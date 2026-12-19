@@ -46,7 +46,7 @@ public sealed class CliMessageBoxService : IMessageBoxService
         => ShowMessageBoxAsOwnedAsync(title, text, @enum, windowStartupLocation: windowStartupLocation);
 
     /// <inheritdoc />
-    public Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync() => Task.FromResult(ButtonResult.Cancel);
+    public Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync(string? folderOnlyMessage = null) => Task.FromResult(ButtonResult.Cancel);
 
     /// <inheritdoc />
     // Snackbars only confirm launcher actions the CLI never runs, and every CLI command reports its own

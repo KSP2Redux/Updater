@@ -553,9 +553,12 @@ public partial class InstallTransactionEngine
             ct.ThrowIfCancellationRequested();
             RequireAbsent(At(plan.InstallRoot, file.Path), listings);
         }
-        foreach (string path in plan.RetainedUnownedFiles)
+        // Retained files can include most of the original game. They are absent from Current,
+        // but verifying Target above already checked every one of them after publication.
+        if (!target && plan.RetainedUnownedFiles.Count != 0)
         {
-            RequireMatch(At(plan.InstallRoot, path), plan.TargetFile(path)!);
+            var retained = plan.RetainedUnownedFiles.Select(path => plan.TargetFile(path)!).ToArray();
+            VerifyFiles(plan.InstallRoot, retained, ct, InstallProgressMessages.VerifyingCurrentInstallation, listings);
         }
         foreach (string directory in plan.ExistingUnownedDirectories)
         {

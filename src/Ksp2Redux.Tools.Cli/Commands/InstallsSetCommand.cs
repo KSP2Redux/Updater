@@ -1,5 +1,7 @@
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
+using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Services.Install;
 
 namespace Ksp2Redux.Tools.Cli.Commands;
 
@@ -62,9 +64,11 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
         string? stockSource = null;
         if (settings.StockSource is { } folder)
         {
-            if (string.IsNullOrWhiteSpace(folder) || !context.FileSystem.Directory.Exists(folder))
-                return Task.FromResult(context.Output.Fail(ExitCode.USAGE_ERROR, "Choose an existing stock game folder."));
-            stockSource = context.FileSystem.Path.GetFullPath(folder);
+            stockSource = FullSourcePreparationService.ResolveStockSourceFolder(context.FileSystem, folder,
+                context.FileSystem.Path.GetDirectoryName(exePath ?? entry.ExePath));
+            if (stockSource is null)
+                return Task.FromResult(context.Output.Fail(ExitCode.USAGE_ERROR,
+                    LocalizationService.Default.Message("Install.StockSource.InvalidFolder").English));
         }
 
         var service = context.InstallService;

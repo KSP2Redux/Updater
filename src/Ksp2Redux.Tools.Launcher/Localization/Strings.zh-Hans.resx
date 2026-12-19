@@ -32,7 +32,7 @@ https://ksp2redux.org</value>
     <value>未知</value>
   </data>
   <data name="App.AlreadyRunning" xml:space="preserve">
-    <value>KSP2 Redux已在运行。请切换到其窗口，或在重新启动前先关闭它。</value>
+    <value>KSP2 Redux已在运行。请切换到已打开的启动器，或等待命令行操作完成后重试。</value>
   </data>
   <data name="Tab.Home" xml:space="preserve">
     <value>首页</value>
@@ -748,6 +748,9 @@ https://ksp2redux.org</value>
   <data name="Home.Tooltip.Stop" xml:space="preserve">
     <value>停止KSP2。未保存的内容将丢失。</value>
   </data>
+  <data name="Home.Tooltip.InterruptedRestore" xml:space="preserve">
+    <value>恢复原版游戏时操作中断。请在“设置”中选择“卸载Redux”，以保留你的设置并恢复游戏，然后重新安装。</value>
+  </data>
   <data name="Home.Tooltip.NotDetected" xml:space="preserve">
     <value>未检测到KSP2主程序。  请在“设置”标签页中选择包含KSP2的目录。</value>
   </data>
@@ -991,6 +994,33 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Install.SavesBackupFailed" xml:space="preserve">
     <value>无法备份你的存档，将在没有备份的情况下继续：{0}</value>
   </data>
+  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
+    <value>启动器无法验证原版游戏文件夹及其备份。请确认选中了正确的游戏副本，并保留uninstall.zip和UninstallTemp以便恢复。</value>
+  </data>
+  <data name="Install.LegacyStillInstalled" xml:space="preserve">
+    <value>升级在卸载Redux前已停止。当前安装的游戏未被更改。</value>
+  </data>
+  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
+    <value>已卸载Redux以恢复原版游戏。请解决提示的问题后重新安装。</value>
+  </data>
+  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
+    <value>启动器已恢复原版游戏。请重新选择快照后重试。</value>
+  </data>
+  <data name="Install.Downgrade.Retry" xml:space="preserve">
+    <value>无法安装旧版本，启动器已恢复原版游戏。请解决以下问题后重试。{0}</value>
+  </data>
+  <data name="Install.StockSource.Epic" xml:space="preserve">
+    <value>请选择另一个文件夹，其中应包含此次安装所用的未经修改的Epic Games版KSP2。</value>
+  </data>
+  <data name="Install.StockSource.Portable" xml:space="preserve">
+    <value>请选择另一个文件夹，其中应包含此次安装所用的未经修改的便携版KSP2。</value>
+  </data>
+  <data name="Install.StockSource.Original" xml:space="preserve">
+    <value>请选择另一个文件夹，其中应包含从原商店或安装程序获取的同一版本的KSP2，且游戏文件未经修改。</value>
+  </data>
+  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
+    <value>请选择现有的本地文件夹，并确保它与要修改的游戏目录分开。不能使用驱动器根目录、网络共享或链接文件夹。</value>
+  </data>
   <data name="Install.Uninstalling" xml:space="preserve">
     <value>正在卸载KSP2 Redux</value>
   </data>
@@ -1218,5 +1248,8 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
     <value>在旧版升级开始之前，安装内容发生了变化。请刷新发布列表，然后重试。</value>
+  </data>
+  <data name="Install.Progress.ManifestRetry" xml:space="preserve">
+    <value>清单下载中断。将在 {2} 秒后重试（第 {0}/{1} 次）</value>
   </data>
 </root>

@@ -100,7 +100,8 @@ public sealed class PatchDownloadService(
         {
             string legacyUrl = request.Patch.Url!;
             var source = InferLegacySource(legacyUrl, selectedSource);
-            if (selectedSource == PatchDownloadSource.R2 &&
+            if (request.HasRecipeMirror is null &&
+                selectedSource == PatchDownloadSource.R2 &&
                 source == PatchDownloadSource.GitHub &&
                 !string.IsNullOrWhiteSpace(request.Feed.R2ManifestUrl))
             {
@@ -116,7 +117,7 @@ public sealed class PatchDownloadService(
                 patchHash,
                 $"patch:{patchHash}",
                 source,
-                false,
+                request.HasRecipeMirror == true,
                 transferLimit,
                 stagingSpace,
                 aggregate,

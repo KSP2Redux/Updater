@@ -1,7 +1,12 @@
 ﻿using System.IO.Abstractions;
 using System.IO.Compression;
+using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Common.Wrappers;
+using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Models;
+using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
@@ -16,33 +21,210 @@ public interface ICacheService
 public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService,
     IInstallationStateService installationStateService) : ICacheService
 {
+    private const string UNINSTALL_TEMP = "UninstallTemp";
+    private const string CONFIG = "Redux/Config";
+    private const string BUNDLE_CONVERSION = "Redux/BundleConversion";
+    // SpaceWarp uses mods. KSP1 imports can also live under any of the three Mods paths.
+    private static readonly string[] ModFolders = ["mods", "Mods", "GameData/Mods", "KSP2_x64_Data/Mods"];
+    private static readonly string[] StreamingPurge = ["EntityScenes", "ReduxSDK"];
+
     public List<string> IgnoredDirectories
-        => [fileSystem.Path.Combine("KSP2_x64_Data","StreamingAssets"), "UninstallTemp", "mods"];
+        => [fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets"), UNINSTALL_TEMP,
+            .. ModFolders.Select(path => path.Replace('/', fileSystem.Path.DirectorySeparatorChar))];
+
+    private static StringComparer PathComparer(IFileSystem fs) =>
+        fs.Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    internal static bool IsIgnored(IFileSystem fileSystem, string prefix, IReadOnlyList<string> ignored) =>
+        ignored.Contains(prefix, PathComparer(fileSystem));
+
+    // Most restores leave mods in place. Park only folders an older ZIP would overwrite.
+    // On Linux mods and Mods may both exist. On Windows preserve the player's spelling.
+    private static string[] ModFoldersToPreserve(IFileSystem fs, string root, IReadOnlyList<IZipArchiveEntry> entries)
+    {
+        string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
+        string missing = fs.Path.Combine(temp, "Missing");
+        var comparer = PathComparer(fs);
+        var comparison = fs.Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var names = entries.Select(entry => entry.FullName.Replace('\\', '/')).ToArray();
+        List<string> keep = [];
+        foreach (string folder in ModFolders.Distinct(comparer))
+        {
+            string prefix = folder + "/";
+            bool archived = names.Any(name => name.StartsWith(prefix, comparison));
+            bool parked = fs.Directory.Exists(fs.Path.Combine(temp, folder));
+            bool deleted = fs.Directory.Exists(fs.Path.Combine(missing, folder));
+            if ((parked || deleted) && (!archived || !fs.Directory.Exists(missing) || (parked && deleted)))
+                throw UnsafeInterruptedRestore();
+            if (!archived) continue;
+
+            string live = fs.Path.Combine(root, folder);
+            if (fs.Directory.Exists(live))
+                ValidateRestoreTree(fs, live, folder);
+            string source = parked ? temp : root;
+            string parent = fs.Path.GetDirectoryName(fs.Path.Combine(source, folder))!;
+            var actual = fs.Directory.Exists(parent) ? fs.DirectoryInfo.New(parent).EnumerateDirectories()
+                .SingleOrDefault(item => comparer.Equals(item.Name, fs.Path.GetFileName(folder))) : null;
+            keep.Add(actual is null ? folder : fs.Path.GetRelativePath(source, actual.FullName));
+        }
+        return [.. keep];
+    }
 
     // Redux/BundleConversion holds the bundle conversion journal and the converted copies. The edits it
     // records live in StreamingAssets, which a restore leaves alone, so the journal has to survive a
     // repatch for the edits to stay revertible.
-    public List<string> SavedDirectories = ["Redux/Config", "Redux/BundleConversion"];
+    public List<string> SavedDirectories = [CONFIG, BUNDLE_CONVERSION];
+
+    // ClearOutFolder removes the executable but leaves the streaming assets and parked settings.
+    // Older launchers parked Config without writing the separate Missing directory.
+    internal static string? InterruptedRestoreRoot(IFileSystem fs, string exe)
+    {
+        try
+        {
+            if (fs.Path.GetFileName(exe) != Ksp2Install.KSP2_EXE_NAME || !fs.Path.IsPathFullyQualified(exe) ||
+                fs.Path.GetDirectoryName(exe) is not { } root)
+                return null;
+            var paths = new InstallTransactionEngine(fs, validateFileStreams: fs is RealFileSystem ? null : _ => { });
+            paths.ValidateControlledPath(root);
+            paths.ValidateControlledPath(exe);
+            if (fs.Path.Exists(exe)) return null;
+
+            string snapshot = fs.Path.Combine(root, "uninstall.zip");
+            string streaming = fs.Path.Combine(root, "KSP2_x64_Data", "StreamingAssets");
+            string parked = fs.Path.Combine(root, UNINSTALL_TEMP, "Redux", "Config");
+            string deleted = fs.Path.Combine(root, UNINSTALL_TEMP, "Missing", "Redux", "Config");
+            paths.ValidateControlledPath(snapshot);
+            paths.ValidateControlledPath(streaming);
+            paths.ValidateControlledPath(parked);
+            paths.ValidateControlledPath(deleted);
+            return fs.File.Exists(snapshot) && fs.Directory.Exists(streaming) &&
+                fs.Directory.Exists(parked) != fs.Directory.Exists(deleted) ? root : null;
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException
+                                       or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    internal static InvalidDataException UnsafeInterruptedRestore() =>
+        LocalizationService.Default.Message("Install.LegacyRestore.Unsafe")
+            .ToException(message => new InvalidDataException(message));
+
+    internal static void PrepareInterruptedRestore(IFileSystem fs, IZipFileService zip, string root)
+    {
+        foreach (string path in fs.Directory.EnumerateFileSystemEntries(root))
+        {
+            string name = fs.Path.GetFileName(path);
+            if (Ksp2GameUninstallService.IsKnownGameEntry(name)) continue;
+            if (!PathComparer(fs).Equals(name, "GameData") || !fs.Directory.Exists(path))
+                throw UnsafeInterruptedRestore();
+            RejectLink(fs.DirectoryInfo.New(path));
+            CheckStaging(path, "Mods");
+        }
+
+        // RestoreSavedDirectories consumes the whole staging directory, including deletion markers.
+        string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
+        CheckStaging(temp, "Redux", "Missing", "mods", "Mods", "KSP2_x64_Data", "GameData");
+        CheckStaging(fs.Path.Combine(temp, "Redux"), "Config", "BundleConversion");
+        string missing = fs.Path.Combine(temp, "Missing");
+        CheckStaging(missing, "Redux", "mods", "Mods", "KSP2_x64_Data", "GameData");
+        foreach (string stage in new[] { temp, missing })
+        {
+            CheckStaging(fs.Path.Combine(stage, "KSP2_x64_Data"), "Mods");
+            CheckStaging(fs.Path.Combine(stage, "GameData"), "Mods");
+        }
+        CheckStaging(fs.Path.Combine(missing, "Redux"), "Config", "BundleConversion");
+        CheckStaging(fs.Path.Combine(missing, CONFIG));
+        CheckStaging(fs.Path.Combine(missing, BUNDLE_CONVERSION));
+        foreach (string folder in ModFolders)
+            CheckStaging(fs.Path.Combine(missing, folder));
+
+        // InstallationStateService already checked the directory budget and excluded managed archives.
+        using var archive = zip.OpenRead(fs.Path.Combine(root, "uninstall.zip"));
+        bool game = false, assembly = false;
+        var entries = archive.Entries;
+        foreach (var entry in entries)
+        {
+            string relative = entry.FullName.Replace('\\', '/');
+            string name = StockBaselineManifest.NormalizePath(relative.TrimEnd('/'));
+            int type = (entry.ExternalAttributes >> 16) & 0xF000;
+            if ((entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
+                (type != 0 && type != (relative.EndsWith('/') ? 0x4000 : 0x8000)) ||
+                name.Equals(UNINSTALL_TEMP, StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith(UNINSTALL_TEMP + "/", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("uninstall.zip", StringComparison.OrdinalIgnoreCase))
+                throw UnsafeInterruptedRestore();
+            if (entry.Length == 0 || relative.EndsWith('/') || (entry.ExternalAttributes & (int)FileAttributes.Directory) != 0)
+                continue;
+            game |= name == Ksp2Install.KSP2_EXE_NAME;
+            assembly |= name == "KSP2_x64_Data/Managed/Assembly-CSharp.dll";
+        }
+        if (!game || !assembly) throw UnsafeInterruptedRestore();
+        _ = ModFoldersToPreserve(fs, root, entries);
+
+        // A repatch may also have parked the journal. The normal bundle revert needs it in place.
+        string journal = fs.Path.Combine(root, UNINSTALL_TEMP, BUNDLE_CONVERSION);
+        if (fs.Directory.Exists(journal))
+        {
+            fs.Directory.CreateDirectory(fs.Path.Combine(root, "Redux"));
+            fs.Directory.Move(journal, fs.Path.Combine(root, BUNDLE_CONVERSION));
+        }
+
+        void CheckStaging(string path, params string[] allowed)
+        {
+            if (!fs.Directory.Exists(path)) return;
+            foreach (var item in fs.DirectoryInfo.New(path).EnumerateFileSystemInfos())
+            {
+                RejectLink(item);
+                if (item is not IDirectoryInfo || !allowed.Contains(item.Name, PathComparer(fs)))
+                    throw UnsafeInterruptedRestore();
+            }
+        }
+    }
 
     // Paths (relative to the install dir) that are always deleted during a restore, even if they
     // fall under an IgnoredDirectories subtree. Used for Redux-produced artifacts that live inside
     // otherwise-ignored stock folders (e.g. baked subscenes under StreamingAssets).
     public List<string> PurgeOnRestore =>
-    [
-        fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets", "EntityScenes"),
-        // The player build's linked addressables: its copy of the game catalog and its build manifest.
-        fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets", "ReduxSDK")
-    ];
+        [.. StreamingPurge.Select(name => fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets", name))];
 
+    internal static void RejectLink(IFileSystemInfo item)
+    {
+        if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"The launcher cannot back up or restore a linked file or directory: '{item.FullName}'.");
+    }
+
+    // Check before moving settings or deleting any files. The staging folder participates in recovery.
+    // Only the two Redux-owned subtrees in StreamingAssets participate in a normal legacy restore.
+    internal static void ValidateRestoreTree(IFileSystem fs, string directory, string initialPrefix = "")
+    {
+        string streaming = fs.Path.Combine("KSP2_x64_Data", "StreamingAssets");
+        var comparer = PathComparer(fs);
+        Visit(fs.DirectoryInfo.New(directory), initialPrefix);
+
+        void Visit(IDirectoryInfo folder, string prefix)
+        {
+            RejectLink(folder);
+            foreach (var item in folder.EnumerateFileSystemInfos())
+            {
+                if (comparer.Equals(prefix, streaming) && !StreamingPurge.Contains(item.Name, comparer))
+                    continue;
+                if (item is IDirectoryInfo child)
+                {
+                    string path = fs.Path.Combine(prefix, child.Name);
+                    if (!ModFolders.Contains(path.Replace('\\', '/'), comparer))
+                        Visit(child, path);
+                }
+                else
+                    RejectLink(item);
+            }
+        }
+    }
 
     public void RecursivelyCreateCache(string directory)
     {
         installationStateService.EnsureLegacyMutationAllowed(directory);
-        if (fileSystem.File.Exists(fileSystem.Path.Combine(directory, "uninstall.zip")))
-        {
-            fileSystem.File.Delete(fileSystem.Path.Combine(directory, "uninstall.zip"));
-        }
-
         var tempFile = fileSystem.Path.Combine(fileSystem.Path.GetTempPath(), $"uninstall-{Guid.CreateVersion7()}.zip");
         try
         {
@@ -54,7 +236,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 }
             }
 
-            fileSystem.File.Move(tempFile, fileSystem.Path.Combine(directory, "uninstall.zip"));
+            // Preserve the last good backup if a link or read error stops the new snapshot.
+            fileSystem.File.Move(tempFile, fileSystem.Path.Combine(directory, "uninstall.zip"), overwrite: true);
         }
         catch
         {
@@ -67,13 +250,15 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     public void AddFolder(IZipArchive archive, string directory, string prefix)
     {
-        if (IgnoredDirectories.Contains(prefix))
+        if (IsIgnored(fileSystem, prefix, IgnoredDirectories))
         {
             return;
         }
         var dir = fileSystem.DirectoryInfo.New(directory);
+        RejectLink(dir);
         foreach (var file in dir.GetFiles())
         {
+            RejectLink(file);
             if (file.Name == "uninstall.zip" && prefix == "") continue;
             archive.CreateEntryFromFile(file.FullName, fileSystem.Path.Combine(prefix, file.Name));
         }
@@ -92,102 +277,152 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             throw new CacheRestoreException(directory, "uninstall.zip");
         }
 
-        string[] keep = isForRepatch ? [.. SavedDirectories] : keepConfig ? ["Redux/Config"] : [];
+        ValidateRestoreTree(fileSystem, directory);
+        string[] keep = isForRepatch ? [.. SavedDirectories] : keepConfig ? [CONFIG] : [];
+        string[] mods;
+        string temp = fileSystem.Path.Combine(directory, UNINSTALL_TEMP);
+        string missing = fileSystem.Path.Combine(temp, "Missing");
         using (var zipFile = zipFileService.OpenRead(fileSystem.Path.Combine(directory, "uninstall.zip")))
         {
             // The game folder is emptied before the snapshot is extracted, so a damaged entry found mid-extract would
             // leave it half restored. Reading every entry through first checks each one's CRC while nothing is touched.
-            foreach (var entry in zipFile.Entries)
+            var entries = zipFile.Entries;
+            foreach (var entry in entries)
             {
+                ValidateArchiveDestination(directory, entry.FullName);
                 using var stream = entry.Open();
                 stream.CopyTo(Stream.Null);
             }
 
-            // A repatch retry keeps directories already back in use. During migration the live
-            // config may have just been extracted from the old snapshot, so prefer the parked copy.
-            var leftoverTemp = fileSystem.Path.Combine(directory, "UninstallTemp");
-            if (fileSystem.Directory.Exists(leftoverTemp))
+            mods = ModFoldersToPreserve(fileSystem, directory, entries);
+            keep = [.. keep, .. mods];
+
+            if (fileSystem.Directory.Exists(temp))
+                RestoreSavedDirectories();
+
+            try
             {
-                foreach (var dir in SavedDirectories)
+                if (keep.Length != 0)
+                    ParkSavedDirectories();
+
+                foreach (var relative in PurgeOnRestore)
                 {
-                    var leftover = fileSystem.Path.Combine(leftoverTemp, dir);
-                    var live = fileSystem.Path.Combine(directory, dir);
-                    if (fileSystem.Directory.Exists(leftover) && (!fileSystem.Directory.Exists(live) || (keepConfig && dir == "Redux/Config")))
+                    var full = fileSystem.Path.Combine(directory, relative);
+                    if (fileSystem.Directory.Exists(full))
                     {
-                        RestoreSavedDirectory(leftover, live);
+                        fileSystem.Directory.Delete(full, true);
+                    }
+                    else if (fileSystem.File.Exists(full))
+                    {
+                        fileSystem.File.Delete(full);
                     }
                 }
-                fileSystem.Directory.Delete(leftoverTemp, true);
-            }
 
-            if (keep.Length != 0)
+                ClearOutFolder(directory);
+                zipFileService.ExtractToDirectory(zipFile, directory, true);
+            }
+            finally
             {
-                fileSystem.Directory.CreateDirectory(fileSystem.Path.Combine(directory, "UninstallTemp"));
-                foreach (var dir in keep)
-                {
-                    if (fileSystem.Directory.Exists(fileSystem.Path.Combine(directory, dir)))
-                    {
-                        var parentDirectory = fileSystem.DirectoryInfo.New(fileSystem.Path.Combine(directory, "UninstallTemp", dir)).Parent!;
-                        if (!parentDirectory.Exists)
-                        {
-                            parentDirectory.Create();
-                        }
-                        fileSystem.Directory.Move(fileSystem.Path.Combine(directory, dir), fileSystem.Path.Combine(directory, "UninstallTemp", dir));
-                    }
-                }
+                // Recover before the install plan retries, even when ZIP extraction itself failed.
+                if (keep.Length != 0 && fileSystem.Directory.Exists(temp))
+                    RestoreSavedDirectories();
             }
-
-            foreach (var relative in PurgeOnRestore)
-            {
-                var full = fileSystem.Path.Combine(directory, relative);
-                if (fileSystem.Directory.Exists(full))
-                {
-                    fileSystem.Directory.Delete(full, true);
-                }
-                else if (fileSystem.File.Exists(full))
-                {
-                    fileSystem.File.Delete(full);
-                }
-            }
-
-            ClearOutFolder(directory);
-
-            zipFileService.ExtractToDirectory(zipFile, directory, true);
         }
-        
-        if (keep.Length != 0)
-        {
-            foreach (string dir in keep)
-            {
-                string saved = fileSystem.Path.Combine(directory, "UninstallTemp", dir);
-                if (fileSystem.Directory.Exists(saved))
-                    RestoreSavedDirectory(saved, fileSystem.Path.Combine(directory, dir));
-            }
-            fileSystem.Directory.Delete(fileSystem.Path.Combine(directory, "UninstallTemp"), true);
-        }
+
         if (!isForRepatch)
             fileSystem.File.Delete(fileSystem.Path.Combine(directory, "uninstall.zip"));
+
+        void ParkSavedDirectories()
+        {
+            // Even an empty Missing directory identifies this restore on rollback or restart.
+            // A player who deleted a whole folder must not get the copy from the ZIP back.
+            fileSystem.Directory.CreateDirectory(missing);
+            foreach (string dir in keep)
+            {
+                string live = fileSystem.Path.Combine(directory, dir);
+                if (!fileSystem.Directory.Exists(live))
+                {
+                    fileSystem.Directory.CreateDirectory(fileSystem.Path.Combine(missing, dir));
+                    continue;
+                }
+                string saved = fileSystem.Path.Combine(temp, dir);
+                fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(saved)!);
+                fileSystem.Directory.Move(live, saved);
+            }
+        }
+
+        void RestoreSavedDirectories()
+        {
+            bool recorded = fileSystem.Directory.Exists(missing);
+            // Keep the Config marker discoverable if a locked mod prevents recovery.
+            foreach (string dir in mods.Concat(SavedDirectories))
+            {
+                string saved = fileSystem.Path.Combine(temp, dir);
+                string live = fileSystem.Path.Combine(directory, dir);
+                bool parked = fileSystem.Directory.Exists(saved);
+                if (!parked && !fileSystem.Directory.Exists(fileSystem.Path.Combine(missing, dir)))
+                    continue;
+
+                // The live directory may contain stale data extracted before a crash. Only
+                // unmarked leftovers from older repatches defer to a directory already in use.
+                if (fileSystem.Directory.Exists(live))
+                {
+                    if (!recorded && !(keepConfig && dir == CONFIG))
+                        continue;
+                    fileSystem.Directory.Delete(live, true);
+                }
+                if (parked)
+                {
+                    fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(live)!);
+                    fileSystem.Directory.Move(saved, live);
+                }
+            }
+            fileSystem.Directory.Delete(temp, true);
+        }
     }
 
-    // Restore the whole settings directory so files the player deleted stay deleted.
-    private void RestoreSavedDirectory(string saved, string live)
+    private void ValidateArchiveDestination(string directory, string name)
     {
-        fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(live)!);
-        if (fileSystem.Directory.Exists(live))
-            fileSystem.Directory.Delete(live, true);
-        fileSystem.Directory.Move(saved, live);
+        // A snapshot must not address the parked settings, even after path normalization.
+        string[] parts = name.Split('/', '\\');
+        string root = parts[0].TrimEnd(' ', '.');
+        if (fileSystem.Path.IsPathRooted(name) || parts.Any(part => part is "." or "..") ||
+            (fileSystem.Path.DirectorySeparatorChar == '\\' && parts.Any(part => part.EndsWith('.') || part.EndsWith(' '))) ||
+            root.Equals(UNINSTALL_TEMP, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The uninstall snapshot contains an ambiguous or reserved path.");
+
+        // An older ZIP may write into a subtree the normal restore walk leaves alone.
+        if (!root.Equals("mods", StringComparison.OrdinalIgnoreCase) &&
+            !(parts.Length > 1 && parts[1].Equals("Mods", StringComparison.OrdinalIgnoreCase)) &&
+            !(parts.Length > 1 && root.Equals("KSP2_x64_Data", StringComparison.OrdinalIgnoreCase) &&
+              parts[1].TrimEnd(' ', '.').Equals("StreamingAssets", StringComparison.OrdinalIgnoreCase)))
+            return;
+        foreach (string part in parts)
+        {
+            directory = fileSystem.Path.Combine(directory, part);
+            if (fileSystem.Directory.Exists(directory))
+                RejectLink(fileSystem.DirectoryInfo.New(directory));
+            else
+            {
+                if (fileSystem.File.Exists(directory))
+                    RejectLink(fileSystem.FileInfo.New(directory));
+                break;
+            }
+        }
     }
 
     private bool ClearOutFolder(string dir, string prefix="")
     {
-        if (IgnoredDirectories.Contains(prefix))
+        if (IsIgnored(fileSystem, prefix, IgnoredDirectories))
         {
             return false;
         }
 
         var info = fileSystem.DirectoryInfo.New(dir);
+        RejectLink(info);
         foreach (var file in info.GetFiles())
         {
+            RejectLink(file);
             if (file.Name == "uninstall.zip" && prefix == "") continue;
             // Windows refuses to delete a read-only file.
             file.IsReadOnly = false;

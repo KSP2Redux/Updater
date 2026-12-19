@@ -1,4 +1,5 @@
 using System.IO.Abstractions;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -6,10 +7,12 @@ using System.Text;
 using System.Text.Json;
 using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Models;
+using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
@@ -22,6 +25,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Testably.Abstractions;
 using Testably.Abstractions.Testing;
+using Storefront = Ksp2Redux.Tools.Launcher.Models.Distribution;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
@@ -178,14 +182,17 @@ public partial class FullSourcePreparationServiceTest
         }
     }
 
-    [Test]
-    public async Task MissingRepairInputsRequestStockAndRetryVerifiesSelectedFolder()
+    [TestCase(null)]
+    [TestCase(@"C:\")]
+    [TestCase(@"\\server\share\original")]
+    [TestCase(@"Z:\disconnected\stock")]
+    public async Task MissingRepairInputsRequestStockAndRetryVerifiesSelectedFolder(string? invalidSource)
     {
         var fixture = Create();
         fixture.Entry.KeepStockBackup = false;
         var definition = new FullSourceBaselineDefinition(fixture.Stock.ToJson(), []);
         fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, BUNDLE));
-        fixture.Entry.StockSourceFolder = fixture.Install;
+        fixture.Entry.StockSourceFolder = invalidSource ?? fixture.Install;
         var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id));
         Assert.That(failure.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
@@ -193,6 +200,146 @@ public partial class FullSourcePreparationServiceTest
         var source = await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id);
         Assert.That(source.Root, Is.EqualTo(fixture.StockRoot));
         fixture.Steam.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task InvalidSavedFolderDoesNotBlockACompleteVerifiedCache()
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        var definition = new FullSourceBaselineDefinition(fixture.Stock.ToJson(), []);
+        var cached = await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, BUNDLE));
+        fixture.Entry.StockSourceFolder = @"C:\";
+
+        var recovered = await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id);
+        Assert.That(recovered.Root, Is.EqualTo(cached.Root));
+        fixture.Steam.VerifyNoOtherCalls();
+    }
+
+    [TestCase(Storefront.Epic)]
+    [TestCase(Storefront.Portable)]
+    [TestCase(Storefront.Steam)]
+    public async Task MissingOriginalStockOnlyOffersACompatibleDownload(Storefront storefront)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        using var input = InstallPlanService.OpenEmbeddedPrepatch(storefront == Storefront.Epic ? "Epic" : "Steam");
+        using var zip = new ZipFileService(fixture.Fs).NewArchive(input, ZipArchiveMode.Read, true);
+        using var metadata = zip.GetEntry("manifest.json")!.Open();
+        var executable = JsonSerializer.Deserialize<PatchManifest>(metadata)!.Operations
+            .Single(operation => operation.FileName == Ksp2Install.KSP2_EXE_NAME);
+        var hash = storefront == Storefront.Portable ? executable.FinalHash : executable.OriginalHash;
+        var contract = new StockBaselineManifest("fixture", "original",
+            [new StockBaselineFile(Ksp2Install.KSP2_EXE_NAME, 10, Convert.ToHexString(hash!))]);
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await fixture.Preparation.SelectBaselineAsync(
+            [new FullSourceBaselineDefinition(contract.ToJson(), [])], CancellationToken.None, installationId: fixture.Entry.Id));
+        Assert.That(failure.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        Assert.That(failure.Message, Does.Contain(storefront.ToString()).IgnoreCase);
+        Assert.That(failure.Message.Contains("Steam"), Is.EqualTo(storefront == Storefront.Steam));
+        Assert.That(failure.Data["StockFolderOnly"] is true, Is.EqualTo(storefront != Storefront.Steam));
+        fixture.Steam.VerifyNoOtherCalls();
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task ColdRepair_UsesChosenStorefrontWhenTheInstalledExecutableCannotSupplyItsLength(bool pending)
+    {
+        var fixture = Create();
+        var fs = fixture.Fs;
+        var profile = fixture.Entry;
+        profile.KeepStockBackup = false;
+        if (pending)
+            fs.File.Delete(profile.ExePath);
+        else
+            fs.File.WriteAllText(profile.ExePath, "different Omni executable");
+
+        // The publisher lists Steam. Only the separate Epic folder has the original Epic length.
+        const string exe = Ksp2Install.KSP2_EXE_NAME;
+        byte[] epic = "epic original"u8.ToArray();
+        byte[] epicPlugin = "epic plugin"u8.ToArray();
+        byte[] portable = "normalized"u8.ToArray();
+        byte[] steam = fs.File.ReadAllBytes(At(fs, fixture.StockRoot, exe));
+        var prepatch = new StockBaselineManifest("common", "fixture", fixture.Stock.Files.Select(file =>
+            file.Path == exe ? file with { Sha256 = Digest(portable), Length = portable.Length } : file), fixture.Stock.Directories);
+        var resources = new Dictionary<string, string>();
+        foreach (string store in new[] { "Steam", "Epic", "Portable" })
+        {
+            using Stream package = InstallPlanService.OpenEmbeddedPrepatch(store);
+            resources[store] = Convert.ToHexString(SHA256.HashData(package));
+        }
+        var descriptor = fixture.Patch.FullSource! with
+        {
+            PrepatchResources = resources, PrepatchManifest = prepatch.ToJson(), PrepatchManifestSha256 = Digest(prepatch.ToJson())
+        };
+
+        // Supply small test file hashes for the two embedded storefront packages.
+        var zip = new Mock<IZipFileService>();
+        zip.Setup(service => service.NewArchive(It.IsAny<Stream>(), ZipArchiveMode.Read, true)).Returns(
+            (Stream input, ZipArchiveMode _, bool _) =>
+            {
+                string digest = Convert.ToHexString(SHA256.HashData(input));
+                var manifest = new PatchManifest();
+                if (digest != resources["Portable"])
+                    manifest.Operations.Add(new PatchOperation
+                    {
+                        Action = PatchOperation.PatchAction.Patch, FileName = exe,
+                        OriginalHash = SHA256.HashData(digest == resources["Steam"] ? steam : epic),
+                        FinalHash = SHA256.HashData(portable)
+                    });
+                if (digest == resources["Epic"])
+                    manifest.Operations.Add(new PatchOperation
+                    {
+                        Action = PatchOperation.PatchAction.Patch, FileName = SHARED,
+                        OriginalHash = SHA256.HashData(epicPlugin)
+                    });
+                byte[] json = JsonSerializer.SerializeToUtf8Bytes(manifest);
+                var metadata = new Mock<IZipArchiveEntry>();
+                metadata.SetupGet(entry => entry.Length).Returns(json.Length);
+                metadata.Setup(entry => entry.Open()).Returns(() => new MemoryStream(json));
+                return Mock.Of<IZipArchive>(archive => archive.GetEntry("manifest.json") == metadata.Object);
+            });
+        var preparation = new FullSourcePreparationService(fs, fixture.Configuration.Object, fixture.Provider,
+            fixture.Downloads, () => fixture.Steam.Object, zip.Object, fixture.Space.Object, fixture.Os.Object, _ => { });
+        Task<(FullSourcePreparationService.RecipeSource Source, string Distribution)> SelectAsync() =>
+            preparation.SelectPrepatchOriginalAsync(descriptor, prepatch, null, CancellationToken.None, installationId: profile.Id);
+        void Choose(string path)
+        {
+            if (pending)
+                profile.PendingStockSourceFolder = path;
+            else
+                profile.StockSourceFolder = path;
+        }
+
+        string linked = At(fs, fixture.Root, "linked");
+        fs.Directory.CreateSymbolicLink(linked, fixture.StockRoot);
+        fs.File.WriteAllBytes(At(fs, fixture.StockRoot, exe), epic);
+        fs.File.WriteAllBytes(At(fs, fixture.StockRoot, SHARED), epicPlugin);
+        Choose(linked);
+        var refused = await Assert.ThrowsAsync<InvalidDataException>(() => SelectAsync());
+        Assert.That(refused.Data["MissingStockSource"], Is.EqualTo(profile.Id));
+        Choose(fixture.StockRoot);
+        fs.File.WriteAllBytes(At(fs, fixture.StockRoot, exe), new byte[epic.Length]);
+        var mismatch = await Assert.ThrowsAsync<InvalidDataException>(() => SelectAsync());
+        Assert.That(mismatch.Data["MissingStockSource"], Is.EqualTo(profile.Id));
+        fs.File.WriteAllBytes(At(fs, fixture.StockRoot, exe), epic);
+        var (source, distribution) = await SelectAsync();
+        Assert.That(distribution, Is.EqualTo("Epic"));
+        Assert.That(source.Root, Is.EqualTo(fixture.StockRoot));
+        Assert.That(source.Contract.Files.Single(file => file.Path == exe).Sha256, Is.EqualTo(Digest(epic)));
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, "uninstall.zip")), Is.False);
+
+        // A linked directory in another profile must not prevent recovery from a healthy donor.
+        profile.PendingStockSourceFolder = null;
+        profile.StockSourceFolder = null;
+        fs.File.WriteAllBytes(profile.ExePath, steam);
+        string donor = At(fs, fixture.Root, "other");
+        Put(fs, donor, exe, epic);
+        fs.Directory.CreateSymbolicLink(At(fs, donor, "KSP2_x64_Data"), At(fs, fixture.StockRoot, "KSP2_x64_Data"));
+        fixture.Config.Ksp2Installs.Add(new Ksp2InstallEntry { ExePath = At(fs, donor, exe) });
+        var (_, recovered) = await SelectAsync();
+        Assert.That(recovered, Is.EqualTo("Steam"));
     }
 
     private static Fixture Create(IFileSystem? fileSystem = null, string root = @"C:\preparation-fixture", string? storage = null,

@@ -158,7 +158,7 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         var entry = launcherConfigService.Config.Ksp2Installs.FirstOrDefault(e => e.Id == id);
         if (entry is null) return;
 
-        using var lease = fullSource?.AcquireProfileChangeLease(id);
+        using var lease = fullSource?.AcquireProfileChangeLease(id, removing: true);
         var wasActive = launcherConfigService.Config.ActiveKsp2InstallId == id;
         ChangeProfileRoots(() => launcherConfigService.Config.Ksp2Installs.Remove(entry));
 
@@ -206,7 +206,9 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         if (!stableHasReleases) return;
         if (ActiveEntry is not { } entry) return;
 
-        var switched = entry.ReleaseChannel == "beta";
+        // A snapshot installed through the CLI may precede the first GUI run.
+        var switched = entry.ReleaseChannel == "beta" && Ksp2?.HasManagedCatalog != true &&
+            Ksp2?.Distribution != Distribution.Redux;
         if (switched) entry.ReleaseChannel = "stable";
         launcherConfigService.Config.AutoSwitchedToStable = true;
         launcherConfigService.Save();

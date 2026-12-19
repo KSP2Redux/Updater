@@ -642,6 +642,58 @@ public class LegacyInstallationBoundaryTest
         AssertUnchanged(fileSystem, before);
     }
 
+    [Test]
+    [Platform("Win,Linux")]
+    public async Task InterruptedLegacyRestore_NativeSnapshotRestoresTheGameOnlyAtItsConfiguredRoot()
+    {
+        var fs = new RealFileSystem();
+        var zip = new ZipFileService(fs);
+        var state = new InstallationStateService(fs, zip);
+        var cache = new CacheService(fs, zip, state);
+        string temp = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-interrupted-{Guid.NewGuid():N}");
+        string root = fs.Path.Combine(temp, "game");
+        string storage = fs.Path.Combine(temp, "storage");
+        var entry = new Ksp2InstallEntry { ExePath = fs.Path.Combine(root, Ksp2Install.KSP2_EXE_NAME) };
+        var config = new LauncherConfig { Ksp2Installs = [entry], ActiveKsp2InstallId = entry.Id };
+        var configuration = Mock.Of<ILauncherConfigService>(s => s.Config == config && s.GetLocalStorageDirectory() == storage);
+        var environment = new MockEnvironmentProvider { ProcessPath = fs.Path.Combine(temp, "launcher.exe") };
+        var disk = Mock.Of<IDiskSpaceService>(s => s.GetAvailableFreeSpace(It.IsAny<string>()) == long.MaxValue);
+        var downloads = new PatchDownloadService(fs, Mock.Of<IManifestReleasesFeedProviderService>(), Mock.Of<ILogService>(), disk);
+        var service = new InstallPlanService(fs, cache, environment, Mock.Of<IAssemblyService>(),
+            Mock.Of<IModuleDefinitionService>(), zip, disk, downloads, configuration, state);
+        fs.Directory.CreateDirectory(storage);
+        try
+        {
+            string managed = fs.Path.Combine(root, "KSP2_x64_Data", "Managed");
+            string streaming = fs.Path.Combine(root, "KSP2_x64_Data", "StreamingAssets");
+            fs.Directory.CreateDirectory(managed);
+            fs.Directory.CreateDirectory(streaming);
+            fs.File.WriteAllText(entry.ExePath, "original");
+            fs.File.WriteAllText(fs.Path.Combine(managed, "Assembly-CSharp.dll"), "original code");
+            cache.RecursivelyCreateCache(root);
+            string parked = fs.Path.Combine(root, "UninstallTemp", "Redux", "Config");
+            fs.Directory.CreateDirectory(parked);
+            fs.File.WriteAllText(fs.Path.Combine(parked, "settings.json"), "current");
+            fs.File.Delete(entry.ExePath);
+            fs.Directory.Delete(managed, true);
+
+            var plan = new InstallPlan();
+            plan.Uninstall(interruptedInstallationId: entry.Id);
+            Task Restore(string target) => service.ApplyToFolder(plan, target, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+            await Assert.ThrowsAsync<InvalidDataException>(() => Restore(storage));
+            await Restore(root);
+
+            Assert.That(fs.File.ReadAllText(entry.ExePath), Is.EqualTo("original"));
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(managed, "Assembly-CSharp.dll")), Is.EqualTo("original code"));
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(root, "Redux", "Config", "settings.json")), Is.EqualTo("current"));
+            Assert.That(fs.File.Exists(fs.Path.Combine(root, "uninstall.zip")), Is.False);
+        }
+        finally
+        {
+            fs.Directory.Delete(temp, true);
+        }
+    }
+
     /// <summary>
     /// Ordinary legacy snapshot creation and restore still operate without new evidence.
     /// </summary>

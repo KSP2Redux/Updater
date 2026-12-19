@@ -18,6 +18,7 @@ using Ksp2Redux.Tools.Launcher.Views.Settings;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using MsBox.Avalonia.Enums;
+using Storefront = Ksp2Redux.Tools.Launcher.Models.Distribution;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
@@ -78,9 +79,10 @@ public partial class FullSourcePreparationServiceTest
     {
         var folders = new Mock<ISteamDialogService>();
         bool download = choice == ButtonResult.No;
-        folders.Setup(dialog => dialog.PickStockSourceAsync(download)).ReturnsAsync("chosen-stock");
         var (fixture, home, _, _, messages, plans, _) = await RepairControlsAsync(true, folders.Object, legacyTarget);
-        messages.Setup(service => service.ShowStockSourceChoiceAsOwnedAsync()).ReturnsAsync(choice);
+        folders.Setup(dialog => dialog.PickStockSourceAsync(download)).ReturnsAsync(fixture.StockRoot + @"\");
+        messages.SetupSequence(service => service.ShowStockSourceChoiceAsOwnedAsync())
+            .ReturnsAsync(choice).ReturnsAsync(ButtonResult.Cancel);
         if (legacyTarget)
             await home.UpdateRedux();
         else
@@ -93,16 +95,62 @@ public partial class FullSourcePreparationServiceTest
             return;
         }
         folders.Verify(dialog => dialog.PickStockSourceAsync(download), Times.Once);
-        Assert.That(fixture.Entry.StockSourceFolder, Is.EqualTo("chosen-stock"));
+        Assert.That(fixture.Entry.StockSourceFolder, Is.EqualTo(fixture.StockRoot));
         Assert.That(plans.Count, Is.EqualTo(2));
         Assert.That(plans[0], Is.SameAs(plans[1]));
         Assert.That(plans[0].RestoreManagedStock, Is.EqualTo(legacyTarget));
         Assert.That(plans[0].IsFullSourceRepair, Is.EqualTo(!legacyTarget));
     }
 
+    [AvaloniaTest]
+    public async Task RepairRejectsAnInvalidSelectionBeforeRetryingAndPreservesPreviousSourceOnCancel()
+    {
+        var folders = new Mock<ISteamDialogService>();
+        var (fixture, home, _, _, messages, plans, _) = await RepairControlsAsync(true, folders.Object);
+        fixture.Entry.StockSourceFolder = fixture.StockRoot;
+        messages.SetupSequence(service => service.ShowStockSourceChoiceAsOwnedAsync())
+            .ReturnsAsync(ButtonResult.Yes).ReturnsAsync(ButtonResult.Cancel);
+        folders.Setup(dialog => dialog.PickStockSourceAsync(false)).ReturnsAsync(@"C:\");
+
+        await home.RepairReduxCommand.ExecuteAsync(null);
+        Assert.That(plans, Has.Count.EqualTo(1));
+        Assert.That(fixture.Entry.StockSourceFolder, Is.EqualTo(fixture.StockRoot));
+        messages.Verify(service => service.ShowStockSourceChoiceAsOwnedAsync(), Times.Exactly(2));
+    }
+
+    [AvaloniaTest]
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RestoreOnlySavesAStockFolderAfterTheCoordinatorAcceptsIt(bool cancel)
+    {
+        var folders = new Mock<ISteamDialogService>();
+        var (fixture, home, _, _, messages, plans, _) = await RepairControlsAsync(true, folders.Object, restoreStock: true);
+        string wrong = At(fixture.Fs, fixture.Root, "frozen-target");
+        folders.SetupSequence(dialog => dialog.PickStockSourceAsync(false)).ReturnsAsync(wrong).ReturnsAsync(fixture.StockRoot);
+        var savedAtPrompt = new List<string?>();
+        messages.Setup(service => service.ShowStockSourceChoiceAsOwnedAsync(It.Is<string?>(text => text != null && !text.Contains("Steam"))))
+            .ReturnsAsync(() =>
+            {
+                savedAtPrompt.Add(fixture.Entry.StockSourceFolder);
+                return cancel && plans.Count == 2 ? ButtonResult.Cancel : ButtonResult.Yes;
+            });
+
+        await home.UninstallRedux();
+        Assert.That(plans.Count, Is.EqualTo(cancel ? 2 : 3));
+        Assert.That(savedAtPrompt, Is.EqualTo(new string?[] { null, null }));
+        Assert.That(fixture.Entry.StockSourceFolder, Is.EqualTo(cancel ? null : fixture.StockRoot));
+        Assert.That(fixture.Entry.PendingStockSourceFolder, Is.Null);
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.EqualTo(cancel));
+        var installed = fixture.Fs.File.ReadAllBytes(At(fixture.Fs, fixture.Install, BUNDLE));
+        var original = fixture.Fs.File.ReadAllBytes(At(fixture.Fs, fixture.StockRoot, BUNDLE));
+        Assert.That(installed.SequenceEqual(original), Is.EqualTo(!cancel));
+        folders.Verify(dialog => dialog.PickStockSourceAsync(true), Times.Never);
+    }
+
     private static async Task<(Fixture Fixture, HomeTabViewModel Home, SettingsTabViewModel Settings,
         Mock<ITabNavigatorService> Navigator, Mock<IMessageBoxService> Messages, List<InstallPlan> Plans,
-        Mock<IGameProcessService> Processes)> RepairControlsAsync(bool installedAvailable, ISteamDialogService? stockDialog = null, bool legacyTarget = false)
+        Mock<IGameProcessService> Processes)> RepairControlsAsync(bool installedAvailable, ISteamDialogService? stockDialog = null,
+            bool legacyTarget = false, bool restoreStock = false)
     {
         Fixture fixture = Create();
         fixture.Entry.KeepStockBackup = stockDialog is null;
@@ -133,8 +181,10 @@ public partial class FullSourcePreparationServiceTest
                 It.IsAny<Action<long, long>>(), It.IsAny<Action<int, int>>(), It.IsAny<CancellationToken>(), It.IsAny<Action<InstallPhaseProgress>?>()))
             .Callback((InstallPlan plan, string _, Action<LogMessage> _, Action<long, long> _, Action<int, int> _, CancellationToken _, Action<InstallPhaseProgress>? _) =>
                 applied.Add(plan))
-            .Returns(() => stockDialog is not null && applied.Count == 1
-                ? Task.FromException(FullSourcePreparationService.MissingStockSource(fixture.Entry.Id)) : Task.CompletedTask);
+            .Returns(() => restoreStock
+                ? coordinator.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install)
+                : stockDialog is not null && applied.Count == 1
+                ? Task.FromException(FullSourcePreparationService.MissingStockSource(fixture.Entry.Id, Storefront.Steam)) : Task.CompletedTask);
         var messages = new Mock<IMessageBoxService>();
         var processes = new Mock<IGameProcessService>();
         var navigation = new Mock<ITabNavigatorService>();

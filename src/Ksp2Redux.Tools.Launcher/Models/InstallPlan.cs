@@ -6,7 +6,7 @@ namespace Ksp2Redux.Tools.Launcher.Models;
 public class InstallPlan
 {
     /// <summary>Removes Redux by restoring the uninstall.zip snapshot.</summary>
-    public sealed record UninstallStep(bool KeepConfig = false);
+    public sealed record UninstallStep(bool KeepConfig = false, Guid? InterruptedInstallationId = null);
 
     /// <summary>Restores the uninstall.zip snapshot so the next patch starts from stock.</summary>
     public sealed record RevertToStockStep;
@@ -105,9 +105,9 @@ public class InstallPlan
             throw new InvalidDataException("The selected release changed in the configured feed. Refresh the release list and select it again.");
     }
 
-    public void Uninstall(bool keepConfig = false)
+    public void Uninstall(bool keepConfig = false, Guid? interruptedInstallationId = null)
     {
-        Steps.Insert(0, new UninstallStep(keepConfig));
+        Steps.Insert(0, new UninstallStep(keepConfig || interruptedInstallationId.HasValue, interruptedInstallationId));
     }
 
     public void RevertToStock()

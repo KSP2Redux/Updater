@@ -1,9 +1,11 @@
 using System.IO.Abstractions;
 using System.Text;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
+using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
@@ -36,7 +38,7 @@ public partial class FullSourceInstallationService
         UninstallToStockWithMessagesAsync(installationId, message => log(message.English), ct, expectedInstallRoot);
 
     internal async Task<FullSourceInstallationStatus> UninstallToStockWithMessagesAsync(Guid installationId, Action<LogMessage> log,
-        CancellationToken ct, string expectedInstallRoot)
+        CancellationToken ct, string expectedInstallRoot, Func<StockBaselineManifest, Task>? installLegacy = null)
     {
         EnsureSupported();
         using var qos = InstallQualityOfService.Acquire(_log);
@@ -45,15 +47,106 @@ public partial class FullSourceInstallationService
         Ksp2InstallEntry entry = Entry(installationId, expectedInstallRoot);
         using FileSystemStream lease = Lock(entry);
         EnsureMutationAllowed(entry);
-        Catalog catalog = EnsureReadyLocked(entry) ?? throw new InvalidDataException("The installation has no full-source catalog.");
+        // A retried external restore can supply the original game even when the pinned ZIP is missing.
+        Catalog catalog = EnsureReadyLocked(entry, allowMissingBackup: true)
+            ?? throw new InvalidDataException("The installation has no full-source catalog.");
         if (catalog.Release is not null || catalog.LastResult != InstallTransactionResult.Committed)
         {
             await UninstallLockedAsync(entry, log, ct);
             catalog = ReadPublished(entry);
         }
 
-        return FinishStockHandoffLocked(entry, catalog, log, ct);
+        var status = FinishStockHandoffLocked(entry, catalog, log, ct);
+        // Retiring the catalog enables legacy writes. Keep the launch reservation through patching
+        // and any rollback so a second launcher never sees an intermediate game.
+        if (installLegacy is not null)
+            await installLegacy(Manifest(catalog.Stock));
+        return status;
     }
+
+    private StockBaselineManifest? TryVerifyRestoredStock(Catalog catalog, StockBaselineManifest owned,
+        StockBaselineManifest stock, CancellationToken ct)
+    {
+        string root = catalog.InstallRoot;
+        // Rule out an ordinary Redux install cheaply before prompting for a missing stock source.
+        // A matching file only warrants a full check. It cannot prove the game is stock.
+        var originals = stock.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+        var probe = owned.Files.Where(file => originals.TryGetValue(file.Path, out var original) && file != original)
+            .MinBy(file => file.Length);
+        if (probe is not null)
+        {
+            string path = At(root, probe.Path);
+            var original = originals[probe.Path];
+            if (!Exists(path) || ObserveFile(path, probe.Path, ct, original.UnixMode) != original)
+                return null;
+        }
+        try
+        {
+            VerifyTree(root, stock, ct, managedInstall: true);
+        }
+        catch (Exception failure) when (IsManagedFileMismatch(failure))
+        {
+            return null;
+        }
+
+        // Keep the repair observation within the previous ownership boundary. Shared files are now
+        // stock. Only unchanged Redux additions can enter the transaction for removal.
+        var files = new List<StockBaselineFile>();
+        foreach (StockBaselineFile file in owned.Files)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (originals.TryGetValue(file.Path, out var original))
+            {
+                files.Add(original);
+                continue;
+            }
+            string path = At(root, file.Path);
+            _engine.ValidateControlledPath(path);
+            if (!Exists(path))
+                continue;
+            if (ObserveFile(path, file.Path, ct, file.UnixMode) != file)
+                throw ModifiedReduxFile(path);
+            files.Add(file);
+        }
+
+        string[] directories = owned.Directories.Where(path => _fs.Directory.Exists(At(root, path))).ToArray();
+        return new StockBaselineManifest(stock.BaselineIdentity, stock.Provenance, files, directories,
+            stock.HasUnixMetadata ? directories.ToDictionary(path => path, path =>
+                stock.UnixDirectoryModes.GetValueOrDefault(path, owned.UnixDirectoryModes[path]), StringComparer.Ordinal) : null);
+    }
+
+    // Repair can restore the managed Redux files while leaving original game files alongside them.
+    // Keep those files in place only when they match the original manifest.
+    private string[] VerifyExistingStockPaths(string root, StockBaselineManifest stock, List<string> conflicts, CancellationToken ct)
+    {
+        var files = stock.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+        var listings = _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
+        var verified = new HashSet<string>(StringComparer.Ordinal);
+        using var progress = new FileWorkProgress(new InstallProgressMessage("Verifying files on disk", "Install.Progress.VerifyDiskFiles"),
+            conflicts.Count, conflicts.Sum(path => files.GetValueOrDefault(path)?.Length ?? 0));
+        foreach (string relative in conflicts)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var item = progress.BeginFile();
+            string path = At(root, relative);
+            if (files.TryGetValue(relative, out var file))
+            {
+                if (_fs.File.Exists(path) && ObserveFile(path, relative, ct, file.UnixMode, listings) == file)
+                    verified.Add(relative);
+            }
+            else if (_fs.Directory.Exists(path) && (!stock.HasUnixMetadata ||
+                StockArchive.UnixPermissionsMatch(_fs, path, stock.UnixDirectoryModes[relative])))
+            {
+                verified.Add(relative);
+            }
+            item.Complete(file?.Length ?? 0);
+        }
+        conflicts.RemoveAll(verified.Contains);
+        return verified.ToArray();
+    }
+
+    private static InvalidDataException ModifiedReduxFile(string path) =>
+        Loc.Message("Install.Restore.ModifiedFile", path).ToException(message => new InvalidDataException(message));
 
     private FullSourceInstallationStatus? ResumeStockHandoffLocked(Ksp2InstallEntry entry)
     {
@@ -98,7 +191,7 @@ public partial class FullSourceInstallationService
         if (!_configuration.TrySave())
             throw Loc.Message("Install.Restore.SaveStockSettingsFailed").ToException(message => new IOException(message));
 
-        if (archiveInGame && CanRetirePayloads && RetireCompletedPayloadsLocked(entry, ct))
+        if ((archive is null || archiveInGame) && CanRetirePayloads && RetireCompletedPayloadsLocked(entry, ct))
             catalog = catalog with { RetentionPolicy = RETENTION };
 
         EnsureMutationAllowed(entry);

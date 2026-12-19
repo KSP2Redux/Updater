@@ -84,8 +84,8 @@ https://ksp2redux.org</value>
     <comment>Shown in the about box in place of the version number when it cannot be read.</comment>
   </data>
   <data name="App.AlreadyRunning" xml:space="preserve">
-    <value>KSP2 Redux is already running. Switch to its window, or close it before starting it again.</value>
-    <comment>Shown when the launcher is started while another copy of it is still open, before its window appears.</comment>
+    <value>KSP2 Redux is already running. Switch to the open launcher or wait for the command-line operation to finish, then try again.</value>
+    <comment>Shown before opening a second launcher while the GUI or a command-line writer is active.</comment>
   </data>
   <!-- Main window -->
   <data name="Tab.Home" xml:space="preserve">
@@ -1062,6 +1062,14 @@ You can still try launching or installing, but update checks may be unreliable. 
     <value>KSP2 installation not detected.  Please select a directory containing KSP2 on the settings tab.</value>
     <comment>Tooltip of the disabled big button when no game was found.</comment>
   </data>
+  <data name="Home.Tooltip.InterruptedRestore" xml:space="preserve">
+    <value>Stock restoration was interrupted. Choose Uninstall Redux in Settings to restore the game and keep your preferences, then retry the installation.</value>
+    <comment>Explains how to recover a legacy snapshot when the original executable has not been restored yet.</comment>
+  </data>
+  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
+    <value>The launcher couldn’t verify the original game folder and its backup. Check that you selected the correct installation and keep uninstall.zip and UninstallTemp for recovery.</value>
+    <comment>Shown when the interrupted legacy restore cannot be safely resumed.</comment>
+  </data>
   <data name="Home.Tooltip.VersionUnknown" xml:space="preserve">
     <value>Couldn't detect the installed game version. Verifying game files through Steam/Epic, or reinstalling the game, may fix this.</value>
     <comment>Tooltip of the disabled big button when the game version cannot be read.</comment>
@@ -1719,6 +1727,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Installed release {0} ({1}) is unavailable for repair.</value>
     <comment>{0} is the installed version and {1} is its release channel.</comment>
   </data>
+  <data name="Install.LegacyStillInstalled" xml:space="preserve">
+    <value>The upgrade stopped before uninstalling Redux. Your current installation is unchanged.</value>
+    <comment>Shown when checking the selected release or available space fails before legacy removal.</comment>
+  </data>
+  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
+    <value>Redux was uninstalled to restore the original game. Resolve the reported problem and retry the install.</value>
+    <comment>Shown when preparation fails after a legacy installation has already been removed.</comment>
+  </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <comment>Shown when restored legacy files fail the pinned stock hash check.</comment>
     <value>Redux was uninstalled, but the game does not match the original stock files. Run Steam's Verify integrity of game files or Epic's Verify, then retry. No stock files were downloaded.</value>
@@ -1888,6 +1904,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Preparing the cleanup inventory...</value>
     <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
   </data>
+  <data name="Install.Progress.ManifestRetry" xml:space="preserve">
+    <value>Manifest download interrupted. Retry {0}/{1} in {2}s</value>
+    <comment>Install bar countdown. {0} is the next retry number, {1} the total retries, and {2} the remaining seconds.</comment>
+  </data>
   <data name="Install.Progress.PreparingInstall" xml:space="preserve">
     <value>Preparing the install</value>
     <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
@@ -2004,6 +2024,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>{0} build {1}</value>
     <comment>Release name inside an install log message. {0} is the release channel name and {1} is the build version.</comment>
   </data>
+  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
+    <value>The launcher restored the original game. Select the snapshot again to retry.</value>
+    <comment>Shown when installation of an older release stops after removing Omni.</comment>
+  </data>
+  <data name="Install.Downgrade.Retry" xml:space="preserve">
+    <value>The older release could not be installed. The launcher restored the original game. Resolve the issue and retry. {0}</value>
+    <comment>Shown after a failed downgrade restored stock. {0} contains the reason for the failure.</comment>
+  </data>
   <data name="Install.StockRestoredDiskSpace" xml:space="preserve">
     <value>Stock has been restored. {0}</value>
     <comment>Error when switching to a legacy release runs out of space after the original game was restored. {0} describes the disk-space shortage.</comment>
@@ -2105,8 +2133,8 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Preparation progress before converting files from the original KSP2 game. {0} is the file count.</comment>
   </data>
   <data name="Install.Profile.RestoreStockFirst" xml:space="preserve">
-    <value>Uninstall Redux to restore stock before removing this profile or changing its game folder.</value>
-    <comment>Error when attempting to change or remove a launcher profile that still has Redux installed. Stock means the original KSP2 game.</comment>
+    <value>In Settings, select Uninstall Redux before removing this profile or changing its game folder. If you already restored the original game, this checks the files and finishes the uninstall.</value>
+    <comment>Shown when the launcher still manages this profile. Uninstall Redux is the action name.</comment>
   </data>
   <data name="Install.Progress.CheckingOldReleaseFiles" xml:space="preserve">
     <value>Checking old prepared release files</value>
@@ -2152,6 +2180,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Stock boot settings could not be restored. Retry Uninstall Redux to finish.</value>
     <comment>Error when restoring startup settings for the original KSP2 game. Uninstall Redux is the action name.</comment>
   </data>
+  <data name="Install.Restore.ModifiedFile" xml:space="preserve">
+    <value>A file added by Redux has changed. Move it outside the game folder and retry Uninstall Redux. The file was preserved at {0}.</value>
+    <comment>Uninstall stopped to preserve a modified file. {0} is the full path.</comment>
+  </data>
+  <data name="Install.Restore.VerifiedStock" xml:space="preserve">
+    <value>Verified the original KSP2 files already in place. Finishing the Redux uninstall...</value>
+    <comment>Progress during uninstall after the store restored the original game.</comment>
+  </data>
   <data name="Install.Restore.ReadyForLegacy" xml:space="preserve">
     <value>Stock KSP2 is ready. An older Redux build can now be installed normally.</value>
     <comment>Progress after the original KSP2 game has been restored.</comment>
@@ -2175,6 +2211,22 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.StockSource.Required" xml:space="preserve">
     <value>A matching stock KSP2 folder is required. Choose a stock installation or download it from Steam.</value>
     <comment>Error when the version of the original KSP2 game needed for a release could not be located.</comment>
+  </data>
+  <data name="Install.StockSource.Epic" xml:space="preserve">
+    <value>Choose a separate folder containing the original, unmodified Epic Games version of KSP2 used for this installation.</value>
+    <comment>Recovery prompt when the installation requires the original Epic Games files.</comment>
+  </data>
+  <data name="Install.StockSource.Portable" xml:space="preserve">
+    <value>Choose a separate folder containing the original, unmodified portable version of KSP2 used for this installation.</value>
+    <comment>Recovery prompt when the installation requires the original portable files.</comment>
+  </data>
+  <data name="Install.StockSource.Original" xml:space="preserve">
+    <value>Choose a separate folder containing the same unmodified version of KSP2 from the original store or installer.</value>
+    <comment>Recovery prompt when no compatible download can be identified.</comment>
+  </data>
+  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
+    <value>Choose an existing local folder separate from the installation you’re changing. Drive roots, network shares and linked folders can’t be used.</value>
+    <comment>Error shown before retrying when a selected stock source is unavailable, unsafe or overlaps the target.</comment>
   </data>
   <data name="Install.Update.GenerationChanged" xml:space="preserve">
     <value>The installed generation changed after update preparation. Prepare the release again.</value>
@@ -2200,6 +2252,13 @@ Game folder: {1}
 
 To continue, move the listed items outside the game folder, or manually delete the listed files you no longer need. Then retry.</value>
     <comment>{0} explains which game version was expected. {1} is the install folder. {2} lists paths relative to that folder, one per line.</comment>
+  </data>
+  <data name="Install.Restore.StockConflicts" xml:space="preserve">
+    <value>These items differ from the original game files. The launcher left them in place. Move the listed items outside the game folder, then retry Uninstall Redux.
+
+Game folder: {0}
+{1}</value>
+    <comment>{0} is the install folder. {1} lists conflicting paths relative to that folder, one per line.</comment>
   </data>
   <data name="Install.Error.RetainedFileMismatch" xml:space="preserve">
     <value>Some files configured to be kept are missing or differ from the selected release. Restore the expected copies in the game folder and retry.
