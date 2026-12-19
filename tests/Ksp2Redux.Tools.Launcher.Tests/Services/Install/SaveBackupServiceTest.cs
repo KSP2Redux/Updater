@@ -1,8 +1,14 @@
+using System.IO.Abstractions;
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
+using Ksp2Redux.Tools.Launcher.Services.Mac;
+using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Moq;
 using Testably.Abstractions;
 using Testably.Abstractions.Testing;
@@ -44,6 +50,122 @@ public class SaveBackupServiceTest
     {
         using var zip = new ZipFileService(_fileSystem).NewArchive(_fileSystem.File.OpenRead(backup.Path), ZipArchiveMode.Read, false);
         return zip.Entries.Select(entry => entry.FullName).ToList();
+    }
+
+    private static SaveBackup MakeLegacyBackup(IFileSystem fs, string storage, string data, string content, int age = 1)
+    {
+        string key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(data.ToLowerInvariant())))[..12];
+        string directory = fs.Path.Combine(storage, "save-backups", key);
+        fs.Directory.CreateDirectory(directory);
+        string path = fs.Path.Combine(directory, $"saves-{age}.zip");
+        using (var zip = new ZipFileService(fs).NewArchive(fs.File.Create(path), ZipArchiveMode.Create, false))
+        using (var writer = new StreamWriter(zip.CreateEntry("Saves/save.json").Open()))
+            writer.Write(content);
+        fs.File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddHours(-age));
+        return new SaveBackup(path, fs.File.GetLastWriteTime(path), fs.FileInfo.New(path).Length);
+    }
+
+    [Test, Platform("Linux")]
+    public void NativeLinux_CaseDistinctLibrariesKeepSeparateSavesAndRejectAmbiguousOldBackups()
+    {
+        using var native = new NativeLinuxFixture("-save-prefixes");
+        var fs = native.FileSystem;
+        string storage = fs.Path.Combine(native.Root, "storage");
+        var config = new Mock<ILauncherConfigService>();
+        config.Setup(c => c.GetLocalStorageDirectory()).Returns(storage);
+        var data = new GameDataFolderService(fs, Mock.Of<IEnvironmentProvider>(), new OperatingSystemService(), Mock.Of<IWineRuntimeService>());
+        var service = new SaveBackupService(fs, new ZipFileService(fs), data, _installs.Object, config.Object);
+        Ksp2InstallEntry Profile(string library)
+        {
+            var entry = new Ksp2InstallEntry { ExePath = fs.Path.Combine(native.Root, library, "steamapps/common/KSP2/KSP2_x64.exe") };
+            string saves = fs.Path.Combine(data.Resolve(entry)!, "Saves");
+            fs.Directory.CreateDirectory(saves);
+            fs.File.WriteAllText(fs.Path.Combine(saves, "save.json"), library);
+            return entry;
+        }
+        var first = Profile("Library");
+        var second = Profile("library");
+        _installs.Setup(i => i.Entries).Returns([first, second]);
+        _installs.Setup(i => i.ActiveEntry).Returns(first);
+
+        var secondBackup = service.BackUp(fs.Path.GetDirectoryName(second.ExePath))!;
+        Assert.That(service.List(), Is.Empty);
+        Assert.Throws<InvalidOperationException>(() => service.Restore(secondBackup));
+        var firstBackup = service.BackUp()!;
+        var old = MakeLegacyBackup(fs, storage, data.Resolve(first)!, "ambiguous");
+        Assert.That(service.List(), Is.EqualTo(new[] { firstBackup }));
+        Assert.Throws<InvalidOperationException>(() => service.Restore(old));
+        _installs.Setup(i => i.ActiveEntry).Returns(second);
+        Assert.That(service.List(), Is.EqualTo(new[] { secondBackup }));
+        Assert.Throws<InvalidOperationException>(() => service.Restore(firstBackup));
+        Assert.Throws<InvalidOperationException>(() => service.Restore(old));
+        string save = fs.Path.Combine(data.Resolve(second)!, "Saves/save.json");
+        fs.File.WriteAllText(save, "played more");
+        service.Restore(secondBackup);
+        Assert.That(fs.File.ReadAllText(save), Is.EqualTo("library"));
+        Assert.That(fs.File.Exists(old.Path), Is.True);
+    }
+
+    [TestCase("steam"), TestCase("root"), Platform("Linux")]
+    public void NativeLinux_MigratedSteamLinkKeepsItsOwnLegacyBackupsAcrossRestart(string alias)
+    {
+        using var native = new NativeLinuxFixture($"-save-link-{alias}");
+        var fs = native.FileSystem;
+        string storage = fs.Path.Combine(native.Root, "storage");
+        string steam = fs.Path.Combine(native.Root, ".local/share/Steam");
+        const string common = "steamapps/common/KSP2";
+        string link = fs.Path.Combine(native.Root, ".steam", alias);
+        fs.Directory.CreateDirectory(fs.Path.Combine(steam, common));
+        fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(link)!);
+        fs.Directory.CreateSymbolicLink(link, steam);
+        string manifest = fs.Path.Combine(steam, "steamapps/appmanifest_954850.acf");
+        fs.File.WriteAllText(manifest, "\"installdir\" \"KSP2\"");
+        var previous = new Ksp2InstallEntry { ExePath = fs.Path.Combine(link, common, Ksp2Install.KSP2_EXE_NAME) };
+        fs.File.WriteAllText(previous.ExePath, "old snapshot");
+        fs.Directory.CreateDirectory(storage);
+        fs.File.WriteAllText(fs.Path.Combine(storage, "redux-launcher-config.json"),
+            JsonSerializer.Serialize(new LauncherConfig { Ksp2Installs = [previous], ActiveKsp2InstallId = previous.Id }));
+
+        var environment = new Mock<IEnvironmentProvider>();
+        environment.Setup(e => e.GetFolderPath(Environment.SpecialFolder.UserProfile)).Returns(native.Root);
+        environment.Setup(e => e.GetEnvironmentVariable("KSP2REDUX_LAUNCHER_STORAGE")).Returns(storage);
+        var data = new GameDataFolderService(fs, environment.Object, new OperatingSystemService(), Mock.Of<IWineRuntimeService>());
+        string oldPrefix = data.Resolve(previous)!;
+        var old = MakeLegacyBackup(fs, storage, oldPrefix, "old campaign");
+        var foreign = MakeLegacyBackup(fs, storage, oldPrefix.Replace("/954850/", "/1234/"), "different app");
+        LauncherConfigService Load() => new(fs, environment.Object, Mock.Of<IMessageBoxService>(), Mock.Of<ILogService>());
+        _ = Load();
+        var config = Load();
+        var active = config.Config.Ksp2Installs.Single();
+        _installs.Setup(i => i.Entries).Returns([active]);
+        _installs.Setup(i => i.ActiveEntry).Returns(active);
+        var service = new SaveBackupService(fs, new ZipFileService(fs), data, _installs.Object, config);
+        string currentPrefix = data.Resolve(active)!;
+        Assert.That(currentPrefix, Is.Not.EqualTo(oldPrefix));
+        var physical = MakeLegacyBackup(fs, storage, currentPrefix, "physical", 2);
+        string linked = fs.Path.Combine(fs.Path.GetDirectoryName(physical.Path)!, "saves-linked.zip");
+        fs.File.CreateSymbolicLink(linked, foreign.Path);
+        Assert.That(service.List(), Is.EqualTo(new[] { old, physical }));
+        Assert.Throws<InvalidOperationException>(() => service.Restore(foreign));
+        Assert.Throws<InvalidOperationException>(() => service.Restore(foreign with { Path = linked }));
+        service.Restore(old);
+        string save = fs.Path.Combine(currentPrefix, "Saves/save.json");
+        Assert.That(fs.File.ReadAllText(save), Is.EqualTo("old campaign"));
+        Assert.That(service.BackUp(fs.Path.Combine(native.Root, "unknown")), Is.Null);
+        Assert.That(service.BackUp(fs.Path.GetDirectoryName(active.ExePath)), Is.Not.Null);
+        fs.File.WriteAllText(manifest, "\"installdir\" \"Different game\"");
+        Assert.Throws<InvalidOperationException>(() => service.Restore(old));
+        fs.File.WriteAllText(manifest, "\"installdir\" \"KSP2\"");
+        for (int i = 0; i < 6; i++)
+        {
+            fs.File.WriteAllText(save, $"played {i}");
+            fs.File.SetLastWriteTimeUtc(save, DateTime.UtcNow.AddMinutes(1));
+            Assert.That(service.BackUp(), Is.Not.Null);
+            Assert.That(service.List(), Has.Count.LessThanOrEqualTo(5));
+        }
+        Assert.That(service.List(), Has.Count.EqualTo(5));
+        foreach (var retained in new[] { old, physical, foreign })
+            Assert.That(fs.File.Exists(retained.Path), Is.True, retained.Path);
     }
 
     [Test]

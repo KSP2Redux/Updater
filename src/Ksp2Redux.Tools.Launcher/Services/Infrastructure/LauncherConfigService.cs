@@ -182,10 +182,19 @@ public class LauncherConfigService : ILauncherConfigService
             if (_fileSystem.Path.Exists(_fileSystem.Path.Combine(storage, "full-source-v1", entry.Id.ToString("N"))) ||
                 _fileSystem.Path.Exists(_fileSystem.Path.Combine(_fileSystem.Path.GetDirectoryName(physical)!, ".redux-transaction.active")))
                 continue;
+            entry.PreviousSteamExePath = entry.ExePath;
             entry.ExePath = physical;
             changed = true;
         }
         return changed;
+    }
+
+    public string? GetPreviousSteamExePath(Ksp2InstallEntry entry)
+    {
+        if (entry.PreviousSteamExePath is not { } previous || previous == entry.ExePath)
+            return null;
+        return Ksp2DetectorService.ResolveLinuxSteamAlias(_fileSystem, _environmentProvider, previous, _log) == entry.ExePath
+            ? previous : null;
     }
 
     public static string DeriveDefaultInstallName(string exePath)
