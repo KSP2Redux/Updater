@@ -44,13 +44,14 @@ public partial class StockArchive
     }
 
     /// <summary>
-    /// Check whether two admitted Linux paths are on the same mount for an atomic rename.
+    /// Check whether two admitted Unix paths share a mount and, for owned APFS stages, a group.
     /// </summary>
-    public static bool CanRenameOnLinux(string source, string destinationParent)
+    public static bool CanRenameOnLinux(string source, string destinationParent, bool requireSameGroup = false)
     {
         var first = LinuxIdentity(source);
         var second = LinuxIdentity(destinationParent);
-        return first.Mount == second.Mount && first.DeviceMajor == second.DeviceMajor && first.DeviceMinor == second.DeviceMinor;
+        return first.Mount == second.Mount && first.DeviceMajor == second.DeviceMajor && first.DeviceMinor == second.DeviceMinor &&
+            (!requireSameGroup || !IsMacOS || first.Group == second.Group);
     }
 
     /// <summary>
@@ -217,7 +218,7 @@ public partial class StockArchive
     internal static void LinuxRequireMode(string path, int mode)
     {
         if (!LinuxModeMatches(path, mode))
-            throw new InvalidDataException($"Linux ownership or permissions differ from the contract: '{path}'.");
+            throw new InvalidDataException($"{UnixHostName} ownership or permissions differ from the contract: '{path}'.");
     }
 
     /// <summary>
@@ -230,7 +231,7 @@ public partial class StockArchive
     {
         LinuxStatus status = LinuxIdentity(path);
         if (status.Attributes != 0)
-            throw new InvalidDataException($"Linux inode attributes require a separate metadata contract: '{path}'.");
+            throw new InvalidDataException($"{UnixHostName} inode attributes require a separate metadata contract: '{path}'.");
         int descriptor = LinuxOpen(path, OpenWithoutFollowingLinks);
         if (descriptor < 0)
             throw LinuxFailure("open metadata", path);
@@ -250,11 +251,16 @@ public partial class StockArchive
             }
         }
         finally { _ = LinuxClose(descriptor); }
-        // macOS gives a new file its folder's group, so a mismatch here cannot be repaired by writing again.
-        if (IsMacOS && status.Group != LinuxGroup())
+        if (status.User != LinuxUser())
+            return false;
+        if (status.Group == LinuxGroup())
+            return (status.Mode & 0xfff) == mode;
+        if (!IsMacOS)
+            return false;
+        if (!MacInheritsUserGroup(path, status))
             throw new InvalidDataException(
-                $"macOS installs must be in a folder that has your own group, such as one in your home folder: '{path}'.");
-        return (status.Mode & 0xfff) == mode && status.User == LinuxUser() && status.Group == LinuxGroup();
+                $"macOS installs require your own group or a group you inherit from a folder you own: '{path}'.");
+        return (status.Mode & 0xfff) == mode;
     }
 
     /// <summary>
@@ -372,24 +378,26 @@ public partial class StockArchive
     }
 
     private static IOException LinuxFailure(string operation, string path) =>
-        new($"Linux {operation} failed at '{path}'.", new Win32Exception(Marshal.GetLastWin32Error()));
+        new($"{UnixHostName} {operation} failed at '{path}'.", new Win32Exception(Marshal.GetLastWin32Error()));
 
     private static void ValidateLinuxStatus(LinuxStatus status, string path)
     {
         if ((status.Mask & 0x111f) != 0x111f || (status.Mode & 0xf000) is not (0x4000 or 0x8000) ||
             ((status.Mode & 0xf000) == 0x8000 && status.Links != 1))
-            throw new InvalidDataException($"Linux path type, hard links or required identity fields are unsupported: '{path}'.");
+            throw new InvalidDataException($"{UnixHostName} path type, hard links or required identity fields are unsupported: '{path}'.");
     }
 
     private static void PublishLinuxFile(IFileSystem fileSystem, string source, string destination, bool overwrite)
     {
-        _ = LinuxIdentity(source);
+        LinuxStatus candidate = LinuxIdentity(source);
+        string sourceParent = fileSystem.Path.GetDirectoryName(source)!;
+        string destinationParent = fileSystem.Path.GetDirectoryName(destination)!;
+        if (IsMacOS)
+            ValidateMacPublication(candidate, destination, destinationParent, overwrite, sourceParent == destinationParent);
         const uint renameExclusive = 4;
         if ((IsMacOS ? MacRename(source, destination, overwrite ? 0u : renameExclusive)
                 : LinuxRename(-100, source, -100, destination, overwrite ? 0u : 1u)) != 0)
             throw LinuxFailure("atomic publication", destination);
-        string sourceParent = fileSystem.Path.GetDirectoryName(source)!;
-        string destinationParent = fileSystem.Path.GetDirectoryName(destination)!;
         FlushLinuxDirectory(fileSystem, sourceParent);
         if (sourceParent != destinationParent)
             FlushLinuxDirectory(fileSystem, destinationParent);

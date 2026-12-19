@@ -16,6 +16,8 @@ public partial class StockArchive
     /// </summary>
     public static bool IsNativeUnixHost => RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || IsMacOS;
 
+    private static string UnixHostName => IsMacOS ? "macOS" : "Linux";
+
     // O_RDONLY with O_NOFOLLOW, O_NONBLOCK and O_CLOEXEC, then the same with O_DIRECTORY, in each kernel's numbering.
     private static int OpenWithoutFollowingLinks => IsMacOS ? 0x1000104 : 0xA0800;
     private static int OpenDirectoryWithoutFollowingLinks => IsMacOS ? 0x1100100 : 0xB0000;
@@ -94,6 +96,42 @@ public partial class StockArchive
         finally { _ = LinuxClose(descriptor); }
     }
 
+    // APFS gives new children their parent's group. A user-owned home directory can itself
+    // belong to a supplementary group. Do not accept a separately reassigned file or a
+    // group the user does not belong to, even if ordinary permission bits look right.
+    private static bool MacInheritsUserGroup(string path, LinuxStatus status)
+    {
+        int separator = path.LastIndexOf('/');
+        if (separator <= 0 || MacLinkStatus(path[..separator], out MacStatus parent) != 0 ||
+            (parent.Mode & 0xf000) != 0x4000 || parent.User != status.User || parent.Group != status.Group)
+            return false;
+
+        int count = MacGetGroups(0, null);
+        if (count < 0)
+            throw LinuxFailure("count user groups", path);
+        if (count == 0)
+            return false;
+        var groups = new uint[count];
+        int actual = MacGetGroups(count, groups);
+        if (actual < 0)
+            throw LinuxFailure("read user groups", path);
+        return groups.AsSpan(0, actual).Contains(status.Group);
+    }
+
+    private static void ValidateMacPublication(LinuxStatus candidate, string destination, string destinationParent,
+        bool overwrite, bool sameParent)
+    {
+        // A rename preserves the candidate's ownership. Check aliases and the receiving group
+        // before changing either name. Flushing the destination parent would discover them too late.
+        if (candidate.User != LinuxUser())
+            throw new InvalidDataException($"macOS cannot publish another user's file to '{destination}'.");
+        if (!overwrite && sameParent)
+            return;
+        LinuxStatus target = MacIdentity(overwrite ? destination : destinationParent);
+        if (target.Group != candidate.Group || (overwrite && target.User != candidate.User))
+            throw new InvalidDataException($"macOS publication would change the owner or group at '{destination}'.");
+    }
+
     /// <summary>
     /// Flush a descriptor and then the drive's own write cache.
     /// </summary>
@@ -151,9 +189,11 @@ public partial class StockArchive
         {
             if (MacDescriptorAttributes(descriptor, ref request, buffer, capacity, 0) != 0)
                 throw LinuxFailure("read descriptor path", path);
+            int returned = BitConverter.ToInt32(buffer, 0);
             int offset = 4 + BitConverter.ToInt32(buffer, 4);
             int length = BitConverter.ToInt32(buffer, 8);
-            if (offset < 12 || length < 1 || offset + length > capacity)
+            if (returned < 12 || returned > capacity || offset < 12 || length < 1 ||
+                offset > returned - length || buffer[offset + length - 1] != 0)
                 throw new InvalidDataException($"macOS returned an invalid descriptor path for '{path}'.");
             return Encoding.UTF8.GetString(buffer, offset, length - 1);
         }
@@ -193,6 +233,8 @@ public partial class StockArchive
 
     [DllImport("libc", EntryPoint = "lstat", SetLastError = true)]
     private static safe extern int MacLinkStatus([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out MacStatus result);
+    [DllImport("libc", EntryPoint = "getgroups", SetLastError = true)]
+    private static safe extern int MacGetGroups(int count, [Out] uint[]? groups);
     [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
     private static safe extern int MacDescriptorStatus(int descriptor, out MacStatus result);
     [DllImport("libc", EntryPoint = "fstatfs", SetLastError = true)]

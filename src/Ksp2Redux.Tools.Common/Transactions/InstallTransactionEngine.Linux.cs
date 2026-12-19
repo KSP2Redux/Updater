@@ -34,7 +34,10 @@ public partial class InstallTransactionEngine
             if (_fileSystem.Path.Exists(current))
             {
                 var identity = StockArchive.LinuxIdentity(current);
-                anchors.Add(($"{identity.DeviceMajor}:{identity.DeviceMinor}:{identity.Inode}", relative));
+                // Missing descendants have no inode to compare. APFS can resolve different
+                // normalization forms to the same name even on case-sensitive volumes.
+                string suffix = RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? relative.Normalize() : relative;
+                anchors.Add(($"{identity.DeviceMajor}:{identity.DeviceMinor}:{identity.Inode}", suffix));
             }
             relative = _fileSystem.Path.GetFileName(current) + (relative.Length == 0 ? "" : "/" + relative);
         }
@@ -43,14 +46,16 @@ public partial class InstallTransactionEngine
 
     private bool LinuxOverlaps(string first, string second)
     {
+        StringComparison comparison = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var rightAnchors = LinuxAnchors(second);
         foreach (var left in LinuxAnchors(first))
         {
             foreach (var right in rightAnchors)
             {
                 if (left.Inode == right.Inode && (left.Relative.Length == 0 || right.Relative.Length == 0 ||
-                    left.Relative == right.Relative || left.Relative.StartsWith(right.Relative + "/", StringComparison.Ordinal) ||
-                    right.Relative.StartsWith(left.Relative + "/", StringComparison.Ordinal)))
+                    left.Relative.Equals(right.Relative, comparison) || left.Relative.StartsWith(right.Relative + "/", comparison) ||
+                    right.Relative.StartsWith(left.Relative + "/", comparison)))
                     return true;
             }
         }
@@ -62,13 +67,15 @@ public partial class InstallTransactionEngine
         if (!IsNativeLinux)
             return;
         if (!plan.Current.HasUnixMetadata || !plan.Target.HasUnixMetadata || !plan.Stock.HasUnixMetadata)
-            throw new InvalidDataException("Native Linux transactions require explicit version-two Unix metadata.");
+            throw new InvalidDataException("Native Unix transactions require explicit version-two Unix metadata.");
         string parent = _fileSystem.Path.GetDirectoryName(plan.TransactionRoot)!;
         var installation = StockArchive.LinuxIdentity(plan.InstallRoot);
         var transaction = StockArchive.LinuxIdentity(parent);
         if (installation.Mount != transaction.Mount || installation.DeviceMajor != transaction.DeviceMajor ||
             installation.DeviceMinor != transaction.DeviceMinor)
             throw new InvalidDataException("Transaction storage must use the exact installation mount.");
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX) && installation.Group != transaction.Group)
+            throw new InvalidDataException("macOS transaction storage must inherit the installation's group.");
         foreach (string directory in plan.Current.Directories.Intersect(plan.Target.Directories))
         {
             if (plan.Current.UnixDirectoryModes[directory] != plan.Target.UnixDirectoryModes[directory])

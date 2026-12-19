@@ -763,7 +763,12 @@ public partial class StockArchive
                 if (matches.Length > 1 || (matches.Length == 1 && matches[0] != current))
                     throw new InvalidDataException($"Case-colliding disk entries below '{parent}'.");
                 if (matches.Length == 0)
+                {
+                    // An APFS lookup can find an existing entry with different Unicode normalization.
+                    if (IsMacOS && _fileSystem is RealFileSystem && _fileSystem.Path.Exists(current))
+                        throw new InvalidDataException($"An unlisted macOS path aliases an existing entry: '{current}'.");
                     return;
+                }
             }
             FileAttributes attributes = _fileSystem.File.GetAttributes(current);
             if ((attributes & FileAttributes.ReparsePoint) != 0 ||
