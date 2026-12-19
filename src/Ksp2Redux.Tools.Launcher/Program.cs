@@ -45,11 +45,50 @@ sealed class Program
 
     private const int StageSettleDelay = 1000;
 
+    internal static void ReplaceLauncherExecutable(string incoming, string installed)
+    {
+        var fs = new RealFileSystem();
+        // The download may be on another drive. Only replace the launcher once a complete
+        // copy is beside it, so disk or sharing errors leave the previous build intact.
+        string directory = fs.Path.GetDirectoryName(fs.Path.GetFullPath(installed))!;
+        string staging = fs.Path.Combine(directory, $".redux-update-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            fs.File.Copy(incoming, staging);
+            RetryUpdateFileChange(() => fs.File.Move(staging, installed, overwrite: true));
+        }
+        finally
+        {
+            fs.File.Delete(staging);
+        }
+    }
+
+    // Windows may still hold the executable briefly after WaitForExit. Keep the
+    // retry bounded and propagate unrelated failures such as a full disk immediately.
+    private static void RetryUpdateFileChange(Action change)
+    {
+        const int sharingViolation = 32, lockViolation = 33, userMappedFile = 1224;
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                change();
+                return;
+            }
+            catch (Exception error) when (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && attempt < 20 &&
+                (error is UnauthorizedAccessException ||
+                 error is IOException && (error.HResult & 0xffff) is sharingViolation or lockViolation or userMappedFile))
+            {
+                Thread.Sleep(250);
+            }
+        }
+    }
+
     private static void TryKillParent(int pid)
     {
         try
         {
-            var process = Process.GetProcessById(pid);
+            using var process = Process.GetProcessById(pid);
             process.Kill(false);
             process.WaitForExit();
         }
@@ -100,13 +139,12 @@ sealed class Program
             if (options.ParentProcessId is { } pid && options.Executable is { } exe)
             {
                 TryKillParent(pid);
-                Thread.Sleep(StageSettleDelay);
 
                 try
                 {
 #pragma warning disable RS0030
                     var whereAmI = Path.GetFullPath(Environment.ProcessPath!);
-                    File.Copy(whereAmI, exe, true);
+                    ReplaceLauncherExecutable(whereAmI, exe);
                     Thread.Sleep(StageSettleDelay);
                     var stageArgs = $"--pid \"{Environment.ProcessId}\" --prev \"{whereAmI}\" {RenderingFlags}".TrimEnd();
                     var startInfo = new ProcessStartInfo(exe, stageArgs)
@@ -128,12 +166,10 @@ sealed class Program
             else if (options is { PreviousExecutablePath: { } previousExecutablePath, ParentProcessId: { } pidP })
             {
                 TryKillParent(pidP);
-                Thread.Sleep(StageSettleDelay);
                 try
                 {
-#pragma warning disable RS0030
-                    File.Delete(previousExecutablePath);
-#pragma warning restore RS0030
+                    var fs = new RealFileSystem();
+                    RetryUpdateFileChange(() => fs.File.Delete(previousExecutablePath));
                 }
                 catch (Exception e)
                 {
