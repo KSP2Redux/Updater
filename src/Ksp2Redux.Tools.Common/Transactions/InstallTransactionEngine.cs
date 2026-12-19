@@ -70,6 +70,14 @@ public partial class InstallTransactionEngine
         Safe(path);
     }
 
+    // A configured legacy installation can be protected without admitting its
+    // filesystem for writes. Preserve canonical path, alias and link checks.
+    internal void ValidateReferencedPath(string path)
+    {
+        DiskPath(path);
+        Safe(path, readOnlyReference: true);
+    }
+
     /// <summary>Validate a path in a release source tree whose directory entries remain stable.</summary>
     /// <remarks>Callers must exclude writers and discard the listing cache after the read phase.
     /// Leaf attributes, native identity and stream checks remain active. This grants no ownership.</remarks>
@@ -100,8 +108,8 @@ public partial class InstallTransactionEngine
     /// <returns>True if the physical paths overlap, false otherwise.</returns>
     public bool PathsOverlap(string first, string second)
     {
-        ValidateControlledPath(first);
-        ValidateControlledPath(second);
+        ValidateReferencedPath(first);
+        ValidateReferencedPath(second);
         return Overlaps(first, second);
     }
 
@@ -732,11 +740,10 @@ public partial class InstallTransactionEngine
         ArgumentNullException.ThrowIfNull(plan);
         _ = plan.ToJson();
         string[] roots = [plan.InstallRoot, plan.SourceRoot, plan.TransactionRoot];
-        foreach (string root in roots.Concat(plan.ProtectedRoots))
-        {
-            DiskPath(root);
-            Safe(root);
-        }
+        foreach (string root in roots)
+            ValidateControlledPath(root);
+        foreach (string root in plan.ProtectedRoots)
+            ValidateReferencedPath(root);
         if (plan.HasArchive)
         {
             DiskPath(plan.Archive.Path);
@@ -1303,15 +1310,15 @@ public partial class InstallTransactionEngine
         return full;
     }
 
-    private void RequireUnlistedPathAbsent(string parent, string path)
+    private void RequireUnlistedPathAbsent(string parent, string path, bool readOnlyReference)
     {
         if (TryGetAttributes(path) is not null)
             throw new InvalidDataException($"An existing path is not explained by its enumerated name: '{path}'.");
         if (_fileSystem is RealFileSystem)
-            ValidateNativePathIdentity(parent);
+            ValidateNativePathIdentity(parent, readOnlyReference);
     }
 
-    private void Safe(string path, StablePathListings? listings = null, bool useListedAbsence = false)
+    private void Safe(string path, StablePathListings? listings = null, bool useListedAbsence = false, bool readOnlyReference = false)
     {
         string root = _fileSystem.Path.GetPathRoot(path)!;
         string current = root;
@@ -1329,7 +1336,7 @@ public partial class InstallTransactionEngine
             {
                 if (TryGetAttributes(next) is not { } observed)
                 {
-                    ValidateNativePathIdentity(current);
+                    ValidateNativePathIdentity(current, readOnlyReference);
                     return;
                 }
                 attributes = observed;
@@ -1344,7 +1351,7 @@ public partial class InstallTransactionEngine
             {
                 if (listings is not null && listed && useListedAbsence)
                 {
-                    RequireUnlistedPathAbsent(current, next);
+                    RequireUnlistedPathAbsent(current, next, readOnlyReference);
                     return;
                 }
                 var matches = _fileSystem.Directory.EnumerateFileSystemEntries(current)
@@ -1354,7 +1361,7 @@ public partial class InstallTransactionEngine
                     throw new InvalidDataException($"Case alias or collision at '{next}'.");
                 if (matches.Length == 0)
                 {
-                    RequireUnlistedPathAbsent(current, next);
+                    RequireUnlistedPathAbsent(current, next, readOnlyReference);
                     return;
                 }
                 attributes = _fileSystem.File.GetAttributes(next);
@@ -1366,7 +1373,7 @@ public partial class InstallTransactionEngine
             if (next == path)
             {
                 if (_fileSystem is RealFileSystem)
-                    ValidateNativePathIdentity(next);
+                    ValidateNativePathIdentity(next, readOnlyReference);
                 if (_validateFileStreams is not null)
                     _validateFileStreams(next);
                 else if (!IsNativeLinux)

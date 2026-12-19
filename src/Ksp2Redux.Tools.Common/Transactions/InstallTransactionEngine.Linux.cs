@@ -9,10 +9,10 @@ public partial class InstallTransactionEngine
     // Linux and macOS share the native Unix adapter, which branches only at the system calls.
     private bool IsNativeLinux => _fileSystem is RealFileSystem && StockArchive.IsNativeUnixHost;
 
-    private void ValidateNativePathIdentity(string path)
+    private void ValidateNativePathIdentity(string path, bool readOnlyReference = false)
     {
         if (IsNativeLinux)
-            _ = StockArchive.LinuxIdentity(path);
+            _ = StockArchive.LinuxIdentity(path, readOnlyReference);
         else
             ValidateWindowsPathIdentity(path);
     }
@@ -33,7 +33,7 @@ public partial class InstallTransactionEngine
         {
             if (_fileSystem.Path.Exists(current))
             {
-                var identity = StockArchive.LinuxIdentity(current);
+                var identity = StockArchive.LinuxIdentity(current, readOnlyReference: true);
                 // Missing descendants have no inode to compare. APFS can resolve different
                 // normalization forms to the same name even on case-sensitive volumes.
                 string suffix = RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? relative.Normalize() : relative;

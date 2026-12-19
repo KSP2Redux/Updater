@@ -92,11 +92,13 @@ public partial class StockArchive
     /// </summary>
     /// <remarks>
     /// The descriptor's full path must equal the declared path byte for byte, which rejects symlinked ancestors and
-    /// case aliases on case-insensitive volumes. Only APFS volumes are admitted because exclusive rename depends on it.
+    /// case aliases on case-insensitive volumes. Exclusive publication requires APFS. Other
+    /// volumes may be inspected to identify a protected path or a legacy Wine profile.
     /// </remarks>
     /// <param name="path">The existing canonical path.</param>
+    /// <param name="readOnlyReference">Allow comparison with a volume that cannot publish a transaction.</param>
     /// <returns>The identity in the shape the Linux adapter produces.</returns>
-    private static LinuxStatus MacIdentity(string path)
+    private static LinuxStatus MacIdentity(string path, bool readOnlyReference = false)
     {
         if (MacLinkStatus(path, out MacStatus before) != 0)
             throw LinuxFailure("inspect without following links", path);
@@ -110,7 +112,7 @@ public partial class StockArchive
                 MacDescriptorFileSystemStatus(descriptor, out MacFileSystemStatus volume) != 0)
                 throw LinuxFailure("fstat", path);
             // The first eight bytes of the NUL-padded type name, "apfs" in little-endian order.
-            if (volume.FileSystemTypeStart != 0x73667061)
+            if (!readOnlyReference && volume.FileSystemTypeStart != 0x73667061)
                 throw new InvalidDataException($"macOS installs require an APFS volume: '{path}'.");
             var identity = MacToLinux(status, volume.FileSystemIdentity);
             ValidateLinuxStatus(identity, path);

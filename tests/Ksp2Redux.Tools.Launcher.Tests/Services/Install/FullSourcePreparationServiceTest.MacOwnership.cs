@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,6 +11,64 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    // Point KSP2REDUX_MAC_LEGACY_VOLUME at a writable folder on an exFAT volume.
+    // The test owns only a new, randomly named directory inside that folder.
+    [TestCase(true), TestCase(false), Platform("MacOsX")]
+    public async Task NativeMac_LegacyVolumeKeepsItsLaunchLeaseAndCannotBlockAnApfsInstall(bool legacy)
+    {
+        string? external = SystemEnvironmentProvider.Instance.GetEnvironmentVariable("KSP2REDUX_MAC_LEGACY_VOLUME");
+        if (string.IsNullOrWhiteSpace(external))
+        {
+            Assert.Ignore("Set KSP2REDUX_MAC_LEGACY_VOLUME to a disposable folder on a non-APFS volume.");
+            return;
+        }
+        using var native = new NativeLinuxFixture("-healthy");
+        using var other = new NativeLinuxFixture("-legacy", temporaryParent: external);
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        string executable = At(fs, other.Root, Ksp2Install.KSP2_EXE_NAME);
+        fs.File.WriteAllText(executable, "legacy game");
+        var externalEntry = new Ksp2InstallEntry { ExePath = executable };
+        fixture.Config.Ksp2Installs.Add(externalEntry);
+        var incompatible = Assert.Throws<InvalidDataException>(() => StockArchive.ReadUnixPermissions(fs, executable));
+        Assert.That(incompatible!.Message, Does.Contain("APFS"));
+        var coordinator = fixture.Coordinator();
+        var state = new InstallationStateService(fs, new ZipFileService(fs), coordinator);
+        string root = legacy ? other.Root : fixture.Install;
+        using (var lease = state.AcquireLaunchLease(root))
+        {
+            Assert.That(lease, Is.Not.Null);
+            Assert.Throws<IOException>(() => { using var conflict = state.AcquireLaunchLease(root); });
+        }
+        if (legacy)
+        {
+            bool removed = false;
+            await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.UpgradeLegacyAsync(externalEntry.Id, () =>
+            {
+                removed = true;
+                return Task.CompletedTask;
+            }, () => throw new InvalidDataException("Unsupported upgrade reached preparation."),
+                _ => { }, CancellationToken.None, other.Root));
+            Assert.That(removed, Is.False);
+            string marker = At(fs, other.Root, ".redux-transaction.active");
+            fs.File.WriteAllText(marker, "pending");
+            Assert.Throws<IOException>(() => { using var blocked = state.AcquireLaunchLease(other.Root); });
+            Assert.That(fs.File.ReadAllText(marker), Is.EqualTo("pending"));
+        }
+        else
+        {
+            using var services = (ServiceProvider)Services(fixture);
+            await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(await SelectedPlan(fixture),
+                fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+            AssertTree(fs, fixture.Install, fixture.Target);
+            using (var lease = state.AcquireLaunchLease(root))
+                Assert.That(lease, Is.Not.Null);
+            await coordinator.UninstallAsync(fixture.Entry.Id, _ => { }, CancellationToken.None);
+            AssertTree(fs, fixture.Install, fixture.Stock);
+        }
+        Assert.That(fs.File.ReadAllText(executable), Is.EqualTo("legacy game"));
+    }
+
     [Test, Platform("MacOsX")]
     public async Task NativeMac_MovedGameWithMismatchedGroupIsRejectedBeforeLegacyRemoval()
     {

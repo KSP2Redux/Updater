@@ -175,11 +175,12 @@ public partial class StockArchive
     /// Read a canonical Linux path without following its final component and reject unsafe aliases.
     /// </summary>
     /// <param name="path">The existing canonical path with independently checked ancestors.</param>
+    /// <param name="readOnlyReference">Allow comparison with a Mac volume that cannot publish a transaction.</param>
     /// <returns>The inode, mount and permission metadata returned by statx.</returns>
-    internal static LinuxStatus LinuxIdentity(string path)
+    internal static LinuxStatus LinuxIdentity(string path, bool readOnlyReference = false)
     {
         if (IsMacOS)
-            return MacIdentity(path);
+            return MacIdentity(path, readOnlyReference);
         if (LinuxStatx(-100, path, 0x900, 0x17ff, out LinuxStatus before) != 0)
             throw LinuxFailure("inspect without following links", path);
         ValidateLinuxStatus(before, path);
