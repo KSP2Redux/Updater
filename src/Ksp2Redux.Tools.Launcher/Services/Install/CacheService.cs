@@ -24,6 +24,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     private const string UNINSTALL_TEMP = "UninstallTemp";
     private const string CONFIG = "Redux/Config";
     private const string BUNDLE_CONVERSION = "Redux/BundleConversion";
+    internal const string CORE_CONFIG = "Redux/config.json";
+    private static readonly string[] PlayerSettings = [CORE_CONFIG, "disabled_plugins.cfg", "feature_defaults.cfg"];
     // SpaceWarp uses mods. KSP1 imports can also live under any of the three Mods paths.
     private static readonly string[] ModFolders = ["mods", "Mods", "GameData/Mods", "KSP2_x64_Data/Mods"];
     private static readonly string[] StreamingPurge = ["EntityScenes", "ReduxSDK"];
@@ -37,6 +39,9 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     internal static bool IsIgnored(IFileSystem fileSystem, string prefix, IReadOnlyList<string> ignored) =>
         ignored.Contains(prefix, PathComparer(fileSystem));
+
+    internal static bool IsPlayerSetting(IFileSystem fs, string relative) =>
+        PlayerSettings.Contains(relative.Replace(fs.Path.DirectorySeparatorChar, '/'), PathComparer(fs));
 
     // Most restores leave mods in place. Park only folders an older ZIP would overwrite.
     // On Linux mods and Mods may both exist. On Windows preserve the player's spelling.
