@@ -1,6 +1,5 @@
 using System.IO.Compression;
 using System.Collections.Concurrent;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -257,6 +256,96 @@ public partial class FullSourcePreparationServiceTest
             Assert.That(fs.File.ReadAllText(preference), Is.EqualTo("keep"));
         }
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
+    }
+
+    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_InterruptedStageMoveRetiresOnlyUnchangedPayloadsAsync(bool changed)
+    {
+        if (OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException();
+        using var native = new NativeLinuxFixture($"-stage-move-{changed}");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        fs.File.SetUnixFileMode(fixture.Entry.ExePath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var (target, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
+            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        using var lease = target.StageLease!;
+        string storage = At(fs, native.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        using var cancellation = new CancellationTokenSource();
+        var coordinator = fixture.Coordinator((name, after) =>
+        {
+            if (name != "stage-create" || !after)
+                return;
+            Assert.That(fs.Directory.Exists(target.SourceRoot), Is.False);
+            if (changed)
+            {
+                string source = fs.Directory.GetDirectories(storage, "*-source").Single();
+                fs.File.WriteAllText(At(fs, source, Ksp2Install.KSP2_EXE_NAME), "changed after move");
+            }
+            cancellation.Cancel();
+        });
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            coordinator.ApplyAsync(fixture.Entry.Id, target with { MayConsumeSource = true }, stock, false,
+                _ => { }, cancellation.Token));
+        Assert.That(fixture.Coordinator().Reconcile(fixture.Entry.Id)!.Release, Is.Null);
+        AssertTree(fs, fixture.Install, fixture.Stock);
+        string[] retained = fs.Directory.GetDirectories(storage, "*-source");
+        if (changed)
+        {
+            Assert.That(fs.File.ReadAllText(At(fs, retained.Single(), Ksp2Install.KSP2_EXE_NAME)), Is.EqualTo("changed after move"));
+        }
+        else
+        {
+            Assert.That(retained, Is.Empty);
+        }
+    }
+
+    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_InterruptedSourceCopyPreservesReplacementAsync(bool cancel, bool replace)
+    {
+        using var native = new NativeLinuxFixture($"-stage-copy-{cancel}-{replace}");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        var (target, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
+            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        using var lease = target.StageLease!;
+        string storage = At(fs, native.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        using var cancellation = new CancellationTokenSource();
+        string? opened = null;
+        var coordinator = fixture.Coordinator((name, after) =>
+        {
+            if (name != "stage-source-open" || !after)
+                return;
+            string source = fs.Directory.GetDirectories(storage, "*-source").Single();
+            opened = fs.Directory.GetFiles(source, "*", SearchOption.AllDirectories).Single();
+            if (replace)
+            {
+                fs.File.Move(opened, At(fs, native.Root, "original-output"));
+                fs.File.WriteAllText(opened, "unrelated file");
+            }
+            if (!cancel)
+                throw new IOException("Interrupted the copy after creating its output.");
+            cancellation.Cancel();
+        });
+
+        Task CopyAsync() => coordinator.ApplyAsync(fixture.Entry.Id, target, stock, false, _ => { }, cancellation.Token);
+        Exception? failure = cancel
+            ? await Assert.ThrowsAsync<OperationCanceledException>(CopyAsync)
+            : await Assert.ThrowsAsync<IOException>(CopyAsync);
+        if (replace)
+            Assert.That(failure!.Data["PartialSourceCleanupFailure"], Is.TypeOf<InvalidDataException>());
+        else
+            Assert.That(failure!.Data["PartialSourceCleanupFailure"], Is.Null);
+        Assert.That(opened, Is.Not.Null);
+        Assert.That(fixture.Coordinator().Reconcile(fixture.Entry.Id)!.Release, Is.Null);
+        AssertTree(fs, fixture.Install, fixture.Stock);
+        if (replace)
+            Assert.That(fs.File.ReadAllText(opened!), Is.EqualTo("unrelated file"));
+        else
+            Assert.That(fs.Directory.GetDirectories(storage, "*-source"), Is.Empty);
     }
 
     [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux,MacOsX")]

@@ -564,6 +564,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     _engine.ValidateControlledPath(target.SourceRoot);
                     if (!HasExactSourceLayout(_fs, target.SourceRoot, preparedLayout, ct))
                         throw new InvalidDataException("The prepared source changed before transfer. Evidence retained.");
+                    // A published source must already match the recovery contract if the process stops after the rename.
+                    if (portableLinuxRelease)
+                        ApplySourcePermissions(target.SourceRoot, SourceContract(catalog, operation), ct);
                     if (_os.IsNativeUnix())
                         StockArchive.PublishLinuxDirectory(_fs, target.SourceRoot, operation.SourceRoot);
                     else
@@ -584,8 +587,6 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     }
                 }
             }
-            else if (portableLinuxRelease)
-                ApplySourcePermissions(operation.SourceRoot, SourceContract(catalog, operation), ct);
             log(Loc.Message("Install.Apply.CheckingStagedRelease"));
             operation = operation with { Archive = archive };
             return ApplyPrepared(entry, catalog, operation, log, ct, verifiedCurrent);
@@ -1496,15 +1497,15 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             _engine.ValidateControlledPath(source);
             _engine.ValidateControlledPath(target);
             using FileSystemStream input = _fs.FileStream.New(source, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var handle = _os.IsNativeMacOS() && _fs is RealFileSystem
-                ? _fs.File.OpenHandle(target, FileMode.CreateNew, FileAccess.Write, FileShare.None) : null;
+            using var handle = _os.IsNativeUnix() && _fs is RealFileSystem
+                ? _fs.File.OpenHandle(target, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                : null;
             using FileSystemStream output = handle is null
                 ? _fs.FileStream.New(target, FileMode.CreateNew, FileAccess.Write, FileShare.None)
                 : _fs.FileStream.New(handle, FileAccess.Write, 4096, false);
             try
             {
-                if (handle is not null)
-                    _boundary?.Invoke("stage-source-open", true);
+                _boundary?.Invoke("stage-source-open", true);
                 var buffer = new byte[1024 * 1024];
                 int count;
                 while ((count = input.Read(buffer)) != 0)
@@ -1517,21 +1518,19 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     StockArchive.ApplyUnixPermissions(_fs, target, file.UnixMode.Value);
                 StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(target)!);
             }
-            catch (Exception failure) when ((_os.IsWindows() || handle is not null) &&
+            catch (Exception failure) when ((handle is not null || _os.IsWindows()) &&
                 failure is IOException or UnauthorizedAccessException or OperationCanceledException)
             {
                 try
                 {
-                    // Keep the original APFS descriptor open until the matching name is removed.
-                    // Windows needs its exclusive stream closed before deleting the file.
+                    // Unix allows an open output to be renamed and replaced while the copy is in progress.
                     if (handle is null)
                         output.Dispose();
                     _engine.ValidateControlledPath(target);
                     if (handle is not null)
-                        StockArchive.RequireMacFileIdentity(handle, target);
+                        StockArchive.RequireLinuxFileIdentity(handle, target);
                     _fs.File.Delete(target);
-                    if (handle is not null)
-                        StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(target)!);
+                    StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(target)!);
                 }
                 catch (Exception cleanupFailure) when (cleanupFailure is IOException or InvalidDataException or UnauthorizedAccessException)
                 {

@@ -147,7 +147,7 @@ public partial class StockArchive
     }
 
     /// <summary>Require a canonical APFS file to still name the caller's open descriptor before deletion.</summary>
-    internal static void RequireMacFileIdentity(SafeFileHandle handle, string path)
+    private static void RequireMacFileIdentity(SafeFileHandle handle, string path)
     {
         if (!IsMacOS || handle.IsInvalid || handle.IsClosed)
             throw new InvalidDataException("A live macOS file handle is required to verify cleanup ownership.");

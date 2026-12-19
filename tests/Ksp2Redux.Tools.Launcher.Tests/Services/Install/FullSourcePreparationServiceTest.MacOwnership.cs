@@ -9,52 +9,6 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
-    [TestCase("cancel"), TestCase("write-error"), TestCase("replaced"), Platform("MacOsX")]
-    public async Task NativeMac_InterruptedSourceCopyRemovesOnlyItsOwnFile(string fault)
-    {
-        using var native = new NativeLinuxFixture("-mac-partial-source");
-        var fs = native.FileSystem;
-        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
-        fixture.Entry.KeepStockBackup = false;
-        var (target, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
-            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
-        using var lease = target.StageLease;
-        using var cancel = new CancellationTokenSource();
-        string storage = At(fs, native.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
-        string? output = null;
-        var coordinator = fixture.Coordinator((name, after) =>
-        {
-            if (name != "stage-source-open" || !after)
-                return;
-            string source = fs.Directory.GetDirectories(storage, "*-source").Single();
-            output = fs.Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories).Single();
-            if (fault == "replaced")
-            {
-                fs.File.Move(output, At(fs, native.Root, "displaced"));
-                fs.File.WriteAllText(output, "replacement bytes");
-            }
-            if (fault == "cancel")
-                cancel.Cancel();
-            else
-                throw new IOException("Interrupted private source copy.");
-        });
-
-        var failure = await Assert.CatchAsync(() => coordinator.ApplyAsync(fixture.Entry.Id, target, stock,
-            false, _ => { }, cancel.Token));
-        Assert.That(output, Is.Not.Null);
-        Assert.That(failure, Is.InstanceOf(fault == "cancel" ? typeof(OperationCanceledException) : typeof(IOException)));
-        fixture.Coordinator().Reconcile(fixture.Entry.Id);
-        AssertTree(fs, fixture.Install, fixture.Stock);
-        if (fault == "replaced")
-        {
-            Assert.That(failure!.Data["PartialSourceCleanupFailure"], Is.TypeOf<InvalidDataException>());
-            Assert.That(fs.File.ReadAllText(output!), Is.EqualTo("replacement bytes"));
-            return;
-        }
-        Assert.That(failure!.Data["PartialSourceCleanupFailure"], Is.Null);
-        Assert.That(fs.Directory.GetDirectories(storage, "*-source"), Is.Empty);
-    }
-
     [Test, Platform("MacOsX")]
     public async Task NativeMac_DifferentCacheGroupBudgetsACopyAndRestoresStock()
     {
