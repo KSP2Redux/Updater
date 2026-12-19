@@ -1009,7 +1009,8 @@ public partial class HomeTabViewModel : ViewModelBase
         catch (Exception e)
         {
             LogError(_localization.Message("Home.Log.UpdateError", e.ToLogMessage()), e);
-            LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
+            if (!FullSourceInstallationService.HasRecoveryGuidance(e))
+                LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
         }
         finally
         {
@@ -1136,12 +1137,34 @@ public partial class HomeTabViewModel : ViewModelBase
     private string TrimTrailingSeparators(string path) =>
         path.TrimEnd(_fileSystem.Path.DirectorySeparatorChar, _fileSystem.Path.AltDirectorySeparatorChar);
 
+    private async Task<string> PickStockSourceAsync(ISteamDialogService dialogs, InvalidDataException failure,
+        string install, CancellationToken ct)
+    {
+        string? folderOnlyMessage = failure.Data["StockFolderOnly"] is true ? failure.UserMessage() : null;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var choice = await _messageBoxService.ShowStockSourceChoiceAsOwnedAsync(folderOnlyMessage);
+            if (choice != ButtonResult.Yes && (choice != ButtonResult.No || folderOnlyMessage is not null))
+                throw new OperationCanceledException();
+            ct.ThrowIfCancellationRequested();
+            var folder = await dialogs.PickStockSourceAsync(choice == ButtonResult.No);
+            if (folder is null) throw new OperationCanceledException();
+            ct.ThrowIfCancellationRequested();
+            if (FullSourcePreparationService.ResolveStockSourceFolder(_fileSystem, folder, install) is { } source)
+                return source;
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Install.StockSource.Title"],
+                _localization["Install.StockSource.InvalidFolder"], windowStartupLocation: WindowStartupLocation.CenterOwner);
+        }
+    }
+
     private async Task RunPlanOnInstall(InstallPlan plan, Ksp2Install ksp2)
     {
         UpdateStepsProgress(0, plan.Steps.Count);
         _installPlanService.Describe(plan, Log);
 
         var operation = _cancelCurrentOperation!;
+        Ksp2InstallEntry? sourceProfile = null;
         bool finished = false;
         if (plan.IsFullSource || plan.RestoreManagedStock)
             InstallPhase = new("");
@@ -1158,19 +1181,19 @@ public partial class HomeTabViewModel : ViewModelBase
                 catch (InvalidDataException e) when (e.Data["MissingStockSource"] is Guid && _stockDialogs is not null)
                 {
                     var id = (Guid)e.Data["MissingStockSource"]!;
-                    var profile = _ksp2InstallService.Entries.Single(entry => entry.Id == id);
-                    var choice = await _messageBoxService.ShowStockSourceChoiceAsOwnedAsync();
-                    if (choice is not (ButtonResult.Yes or ButtonResult.No)) throw new OperationCanceledException();
-                    var folder = await _stockDialogs.PickStockSourceAsync(choice == ButtonResult.No);
-                    if (folder is null) throw new OperationCanceledException();
-                    profile.StockSourceFolder = folder;
-                    _launcherConfigService.Save();
-                    operation.Token.ThrowIfCancellationRequested();
+                    sourceProfile = _ksp2InstallService.Entries.Single(entry => entry.Id == id);
+                    sourceProfile.PendingStockSourceFolder = await PickStockSourceAsync(_stockDialogs, e, ksp2.InstallDir, operation.Token);
                 }
+            }
+            if (sourceProfile is not null)
+            {
+                sourceProfile.StockSourceFolder = sourceProfile.PendingStockSourceFolder;
+                _launcherConfigService.Save();
             }
         }
         finally
         {
+            if (sourceProfile is not null) sourceProfile.PendingStockSourceFolder = null;
             finished = true;
             InstallPhase = null;
         }

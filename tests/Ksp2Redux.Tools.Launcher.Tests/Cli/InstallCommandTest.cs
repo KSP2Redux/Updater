@@ -7,6 +7,7 @@ using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Moq;
+using Storefront = Ksp2Redux.Tools.Launcher.Models.Distribution;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Cli;
 
@@ -149,6 +150,21 @@ public class InstallCommandTest
         // Assert
         Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
         Assert.That(harness.Json.GetProperty("error").GetString(), Does.StartWith("Boom.").And.Contain("invalid state"));
+    }
+
+    [Test]
+    public async Task MissingEpicStock_IdentifiesTheProfileAndCompatibleRecoveryCommand()
+    {
+        var harness = WithInstall();
+        var id = harness.Installs.ActiveEntry!.Id;
+        harness.InstallPlan.Setup(Apply).ThrowsAsync(
+            FullSourcePreparationService.MissingStockSource(id, Storefront.Epic));
+
+        int exit = await InstallPatch(harness);
+
+        Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(),
+            Does.Contain("Epic").And.Contain($"installs set {id} --stock-source").And.Not.Contain("Steam"));
     }
 
     [TestCase("UnownedPathCollision")]

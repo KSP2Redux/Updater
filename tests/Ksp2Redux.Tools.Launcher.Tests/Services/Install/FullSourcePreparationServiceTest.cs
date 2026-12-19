@@ -1,4 +1,5 @@
 using System.IO.Abstractions;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -6,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Models;
+using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
@@ -22,6 +24,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Testably.Abstractions;
 using Testably.Abstractions.Testing;
+using Storefront = Ksp2Redux.Tools.Launcher.Models.Distribution;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
@@ -178,20 +181,63 @@ public partial class FullSourcePreparationServiceTest
         }
     }
 
-    [Test]
-    public async Task MissingRepairInputsRequestStockAndRetryVerifiesSelectedFolder()
+    [TestCase(null)]
+    [TestCase(@"C:\")]
+    [TestCase(@"\\server\share\original")]
+    [TestCase(@"Z:\disconnected\stock")]
+    public async Task MissingRepairInputsRequestStockAndRetryVerifiesSelectedFolder(string? invalidSource)
     {
         var fixture = Create();
         fixture.Entry.KeepStockBackup = false;
         var definition = new FullSourceBaselineDefinition(fixture.Stock.ToJson(), []);
         fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, BUNDLE));
-        fixture.Entry.StockSourceFolder = fixture.Install;
+        fixture.Entry.StockSourceFolder = invalidSource ?? fixture.Install;
         var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id));
         Assert.That(failure.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
         fixture.Entry.StockSourceFolder = fixture.StockRoot;
         var source = await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id);
         Assert.That(source.Root, Is.EqualTo(fixture.StockRoot));
+        fixture.Steam.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task InvalidSavedFolderDoesNotBlockACompleteVerifiedCache()
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        var definition = new FullSourceBaselineDefinition(fixture.Stock.ToJson(), []);
+        var cached = await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, BUNDLE));
+        fixture.Entry.StockSourceFolder = @"C:\";
+
+        var recovered = await fixture.Preparation.SelectBaselineAsync([definition], CancellationToken.None, installationId: fixture.Entry.Id);
+        Assert.That(recovered.Root, Is.EqualTo(cached.Root));
+        fixture.Steam.VerifyNoOtherCalls();
+    }
+
+    [TestCase(Storefront.Epic)]
+    [TestCase(Storefront.Portable)]
+    [TestCase(Storefront.Steam)]
+    public async Task MissingOriginalStockOnlyOffersACompatibleDownload(Storefront storefront)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        using var input = InstallPlanService.OpenEmbeddedPrepatch(storefront == Storefront.Epic ? "Epic" : "Steam");
+        using var zip = new ZipFileService(fixture.Fs).NewArchive(input, ZipArchiveMode.Read, true);
+        using var metadata = zip.GetEntry("manifest.json")!.Open();
+        var executable = JsonSerializer.Deserialize<PatchManifest>(metadata)!.Operations
+            .Single(operation => operation.FileName == Ksp2Install.KSP2_EXE_NAME);
+        var hash = storefront == Storefront.Portable ? executable.FinalHash : executable.OriginalHash;
+        var contract = new StockBaselineManifest("fixture", "original",
+            [new StockBaselineFile(Ksp2Install.KSP2_EXE_NAME, 10, Convert.ToHexString(hash!))]);
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await fixture.Preparation.SelectBaselineAsync(
+            [new FullSourceBaselineDefinition(contract.ToJson(), [])], CancellationToken.None, installationId: fixture.Entry.Id));
+        Assert.That(failure.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        Assert.That(failure.Message, Does.Contain(storefront.ToString()).IgnoreCase);
+        Assert.That(failure.Message.Contains("Steam"), Is.EqualTo(storefront == Storefront.Steam));
+        Assert.That(failure.Data["StockFolderOnly"] is true, Is.EqualTo(storefront != Storefront.Steam));
         fixture.Steam.VerifyNoOtherCalls();
     }
 

@@ -78,7 +78,7 @@ public partial class FullSourceInstallationService
             Id = id,
             ExePath = matches[0].ExePath,
             KeepStockBackup = matches[0].KeepStockBackup,
-            StockSourceFolder = matches[0].StockSourceFolder
+            StockSourceFolder = matches[0].SelectedStockSourceFolder
         };
         string root = Root(entry);
         ValidateExpectedRoot(root, expectedInstallRoot);

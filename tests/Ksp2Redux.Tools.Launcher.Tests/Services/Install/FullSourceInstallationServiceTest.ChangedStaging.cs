@@ -99,6 +99,27 @@ public partial class FullSourceInstallationServiceTest
     }
 
     [Test]
+    [TestCase(@"C:\")]
+    [TestCase(@"\\server\share\original")]
+    [TestCase(@"Z:\disconnected\stock")]
+    public async Task InvalidSavedStockFolderAllowsReplacementWithoutChangingTheInstalledRelease(string source)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        var service = fixture.Service();
+        Task RestoreAsync() => service.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+
+        fixture.Entry.StockSourceFolder = source;
+        var missing = await Assert.ThrowsAsync<InvalidDataException>(RestoreAsync);
+        Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        Assert.That(service.GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target2.Identity));
+        fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        await RestoreAsync();
+        Assert.That(fixture.Fs.File.ReadAllText(fixture.Entry.ExePath), Is.EqualTo("original stock executable"));
+    }
+
+    [Test]
     public async Task MissingPinRepairCanRetryAfterArchivePublication()
     {
         var fixture = Create();

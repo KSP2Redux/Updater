@@ -33,7 +33,8 @@ public interface IMessageBoxService
     /// Asks how to obtain the original game files. Yes chooses a folder, No downloads from Steam,
     /// and Cancel leaves the install alone.
     /// </summary>
-    Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync();
+    /// <param name="folderOnlyMessage">The required original edition when Steam cannot supply it, or null to offer both options.</param>
+    Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync(string? folderOnlyMessage = null);
 
     /// <summary>
     /// Confirms something that already happened with a short message at the bottom of the main window,
@@ -82,20 +83,19 @@ public class MessageBoxService(ILocalizationService localization) : IMessageBoxS
         return await ShowAsOwnedAsync(box, OwnerWindow);
     }
 
-    public Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync() => ShowStockSourceChoiceAsync(OwnerWindow);
+    public Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync(string? folderOnlyMessage = null) =>
+        ShowStockSourceChoiceAsync(OwnerWindow, folderOnlyMessage);
 
-    internal async Task<ButtonResult> ShowStockSourceChoiceAsync(Window? owner)
+    internal async Task<ButtonResult> ShowStockSourceChoiceAsync(Window? owner, string? folderOnlyMessage = null)
     {
-        LogMessage[] labels =
-        [
-            localization.Message("Install.StockSource.ChooseFolder"),
-            localization.Message("Install.StockSource.Download"),
-            localization.Message("Common.Cancel")
-        ];
+        var labels = new List<LogMessage> { localization.Message("Install.StockSource.ChooseFolder") };
+        if (folderOnlyMessage is null)
+            labels.Add(localization.Message("Install.StockSource.Download"));
+        labels.Add(localization.Message("Common.Cancel"));
         var buttonNames = labels.Select(label => label.Localized).ToArray();
         // The message box also uses the labels as result values, so every button needs a distinct name.
         if (buttonNames.Any(string.IsNullOrWhiteSpace) ||
-            buttonNames.Distinct(StringComparer.Ordinal).Count() != labels.Length)
+            buttonNames.Distinct(StringComparer.Ordinal).Count() != labels.Count)
         {
             buttonNames = labels.Select(label => label.English).ToArray();
         }
@@ -103,13 +103,11 @@ public class MessageBoxService(ILocalizationService localization) : IMessageBoxS
         var parameters = new MessageBoxCustomParams
         {
             ContentTitle = localization["Install.StockSource.Title"],
-            ContentMessage = localization["Install.StockSource.Choice"],
-            ButtonDefinitions =
-            [
-                new ButtonDefinition { Name = buttonNames[0], IsDefault = true },
-                new ButtonDefinition { Name = buttonNames[1] },
-                new ButtonDefinition { Name = buttonNames[2], IsCancel = true }
-            ],
+            ContentMessage = folderOnlyMessage ?? localization["Install.StockSource.Choice"],
+            ButtonDefinitions = buttonNames.Select((name, index) => new ButtonDefinition
+            {
+                Name = name, IsDefault = index == 0, IsCancel = index == buttonNames.Length - 1
+            }).ToArray(),
             Icon = Icon.Question,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
@@ -120,7 +118,7 @@ public class MessageBoxService(ILocalizationService localization) : IMessageBoxS
 
         string result = await ShowAsOwnedAsync(MessageBoxManager.GetMessageBoxCustom(parameters), owner);
         if (result == buttonNames[0]) return ButtonResult.Yes;
-        if (result == buttonNames[1]) return ButtonResult.No;
+        if (folderOnlyMessage is null && result == buttonNames[1]) return ButtonResult.No;
         return ButtonResult.Cancel;
     }
 

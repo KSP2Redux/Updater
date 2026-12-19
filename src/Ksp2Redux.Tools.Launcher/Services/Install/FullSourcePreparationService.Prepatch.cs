@@ -39,7 +39,12 @@ public partial class FullSourcePreparationService
     private PatchManifest ReadPrepatch(FullSourceReleaseDescriptor descriptor, string distribution)
     {
         using Stream input = OpenVerifiedPrepatch(descriptor, distribution);
-        using IZipArchive archive = _zip.NewArchive(input, ZipArchiveMode.Read, true);
+        return ReadPrepatchManifest(_zip, input);
+    }
+
+    private static PatchManifest ReadPrepatchManifest(IZipFileService zip, Stream input)
+    {
+        using IZipArchive archive = zip.NewArchive(input, ZipArchiveMode.Read, true);
         IZipArchiveEntry metadata = archive.GetEntry("manifest.json")
             ?? throw new InvalidDataException("The embedded prepatch has no manifest.");
         if (metadata.Length > 16 * 1024 * 1024)
@@ -50,6 +55,25 @@ public partial class FullSourcePreparationService
         if (manifest.Operations.Count > 100000)
             throw new InvalidDataException("The embedded prepatch contains too many operations.");
         return manifest;
+    }
+
+    // The original executable identifies the storefront even for publisher-defined baseline names.
+    // This selects recovery instructions only. Every candidate still has to match the complete contract.
+    internal static Distribution? OriginalStockDistribution(StockBaselineManifest stock, IZipFileService zip)
+    {
+        string? hash = stock.Files.FirstOrDefault(file => file.Path == Ksp2Install.KSP2_EXE_NAME)?.Sha256;
+        if (hash is null) return null;
+
+        foreach (var storefront in new[] { Distribution.Steam, Distribution.Epic })
+        {
+            using Stream package = InstallPlanService.OpenEmbeddedPrepatch(storefront.ToString());
+            var executable = ReadPrepatchManifest(zip, package).Operations.FirstOrDefault(op => op.FileName == Ksp2Install.KSP2_EXE_NAME);
+            if (executable?.OriginalHash is { Length: 32 } original && hash.Equals(Convert.ToHexString(original), StringComparison.OrdinalIgnoreCase))
+                return storefront;
+            if (executable?.FinalHash is { Length: 32 } portable && hash.Equals(Convert.ToHexString(portable), StringComparison.OrdinalIgnoreCase))
+                return Distribution.Portable;
+        }
+        return null;
     }
 
     private List<FullSourceBaselineDefinition> BaselineDefinitions(FullSourceReleaseDescriptor descriptor, Ksp2InstallEntry? selected = null)

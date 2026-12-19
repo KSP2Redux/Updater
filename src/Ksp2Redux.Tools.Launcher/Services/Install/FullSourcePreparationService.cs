@@ -778,7 +778,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             throw new InvalidDataException("Initial stock ownership differs from its trusted contract.");
         string install = InstallRoot(entry);
         bool installedSource = CanUseInstalledStock(preparation.Stock) && preparation.SourceRoot == install;
-        if (!installedSource && preparation.SourceRoot != BaselineRoot(preparation.Stock) && preparation.SourceRoot != entry.StockSourceFolder)
+        if (!installedSource && preparation.SourceRoot != BaselineRoot(preparation.Stock) && preparation.SourceRoot != entry.SelectedStockSourceFolder)
             throw new InvalidDataException("Stock source is outside its controlled baseline cache.");
         if (!await TreeMatchesAsync(preparation.SourceRoot, preparation.Stock, ct) ||
             (!installedSource && !await TreeMatchesAsync(install, preparation.CurrentOwned, ct)))
@@ -895,11 +895,18 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             // Patch staging needs only the recipe inputs. Stock ownership and backup preparation still use the full tree.
             var inputs = stockRecipe is null ? stock : ReleaseRecipePipeline.GetRecipeInputContract(stockRecipe, stock, retainedTargetPaths);
             bool projected = stockRecipe is not null;
-            if (profile?.StockSourceFolder is { } chosen && _fs.Path.IsPathFullyQualified(chosen))
+            if (profile?.SelectedStockSourceFolder is { } chosen)
             {
-                _paths.ValidateControlledPath(chosen);
-                if (await TreeMatchesAsync(chosen, inputs, ct, externalStock: true))
-                    return new RecipeSource(stock, chosen, Projected: projected);
+                string install = InstallRoot(profile);
+                try
+                {
+                    if (!Overlaps(chosen, install) && await TreeMatchesAsync(chosen, inputs, ct, externalStock: true))
+                        return new RecipeSource(stock, chosen, Projected: projected);
+                }
+                catch (Exception failure) when (IsUnavailableStockSource(failure))
+                {
+                    // A stale folder must not block verified cache inputs or the replacement prompt.
+                }
             }
             string root = BaselineRoot(stock);
             // A tree an earlier build kept for this contract moves into place before anything needs the space to copy it.
@@ -1038,8 +1045,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                     return new RecipeSource(stock, root);
             }
         }
-        if (profile is { KeepStockBackup: false } || profile?.StockSourceFolder is not null)
-            throw MissingStockSource(profile.Id);
+        if (profile is { KeepStockBackup: false } || profile?.SelectedStockSourceFolder is not null)
+            throw MissingStockSource(profile.Id, definitions);
         if (archiveCoverageFailure is not null)
             ExceptionDispatchInfo.Capture(archiveCoverageFailure).Throw();
         // Exhaust reusable bytes before invoking a signed-in storefront download.
@@ -1055,14 +1062,54 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             return new RecipeSource(stock, root);
         }
         if (profile is not null)
-            throw MissingStockSource(profile.Id);
+            throw MissingStockSource(profile.Id, definitions);
         throw new InvalidDataException("No supported complete baseline is available from verified local files, a full archive or configured Steam depot selectors.");
     }
 
-    internal static InvalidDataException MissingStockSource(Guid id)
+    /// <summary>Normalize a selected source before saving it. Stock verification still checks all required bytes.</summary>
+    /// <param name="fileSystem">The launcher's filesystem.</param>
+    /// <param name="folder">The selected folder or command-line path.</param>
+    /// <param name="install">The installation being changed.</param>
+    /// <returns>A separate, controlled local directory, or null if the candidate is unusable.</returns>
+    public static string? ResolveStockSourceFolder(IFileSystem fileSystem, string folder, string? install)
     {
-        var error = Loc.Message("Install.StockSource.Required").ToException(message => new InvalidDataException(message));
+        if (string.IsNullOrWhiteSpace(install) || string.IsNullOrWhiteSpace(folder)) return null;
+        try
+        {
+            string source = fileSystem.Path.TrimEndingDirectorySeparator(fileSystem.Path.GetFullPath(folder));
+            var paths = new InstallTransactionEngine(fileSystem, validateFileStreams: fileSystem is RealFileSystem ? null : _ => { });
+            return !paths.PathsOverlap(source, install) && fileSystem.Directory.Exists(source) ? source : null;
+        }
+        catch (Exception failure) when (IsUnavailableStockSource(failure))
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsUnavailableStockSource(Exception failure) =>
+        failure is InvalidDataException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException;
+
+    private InvalidDataException MissingStockSource(Guid id, IReadOnlyList<FullSourceBaselineDefinition> definitions)
+    {
+        var storefronts = definitions.Select(definition => OriginalStockDistribution(StockBaselineManifest.FromJson(definition.Manifest), _zip))
+            .Distinct().ToArray();
+        return MissingStockSource(id, storefronts.Contains(Distribution.Steam) ? Distribution.Steam :
+            storefronts.Length == 1 ? storefronts[0] : null);
+    }
+
+    internal static InvalidDataException MissingStockSource(Guid id, Distribution? storefront)
+    {
+        var instructions = storefront switch
+        {
+            Distribution.Steam => Loc.Message("Install.StockSource.Required"),
+            Distribution.Epic => Loc.Message("Install.StockSource.Epic"),
+            Distribution.Portable => Loc.Message("Install.StockSource.Portable"),
+            _ => Loc.Message("Install.StockSource.Original")
+        };
+        var error = instructions.ToException(message => new InvalidDataException(message));
         error.Data["MissingStockSource"] = id;
+        if (storefront != Distribution.Steam)
+            error.Data["StockFolderOnly"] = true;
         return error;
     }
 

@@ -108,6 +108,11 @@ public static class InstallWorkflow
         {
             return context.Output.Fail(ExitCode.CANCELLED, "Install cancelled. The install may be in a partial state.");
         }
+        catch (InvalidDataException e) when (e.Data["MissingStockSource"] is Guid id)
+        {
+            return context.Output.Fail(ExitCode.INSTALL_FAILED,
+                $"{e.Message} Set the folder with 'installs set {id} --stock-source <FOLDER>' and retry.");
+        }
         catch (Exception e) when (e is InstallFailedException or FilesInUseException or InsufficientDiskSpaceException ||
                                   FullSourceInstallationService.HasRecoveryGuidance(e))
         {

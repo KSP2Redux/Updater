@@ -2183,6 +2183,22 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>A matching stock KSP2 folder is required. Choose a stock installation or download it from Steam.</value>
     <comment>Error when the version of the original KSP2 game needed for a release could not be located.</comment>
   </data>
+  <data name="Install.StockSource.Epic" xml:space="preserve">
+    <value>Choose a separate folder containing the original, unmodified Epic Games version of KSP2 used for this installation.</value>
+    <comment>Recovery prompt when the installation requires the original Epic Games files.</comment>
+  </data>
+  <data name="Install.StockSource.Portable" xml:space="preserve">
+    <value>Choose a separate folder containing the original, unmodified portable version of KSP2 used for this installation.</value>
+    <comment>Recovery prompt when the installation requires the original portable files.</comment>
+  </data>
+  <data name="Install.StockSource.Original" xml:space="preserve">
+    <value>Choose a separate folder containing the same unmodified version of KSP2 from the original store or installer.</value>
+    <comment>Recovery prompt when no compatible download can be identified.</comment>
+  </data>
+  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
+    <value>Choose an existing local folder separate from the installation you’re changing. Drive roots, network shares and linked folders can’t be used.</value>
+    <comment>Error shown before retrying when a selected stock source is unavailable, unsafe or overlaps the target.</comment>
+  </data>
   <data name="Install.Update.GenerationChanged" xml:space="preserve">
     <value>The installed generation changed after update preparation. Prepare the release again.</value>
     <comment>Error when the game installation changes while its update is being prepared.</comment>

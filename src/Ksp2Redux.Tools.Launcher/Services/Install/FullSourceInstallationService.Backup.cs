@@ -26,17 +26,25 @@ public partial class FullSourceInstallationService
 
     private string RequireStockFolder(Ksp2InstallEntry entry, Catalog catalog, CancellationToken ct)
     {
-        if (entry.StockSourceFolder is not { } folder || !_fs.Path.IsPathFullyQualified(folder) ||
-            Overlaps(folder, Root(entry)) || !_fs.Directory.Exists(folder))
-            throw FullSourcePreparationService.MissingStockSource(entry.Id);
-        _engine.ValidateControlledPath(folder);
-        try { VerifyTree(folder, Manifest(catalog.Stock), ct, externalStock: true); }
-        catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        StockBaselineManifest stock = Manifest(catalog.Stock);
+        string install = Root(entry);
+        try
         {
-            throw FullSourcePreparationService.MissingStockSource(entry.Id);
+            if (entry.StockSourceFolder is { } folder && !Overlaps(folder, install) && _fs.Directory.Exists(folder))
+            {
+                VerifyTree(folder, stock, ct, externalStock: true);
+                return folder;
+            }
         }
-        return folder;
+        catch (Exception failure) when (FullSourcePreparationService.IsUnavailableStockSource(failure))
+        {
+            // A disconnected, unsafe or mismatched source can be replaced through the stock picker.
+        }
+        throw MissingStockSource(entry.Id, stock);
     }
+
+    private InvalidDataException MissingStockSource(Guid id, StockBaselineManifest stock) =>
+        FullSourcePreparationService.MissingStockSource(id, FullSourcePreparationService.OriginalStockDistribution(stock, _zip));
 
     private string PreservedBackupPath(Ksp2InstallEntry entry, StockBaselineFile original) =>
         _fs.Path.Combine(StorageRoot(entry), $"legacy-{original.Sha256}.zip");

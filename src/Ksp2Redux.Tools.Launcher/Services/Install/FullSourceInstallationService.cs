@@ -37,6 +37,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private readonly IInstallFileLockService _fileLocks;
     private readonly IBootConfigSettingsService? _bootConfig;
     private readonly IDiskSpaceService _diskSpace;
+    private readonly IZipFileService _zip;
     private readonly StockArchive _archive;
     private readonly InstallTransactionEngine _engine;
     private readonly Action<string, bool>? _boundary;
@@ -73,6 +74,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         _fileLocks = fileLocks;
         _bootConfig = bootConfig;
         _diskSpace = diskSpace;
+        _zip = zipFileService;
         _boundary = operationBoundary;
         _cleanup = cleanup;
         _archive = new StockArchive(fileSystem, zipFileService, availableSpace: diskSpace.GetAvailableFreeSpace,
@@ -1043,7 +1045,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             EnsureMutationAllowed(entry);
             if (TryReuseReleasedStockArchive(entry, catalog.Stock, ct) is { } retained)
                 return retained;
-            string source = stockSource ?? throw FullSourcePreparationService.MissingStockSource(entry.Id);
+            string source = stockSource ?? throw MissingStockSource(entry.Id, expected);
             _boundary?.Invoke("archive-create", false);
             StockBaselineFile pin;
             if (target.MayConsumeSource && target.PreparedArchive is { } prepared &&
