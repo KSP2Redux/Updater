@@ -9,6 +9,7 @@ using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
+using Ksp2Redux.Tools.Launcher.Services.Mac;
 using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -24,7 +25,7 @@ public partial class FullSourcePreparationServiceTest
         var fs = native.FileSystem;
         Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native, runnableMacPlayer: true);
         fixture.Entry.KeepStockBackup = keepBackup;
-        fixture.Entry.LaunchNatively = true;
+        fixture.Entry.LaunchNatively = false;
         var legacy = CreateLegacySnapshot(fixture);
         fixture.SuppliedFeed = fixture.Feed() with { Patches = [legacy, fixture.Patch] };
         var log = Mock.Of<ILogService>();
@@ -36,15 +37,35 @@ public partial class FullSourcePreparationServiceTest
         var modules = new ModuleDefinitionService();
         var coordinator = fixture.Coordinator();
         var state = new InstallationStateService(fs, zip, coordinator);
+        var installs = new Ksp2InstallService(fixture.Configuration.Object, fs, modules, log, state, coordinator);
+        string support = At(fs, fixture.Root, "Application Support");
+        string wine = At(fs, fixture.Root, "wine");
+        string mac = At(fs, support, "unity.Intercept Games.Kerbal Space Program 2");
+        const string campaign = "Saves/SinglePlayer/Default/save.json";
+        Put(fs, wine, campaign, "wine campaign"u8.ToArray());
+        Put(fs, mac, campaign, "native campaign"u8.ToArray());
+        var environment = Mock.Of<IEnvironmentProvider>(e =>
+            e.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) == support);
+        var folders = new GameDataFolderService(fs, environment, os, Mock.Of<IWineRuntimeService>(w => w.GetGameDataFolder() == wine));
+        var saves = new SaveBackupService(fs, zip, folders, installs, fixture.Configuration.Object);
+        string SavedCampaign(SaveBackup copy)
+        {
+            using var saved = zip.OpenRead(copy.Path);
+            using var reader = new StreamReader(saved.GetEntry(campaign)!.Open());
+            return reader.ReadToEnd();
+        }
         var plans = new InstallPlanService(fs, new CacheService(fs, zip, state), SystemEnvironmentProvider.Instance,
             new ExecutingAssemblyService(), modules, zip, fixture.Space.Object, fixture.Downloads, fixture.Configuration.Object,
             state, installFileLockService: new InstallFileLockService(fs, os), fullSource: coordinator,
-            preparation: fixture.Preparation, os: os);
-        var installs = new Ksp2InstallService(fixture.Configuration.Object, fs, modules, log, state, coordinator);
+            preparation: fixture.Preparation, saveBackupService: saves, os: os);
         string game = fixture.Install;
         string archive = BackupPath(fixture);
         await plans.ApplyToFolder(feed.GetFullSourcePlan(feed.GetLatestVersion()!)!, game,
             _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        var wineBackup = saves.List().Single();
+        Assert.That(SavedCampaign(wineBackup), Is.EqualTo("wine campaign"));
+        fixture.Entry.LaunchNatively = true;
+        Assert.That(saves.List(), Is.Empty);
         installs.TryLoadKsp2Install();
         var omni = installs.Ksp2!;
         Assert.That(omni.FindNativeMacExecutable(), Is.EqualTo(At(fs, game, NATIVE_MAC_EXECUTABLE)));
@@ -81,6 +102,10 @@ public partial class FullSourcePreparationServiceTest
         await plans.ApplyToFolder(feed.GetFullSourcePlan(feed.GetLatestVersion()!, repair: true)!, game,
             _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
         fixture.Entry.StockSourceFolder = null;
+        var nativeBackup = saves.List().Single();
+        Assert.That(SavedCampaign(nativeBackup), Is.EqualTo("native campaign"));
+        fs.File.SetLastWriteTimeUtc(nativeBackup.Path, DateTime.UtcNow.AddDays(-1));
+        Put(fs, mac, campaign, "before downgrade"u8.ToArray());
         await AssertStartsAsync();
         AssertTree(fs, game, fixture.Target);
 
@@ -100,6 +125,8 @@ public partial class FullSourcePreparationServiceTest
         }
 
         await Downgrade();
+        Assert.That(saves.List().Select(SavedCampaign), Is.EquivalentTo(new[] { "before downgrade", "native campaign" }));
+        Assert.That(SavedCampaign(wineBackup), Is.EqualTo("wine campaign"));
         installs.TryLoadKsp2Install();
         var snapshot = installs.Ksp2!;
         Assert.That(snapshot.HasManagedCatalog, Is.False);
