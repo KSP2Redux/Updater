@@ -1501,6 +1501,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             {
                 using FileSystemStream output = _fs.FileStream.New(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 created = true;
+                if (_os.IsNativeMacOS())
+                    _boundary?.Invoke("stage-source-open", true);
                 var buffer = new byte[1024 * 1024];
                 int count;
                 while ((count = input.Read(buffer)) != 0)
