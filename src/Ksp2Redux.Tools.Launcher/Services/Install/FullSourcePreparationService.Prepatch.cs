@@ -62,7 +62,18 @@ public partial class FullSourcePreparationService
         {
             string root = InstallRoot(entry);
             string archive = At(root, "uninstall.zip");
-            IReadOnlyDictionary<string, long>? lengths = _fs.File.Exists(archive) ? _archive.GetCandidateFileLengths(archive) : null;
+            IReadOnlyDictionary<string, long>? lengths = null;
+            if (_fs.File.Exists(archive))
+            {
+                try
+                {
+                    lengths = _archive.GetCandidateFileLengths(archive);
+                }
+                catch (Exception error) when (selected is null && IsArchiveReadFailure(error))
+                {
+                    // Optional length hints from a broken donor must not block a verified stock folder.
+                }
+            }
             foreach (string distribution in new[] { "Steam", "Epic", "Portable" })
             {
                 // A normalized tree alone never authenticates an original portable install.
@@ -165,7 +176,7 @@ public partial class FullSourcePreparationService
         string cache = CacheRoot();
         string staging = At(cache, $"{PREPATCH_STAGE_PREFIX}{Guid.NewGuid():N}");
         string? distribution = _os.IsLinux() && stockPreparation is null
-            ? await RestorePrepatchArchiveAsync(descriptor, prepatch, staging, ct, reportPreparation)
+            ? await RestorePrepatchArchiveAsync(descriptor, prepatch, staging, installationId, ct, reportPreparation)
             : null;
         RecipeSource? original = null;
         string? backup = null;
@@ -305,37 +316,63 @@ public partial class FullSourcePreparationService
             error: message => throw new InvalidDataException(message));
     }
 
-    private async Task<string?> RestorePrepatchArchiveAsync(FullSourceReleaseDescriptor descriptor,
-        StockBaselineManifest prepatch, string staging, CancellationToken ct, Action<LogMessage>? reportPreparation)
+    private static bool IsArchiveReadFailure(Exception error) =>
+        error is InvalidDataException or IOException or UnauthorizedAccessException or JsonException || IsInvalidManifest(error);
+
+    private async Task<bool> TryRestoreLinuxDonorAsync(string archive, StockBaselineManifest stock, string staging, CancellationToken ct)
     {
-        foreach (var entry in _configuration.Config.Ksp2Installs.Where(IsSourceProfile))
+        try
         {
-            string archive = At(InstallRoot(entry), "uninstall.zip");
-            _paths.ValidateControlledPath(archive);
-            if (!_fs.File.Exists(archive))
-                continue;
+            await _archive.RestoreToNewDirectoryAsync(archive, stock, staging, ct);
+            return true;
+        }
+        catch (Exception failure) when (failure is InvalidDataException or EndOfStreamException &&
+                                        !failure.Data.Contains("StockArchiveCleanupFailure"))
+        {
+            // Restore publishes only after verifying every file. A bad ZIP leaves the destination
+            // absent. Cancellation, write failures and incomplete cleanup must still stop repair.
+            return false;
+        }
+    }
+
+    private async Task<string?> RestorePrepatchArchiveAsync(FullSourceReleaseDescriptor descriptor,
+        StockBaselineManifest prepatch, string staging, Guid? installationId, CancellationToken ct, Action<LogMessage>? reportPreparation)
+    {
+        var candidates = _configuration.Config.Ksp2Installs.Where(IsSourceProfile)
+            .OrderByDescending(entry => entry.Id == installationId);
+        foreach (var entry in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            string archive;
             StockBaselineManifest? stored;
+            List<FullSourceBaselineDefinition> definitions;
             try
             {
+                archive = At(InstallRoot(entry), "uninstall.zip");
+                _paths.ValidateControlledPath(archive);
+                if (!_fs.File.Exists(archive))
+                    continue;
                 var bytes = _archive.ReadEmbeddedManifest(archive, ct);
                 stored = bytes is null ? null : StockBaselineManifest.FromJson(bytes);
+                if (stored is not { HasUnixMetadata: true })
+                    continue;
+                definitions = BaselineDefinitions(descriptor, entry);
             }
-            catch (InvalidDataException)
+            catch (Exception error) when (IsArchiveReadFailure(error))
             {
                 continue;
             }
-            if (stored is not { HasUnixMetadata: true })
-                continue;
             var storedFiles = stored.Files.Select(file => file with { UnixMode = null }).ToArray();
-            foreach (var definition in BaselineDefinitions(descriptor, entry))
+            foreach (var definition in definitions)
             {
                 var original = StockBaselineManifest.FromJson(definition.Manifest);
                 if (!original.Files.SequenceEqual(storedFiles) || !original.Directories.SequenceEqual(stored.Directories) ||
                     MatchPrepatchDistribution(descriptor, prepatch, new RecipeSource(original, staging)) is not { } distribution)
                     continue;
                 reportPreparation?.Invoke(Loc.Message("Install.Preparation.RestoringPrepatchCopy"));
-                await _archive.RestoreToNewDirectoryAsync(archive, stored, staging, ct);
-                return distribution;
+                if (await TryRestoreLinuxDonorAsync(archive, stored, staging, ct))
+                    return distribution;
+                break;
             }
         }
         return null;

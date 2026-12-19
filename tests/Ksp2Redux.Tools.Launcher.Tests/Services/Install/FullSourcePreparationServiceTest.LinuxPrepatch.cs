@@ -10,6 +10,7 @@ using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -22,12 +23,8 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
-    [TestCase(false), TestCase(true), Platform("Linux")]
-    public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync(bool migrateLegacy)
+    private static async Task<Fixture> CreateLinuxPrepatchFixtureAsync(NativeLinuxFixture native)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-            throw new PlatformNotSupportedException();
-        using var native = new NativeLinuxFixture("-portable-prepatch");
         var fs = native.FileSystem;
         string stockRoot = At(fs, native.Root, "original");
         string commonRoot = At(fs, native.Root, "normalized");
@@ -87,6 +84,19 @@ public partial class FullSourcePreparationServiceTest
         fixture.Os.Setup(service => service.IsLinux()).Returns(true);
         fixture.Transport.Setup(service => service.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new TrustedReleaseManifest(fixture.Feed(), "online-https:https://fixture.test/manifest-beta.json"));
+        return fixture;
+    }
+
+    [TestCase(false), TestCase(true), Platform("Linux")]
+    public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync(bool migrateLegacy)
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            throw new PlatformNotSupportedException();
+        using var native = new NativeLinuxFixture("-portable-prepatch");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        var stock = fixture.Stock;
+        var target = fixture.Target;
 
         var modes = new Dictionary<string, UnixFileMode>
         {
@@ -175,6 +185,13 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, WEM)), Is.EqualTo(modes[WEM]));
         AssertNoFullPreparationCopies();
 
+        var pipeline = new ReleaseRecipePipeline(fs);
+        var descriptor = fixture.Patch.FullSource!;
+        var common = ReleaseManifestValidator.GetPrepatchBaseline(descriptor)!;
+        const string markerPath = "prepatched.nodelete";
+        string commonRoot = At(fs, native.Root, "normalized");
+        string targetRoot = At(fs, native.Root, "published");
+        var targetFiles = target.Files.ToDictionary(file => file.Path, file => fs.File.ReadAllBytes(At(fs, targetRoot, file.Path)));
         string updateRoot = At(fs, native.Root, "update");
         targetFiles["Redux/new.bin"] = "incremental release data"u8.ToArray();
         var updated = PutManifest(fs, updateRoot, "fixture-linux-update", targetFiles);
@@ -189,7 +206,7 @@ public partial class FullSourcePreparationServiceTest
         var update = pipeline.CreateFeedEntry(updateStockArtifact, stockUpdate, "fixture-linux-update", CHANNEL, "2.0.0.1.201",
             "https://fixture.test/build/release.json", "https://fixture-backup.test/build/release.json",
             [new FullSourceBaselineDefinition(stock.ToJson(), [])], DateTime.UtcNow,
-            prepatchManifest: common.ToJson(), prepatchResources: resources);
+            prepatchManifest: common.ToJson(), prepatchResources: descriptor.PrepatchResources);
         update = update with
         {
             FullSource = update.FullSource! with
@@ -199,7 +216,7 @@ public partial class FullSourcePreparationServiceTest
                     $"https://fixture-backup.test/build/{prefix}release.json")]
             }
         };
-        fixture.SuppliedFeed = feed with { Patches = [update] };
+        fixture.SuppliedFeed = fixture.Feed() with { Patches = [update] };
         fixture.Artifact = updateStockArtifact;
         fixture.ResponseOverride = (url, offset, _) =>
         {
@@ -227,5 +244,134 @@ public partial class FullSourcePreparationServiceTest
             Assert.That(fs.File.ReadAllText(preference), Is.EqualTo("keep"));
         }
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
+    }
+
+    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux")]
+    public async Task LinuxPrepatch_RestartRetiresOnlyVerifiedAbandonedBackupsAsync(bool changed, bool interruptedTarget)
+    {
+        using var native = new NativeLinuxFixture($"-backup-restart-{changed}-{interruptedTarget}");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        var (target, _) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
+            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { }, prepareBackup: true);
+        using var lease = target.StageLease!;
+        string archive = target.PreparedArchive!.Pin.Path;
+        string stages = fs.Path.GetDirectoryName(archive)!;
+        string receipt = fs.Directory.GetFiles(stages, "*.stage-v1").Single();
+        var restart = new FullSourcePreparationService(fs, fixture.Configuration.Object, fixture.Provider,
+            fixture.Downloads, () => fixture.Steam.Object, new ZipFileService(fs), fixture.Space.Object, fixture.Os.Object);
+        await restart.SweepAbandonedStagesAsync();
+        Assert.That(fs.File.Exists(archive), Is.True);
+        AssertTree(fs, target.SourceRoot, fixture.Target);
+
+        // Simulate losing the process after backup verification and before catalog publication.
+        lease.Dispose();
+        string unfinished = At(fs, target.SourceRoot, WEM);
+        if (interruptedTarget)
+            fs.File.WriteAllText(unfinished, "unfinished");
+        if (changed)
+            ChangeStockPayload(fixture, archive);
+        else
+        {
+            using var held = fs.File.Open(archive, FileMode.Open, FileAccess.Read, FileShare.Read);
+            await restart.SweepAbandonedStagesAsync();
+            Assert.That(fs.File.Exists(archive), Is.True);
+            Assert.That(fs.File.Exists(receipt), Is.True);
+        }
+        byte[] before = fs.File.ReadAllBytes(archive);
+        await restart.SweepAbandonedStagesAsync();
+        Assert.That(fs.Directory.Exists(target.SourceRoot), Is.EqualTo(interruptedTarget));
+        Assert.That(fs.File.Exists(archive), Is.EqualTo(changed));
+        Assert.That(fs.File.Exists(receipt), Is.EqualTo(changed || interruptedTarget));
+        if (interruptedTarget)
+            Assert.That(fs.File.ReadAllText(unfinished), Is.EqualTo("unfinished"));
+        if (changed)
+            Assert.That(fs.File.ReadAllBytes(archive), Is.EqualTo(before));
+        AssertTree(fs, fixture.Install, fixture.Stock);
+    }
+
+    [TestCase(true), TestCase(false), Platform("Linux")]
+    public async Task LinuxPrepatch_RepairUsesSelectedArchiveOrNextValidDonorAsync(bool localBackup)
+    {
+        using var native = new NativeLinuxFixture($"-backup-donor-{localBackup}");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        using var services = (ServiceProvider)Services(fixture);
+        await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(await SelectedPlan(fixture),
+            fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        string AddDonor(string name, int index)
+        {
+            string root = At(fs, native.Root, name);
+            fs.Directory.CreateDirectory(root);
+            fixture.Config.Ksp2Installs.Insert(index, new Ksp2InstallEntry { ExePath = At(fs, root, Ksp2Install.KSP2_EXE_NAME) });
+            return At(fs, root, "uninstall.zip");
+        }
+
+        string damaged = AddDonor("damaged", 0);
+        fs.File.Copy(BackupPath(fixture), damaged);
+        ChangeStockPayload(fixture, damaged);
+        byte[] before = fs.File.ReadAllBytes(damaged);
+        string malformed = AddDonor("malformed", 1);
+        fs.File.Copy(BackupPath(fixture), malformed);
+        using (var zip = new ZipArchive(fs.File.Open(malformed, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update))
+        {
+            using var manifest = zip.GetEntry(StockBaselineManifest.MANIFEST_PATH)!.Open();
+            manifest.SetLength(0);
+            manifest.Write("{}"u8);
+        }
+        string locked = AddDonor("locked", 2);
+        fs.File.Copy(BackupPath(fixture), locked);
+        using var held = fs.File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.None);
+        if (!localBackup)
+            fs.File.Move(BackupPath(fixture), AddDonor("healthy", 4));
+        var restoring = LocalizationService.Default.Message("Install.Preparation.RestoringPrepatchCopy");
+        int attempts = 0;
+        var (target, _) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture, repair: true),
+            fixture.Entry.Id, true, null, CancellationToken.None, (_, _) => { }, line =>
+            {
+                if (line == restoring)
+                    ++attempts;
+            });
+        using var lease = target.StageLease;
+        Assert.That(attempts, Is.EqualTo(localBackup ? 1 : 2), "A valid local ZIP should be tried first.");
+        AssertTree(fs, target.SourceRoot, fixture.Target);
+        Assert.That(fs.File.ReadAllBytes(damaged), Is.EqualTo(before));
+    }
+
+    [Test, Platform("Linux")]
+    public async Task LinuxPrepatch_UnreadableDonorCannotBlockVerifiedStockFolderAsync()
+    {
+        using var native = new NativeLinuxFixture("-backup-donor-external");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        fs.File.WriteAllText(At(fs, fixture.Install, WEM), "damaged installed copy");
+        string donor = At(fs, native.Root, "damaged");
+        fs.Directory.CreateDirectory(donor);
+        fixture.Config.Ksp2Installs.Add(new Ksp2InstallEntry { ExePath = At(fs, donor, Ksp2Install.KSP2_EXE_NAME) });
+        string archive = At(fs, donor, "uninstall.zip");
+        fs.File.WriteAllText(archive, "truncated");
+        var descriptor = fixture.Patch.FullSource!;
+        var prepatch = ReleaseManifestValidator.GetPrepatchBaseline(descriptor)!;
+        using (fs.File.Open(archive, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+                await fixture.Preparation.SelectPrepatchOriginalAsync(descriptor, prepatch, null,
+                    CancellationToken.None, installationId: fixture.Entry.Id));
+            Assert.That(failure.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        }
+        fixture.Entry.StockSourceFolder = fixture.StockRoot;
+        var (source, _) = await fixture.Preparation.SelectPrepatchOriginalAsync(descriptor, prepatch, null,
+            CancellationToken.None, installationId: fixture.Entry.Id);
+        Assert.That(source.Root, Is.EqualTo(fixture.StockRoot));
+        Assert.That(fs.File.ReadAllText(archive), Is.EqualTo("truncated"));
+    }
+
+    private static void ChangeStockPayload(Fixture fixture, string archive)
+    {
+        using var zip = new ZipArchive(fixture.Fs.File.Open(archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update);
+        using var stream = zip.GetEntry(WEM)!.Open();
+        stream.WriteByte(0);
     }
 }

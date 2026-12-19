@@ -414,17 +414,18 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             return _pipeline.PrepareDownloaded(artifact.Marker, artifact.Sha256,
                 descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail);
         }
-        FullSourceStockPreparation? backupStock = prepareBackup && buildRecovery ? recoveryStock : null;
+        var backup = prepareBackup && buildRecovery
+            ? SelectParallelBackup(stage, staged.TotalBytes, source, selection.Overlay is not null, recoveryStock, ct)
+            : null;
         FileSystemStream? stageLease = ownStage && CanRetirePreparationStages
-            ? OpenStageLease(stage, staged, _os.IsWindows() ? backupStock?.Stock : null)
+            ? OpenStageLease(stage, staged, backup?.Stock)
             : null;
         StockBaselineManifest target;
         PreparedStockArchive? preparedArchive;
         try
         {
             (target, preparedArchive) = await ReconstructWithBackupAsync(
-                stage, staged.TotalBytes, source, selection.Overlay is not null,
-                backupStock, Reconstruct,
+                stage, backup, Reconstruct,
                 overlap => reportPreparation?.Invoke(packCount != 0
                     ? Loc.Message(overlap ? "Install.Preparation.PacksReadyWithBackup" : "Install.Preparation.PacksReady", packCount)
                     : Loc.Message(overlap ? "Install.Preparation.ReconstructingWithBackup" : "Install.Preparation.Reconstructing")),
@@ -983,15 +984,17 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 else
                 {
                     string restored = At(CacheRoot(), $"restore-{Guid.NewGuid():N}");
+                    StockBaselineManifest archiveStock;
                     try
                     {
-                        var archiveStock = StockArchiveContract(archive, stock, ct);
-                        await _archive.RestoreToNewDirectoryAsync(archive, archiveStock, restored, ct);
+                        archiveStock = StockArchiveContract(archive, stock, ct);
                     }
-                    catch (InvalidDataException)
+                    catch (Exception failure) when (IsArchiveReadFailure(failure))
                     {
                         continue;
                     }
+                    if (!await TryRestoreLinuxDonorAsync(archive, archiveStock, restored, ct))
+                        continue;
                     try
                     {
                         foreach (StockBaselineFile file in stock.Files)
