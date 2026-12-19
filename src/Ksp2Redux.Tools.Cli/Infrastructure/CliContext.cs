@@ -82,6 +82,12 @@ public sealed class CliContext
     /// </summary>
     public IEnvironmentProvider EnvironmentProvider { get; }
 
+    // Running the DLL through dotnet makes ProcessPath point at the shared runtime.
+    internal bool IsDotnetHost =>
+        FileSystem.Path.GetFileName(EnvironmentProvider.ProcessPath) is { } name &&
+        (name.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ||
+         name.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
     /// Gets the reader and writer for environment variables, including the user's PATH.
     /// </summary>

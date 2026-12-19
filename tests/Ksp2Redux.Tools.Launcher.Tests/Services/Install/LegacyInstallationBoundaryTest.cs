@@ -394,6 +394,69 @@ public class LegacyInstallationBoundaryTest
         Assert.That(harness.FileSystem.File.ReadAllText(marker), Is.Empty);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CliSelfUpdateRechecksAfterStagingAndLeavesExistingFilesAlone(bool pending)
+    {
+        var service = new Mock<IFullSourceInstallationService>();
+        var harness = new CliCommandHarness(service.Object);
+        harness.OperatingSystem.Setup(os => os.IsWindows()).Returns(true);
+        harness.Installs.AddInstall(harness.CreateGame(INSTALL_ROOT));
+        var fs = harness.FileSystem;
+        const string folder = @"C:\Tools";
+        const string executable = folder + @"\redux-cli-x64.exe";
+        const string previous = executable + SelfUpdateCommand.SUPERSEDED_SUFFIX;
+        const string other = executable + ".new";
+        fs.Directory.CreateDirectory(folder);
+        fs.File.WriteAllText(executable, "current");
+        fs.File.WriteAllText(previous, "earlier");
+        fs.File.WriteAllText(other, "unrelated");
+        string marker = fs.Path.Combine(INSTALL_ROOT, MARKER);
+        service.Setup(s => s.EnsureReady(INSTALL_ROOT)).Callback(() =>
+        {
+            if (pending && fs.Directory.GetFiles(folder).Length > 3)
+                fs.File.WriteAllText(marker, "interrupted game update");
+        });
+
+        Task ReplaceAsync() => SelfUpdateCommand.ReplaceAsync(harness.Context, executable, "updated"u8.ToArray());
+        if (pending)
+        {
+            await Assert.ThrowsAsync<IOException>(ReplaceAsync);
+            Assert.That(fs.File.ReadAllText(marker), Is.EqualTo("interrupted game update"));
+        }
+        else
+        {
+            await ReplaceAsync();
+        }
+        Assert.That(fs.File.ReadAllText(executable), Is.EqualTo(pending ? "current" : "updated"));
+        Assert.That(fs.File.ReadAllText(previous), Is.EqualTo(pending ? "earlier" : "current"));
+        Assert.That(fs.File.ReadAllText(other), Is.EqualTo("unrelated"));
+        Assert.That(fs.Directory.GetFiles(folder), Has.Length.EqualTo(3));
+    }
+
+    [TestCase("dotnet", false)]
+    [TestCase("dotnet.exe", false)]
+    [TestCase("DOTNET.EXE", true)]
+    public async Task CliSelfManagementLeavesTheSharedDotnetHostIntact(string name, bool update)
+    {
+        var harness = new CliCommandHarness();
+        harness.OperatingSystem.Setup(os => os.IsLinux()).Returns(true);
+        var fs = harness.FileSystem;
+        fs.Directory.CreateDirectory(@"C:\Tools");
+        string host = fs.Path.Combine(@"C:\Tools", name);
+        fs.File.WriteAllText(host, "shared runtime");
+        harness.Environment.ProcessPath = host;
+        int exit = update
+            ? await new SelfUpdateCommand().RunWithContextAsync(harness.Context,
+                new SelfUpdateSettings { AssumeYes = true }, new CancellationToken(true))
+            : await new SelfUninstallCommand().RunWithContextAsync(harness.Context,
+                new SelfUninstallSettings { AssumeYes = true });
+
+        Assert.That(fs.File.ReadAllText(host), Is.EqualTo("shared runtime"));
+        Assert.That(exit, Is.EqualTo(ExitCode.SELF_UPDATE_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("dotnet"));
+    }
+
     /// <summary>
     /// An inactive pending install prevents launcher replacement while healthy profiles remain installable.
     /// </summary>
