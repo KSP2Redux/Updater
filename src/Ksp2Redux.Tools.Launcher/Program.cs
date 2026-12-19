@@ -45,13 +45,75 @@ sealed class Program
 
     private const int StageSettleDelay = 1000;
 
-    private static void TryKillParent(int pid)
+    internal static void ReplaceLauncherExecutable(string incoming, string installed, int? updateParent = null)
     {
+        var fs = new RealFileSystem();
+        PrepareUpdateStep(fs, incoming, installed, updateParent);
+        // The download may be on another drive. Only replace the launcher once a complete
+        // copy is beside it, so disk or sharing errors leave the previous build intact.
+        string directory = fs.Path.GetDirectoryName(fs.Path.GetFullPath(installed))!;
+        string staging = fs.Path.Combine(directory, $".redux-update-{Guid.NewGuid():N}.tmp");
         try
         {
-            var process = Process.GetProcessById(pid);
+            fs.File.Copy(incoming, staging);
+            RetryUpdateFileChange(() => fs.File.Move(staging, installed, overwrite: true));
+        }
+        finally
+        {
+            fs.File.Delete(staging);
+        }
+    }
+
+    internal static void DeletePreviousLauncher(string current, string previous, int? updateParent = null)
+    {
+        var fs = new RealFileSystem();
+        PrepareUpdateStep(fs, current, previous, updateParent);
+        RetryUpdateFileChange(() => fs.File.Delete(previous));
+    }
+
+    private static void PrepareUpdateStep(RealFileSystem fs, string current, string previous, int? updateParent)
+    {
+        string expected = fs.Path.GetFullPath(previous);
+        if (LauncherInstance.SameExecutable(fs.Path.GetFullPath(current), expected))
+            throw new InvalidDataException("The running launcher cannot replace or delete itself.");
+        if (updateParent is { } pid)
+            TryKillParent(pid, expected);
+    }
+
+    // Windows may still hold the executable briefly after WaitForExit. Keep the
+    // retry bounded and propagate unrelated failures such as a full disk immediately.
+    private static void RetryUpdateFileChange(Action change)
+    {
+        const int sharingViolation = 32, lockViolation = 33, userMappedFile = 1224;
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                change();
+                return;
+            }
+            catch (Exception error) when (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && attempt < 20 &&
+                (error is UnauthorizedAccessException ||
+                 error is IOException && (error.HResult & 0xffff) is sharingViolation or lockViolation or userMappedFile))
+            {
+                Thread.Sleep(250);
+            }
+        }
+    }
+
+    internal static void TryKillParent(int pid, string expectedExecutable)
+    {
+        if (pid <= 0 || pid == SystemEnvironmentProvider.Instance.ProcessId) return;
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            // The original launcher normally exits immediately. Its PID can already belong to a new process.
+            using var current = Process.GetCurrentProcess();
+            if (process.StartTime > current.StartTime || !LauncherInstance.IsUpdateParent(process, expectedExecutable))
+                return;
             process.Kill(false);
-            process.WaitForExit();
+            // A terminated Linux process can remain visible until its own parent reaps it.
+            process.WaitForExit(3000);
         }
         catch
         {
@@ -99,14 +161,11 @@ sealed class Program
             }
             if (options.ParentProcessId is { } pid && options.Executable is { } exe)
             {
-                TryKillParent(pid);
-                Thread.Sleep(StageSettleDelay);
-
                 try
                 {
 #pragma warning disable RS0030
                     var whereAmI = Path.GetFullPath(Environment.ProcessPath!);
-                    File.Copy(whereAmI, exe, true);
+                    ReplaceLauncherExecutable(whereAmI, exe, pid);
                     Thread.Sleep(StageSettleDelay);
                     var stageArgs = $"--pid \"{Environment.ProcessId}\" --prev \"{whereAmI}\" {RenderingFlags}".TrimEnd();
                     var startInfo = new ProcessStartInfo(exe, stageArgs)
@@ -127,13 +186,9 @@ sealed class Program
             }
             else if (options is { PreviousExecutablePath: { } previousExecutablePath, ParentProcessId: { } pidP })
             {
-                TryKillParent(pidP);
-                Thread.Sleep(StageSettleDelay);
                 try
                 {
-#pragma warning disable RS0030
-                    File.Delete(previousExecutablePath);
-#pragma warning restore RS0030
+                    DeletePreviousLauncher(SystemEnvironmentProvider.Instance.ProcessPath!, previousExecutablePath, pidP);
                 }
                 catch (Exception e)
                 {
@@ -143,12 +198,13 @@ sealed class Program
             }
         }
 
+        IDisposable? reservation = null;
         try
         {
             var parsed = Parser.Default.ParseArguments<Options>(args);
             var options = (parsed as Parsed<Options>)?.Value;
             // Retain the original launcher's marker before the update step can terminate its parent.
-            using var reservation = LauncherInstance.TryReserve(options?.ParentProcessId,
+            reservation = LauncherInstance.TryReserve(options?.ParentProcessId,
                 options?.Executable ?? options?.PreviousExecutablePath);
             if (reservation is null)
             {
@@ -156,6 +212,11 @@ sealed class Program
                 return;
             }
             parsed.WithParsed(ApplyOptions);
+            if (PartialUpdate || SelfUpdateBlockReason is not null)
+            {
+                reservation = LauncherInstance.TryReserveAfterFailedUpdate(reservation);
+                if (reservation is null) return;
+            }
             var builder = BuildAvaloniaApp();
             if (CreateWin32Options(_softwareRendering, _noComposition) is { } win32Options)
             {
@@ -170,6 +231,10 @@ sealed class Program
 #pragma warning disable RS0030
             Environment.Exit(1);
 #pragma warning restore RS0030
+        }
+        finally
+        {
+            reservation?.Dispose();
         }
     }
 

@@ -1021,6 +1021,12 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
     <value>请选择现有的本地文件夹，并确保它与要修改的游戏目录分开。不能使用驱动器根目录、网络共享或链接文件夹。</value>
   </data>
+  <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
+    <value>KSP2正在运行，或启动器无法确认游戏是否已退出。请关闭游戏后重试。游戏文件和恢复文件均已保留。</value>
+  </data>
+  <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
+    <value>启动器检查游戏文件时，KSP2启动了。请关闭游戏后重试。游戏文件和恢复文件均已保留。</value>
+  </data>
   <data name="Install.Uninstalling" xml:space="preserve">
     <value>正在卸载KSP2 Redux</value>
   </data>

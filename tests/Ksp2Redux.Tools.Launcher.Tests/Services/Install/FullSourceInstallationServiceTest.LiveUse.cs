@@ -127,6 +127,28 @@ public partial class FullSourceInstallationServiceTest
         LiveUseUnchanged(fixture, before);
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task LiveUse_CliAsksToCloseGameWithoutSuggestingAReinstall(bool alreadyRunning)
+    {
+        Fixture fixture = Create();
+        fixture.GameProcesses.SetupSequence(service => service.IsRunning(fixture.Install))
+            .Returns(alreadyRunning).Returns(true);
+        var before = LiveUseSnapshot(fixture);
+        using var output = new StringWriter();
+        var context = Context(fixture, output);
+        var plan = new InstallPlan
+        {
+            FullSourceInstallationId = fixture.Entry.Id, FullSourceTarget = fixture.Target2, FullSourceStock = fixture.Stock
+        };
+        var install = new Ksp2Install(fixture.Fs, Mock.Of<IModuleDefinitionService>(), fixture.Entry.ExePath);
+        int result = await InstallWorkflow.ApplyAsync(context, plan, install, null, CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        Assert.That(output.ToString(), Does.Contain("KSP2").And.Contain("Close").And.Not.Contain("reinstall"));
+        LiveUseUnchanged(fixture, before);
+    }
+
     /// <summary>
     /// Authentication delays cannot let a game start before initial catalog publication.
     /// </summary>

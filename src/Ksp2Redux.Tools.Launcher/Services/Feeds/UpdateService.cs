@@ -303,13 +303,7 @@ public class UpdateService : IUpdateService
                     return true;
 
                 var updateDir = _fileSystem.Path.Combine(_launcherConfigService.GetLocalStorageDirectory(), "update");
-                _fileSystem.Directory.CreateDirectory(updateDir);
-                foreach (var stale in _fileSystem.Directory.EnumerateFiles(updateDir))
-                {
-                    try { _fileSystem.File.Delete(stale); } catch { }
-                }
-
-                var updatePath = _fileSystem.Path.Combine(updateDir, asset.Name);
+                var updatePath = PrepareDownloadPath(_fileSystem, updateDir, asset.Name, _environmentProvider.ProcessPath!);
                 await _fileSystem.File.WriteAllBytesAsync(updatePath, bytes);
                 _log.Info($"Wrote update binary to {updatePath}. Triggering restart.");
 
@@ -349,6 +343,23 @@ public class UpdateService : IUpdateService
         return true;
     }
     
+    internal static string PrepareDownloadPath(IFileSystem fs, string updateDir, string assetName, string current)
+    {
+        // After a partial update the running launcher may be the previous download itself.
+        current = fs.Path.GetFullPath(current);
+        updateDir = fs.Path.GetFullPath(updateDir);
+        fs.Directory.CreateDirectory(updateDir);
+        foreach (var stale in fs.Directory.EnumerateFiles(updateDir))
+        {
+            if (LauncherInstance.SameExecutable(stale, current)) continue;
+            try { fs.File.Delete(stale); } catch { }
+        }
+        string candidate = fs.Path.GetFullPath(fs.Path.Combine(updateDir, assetName));
+        return LauncherInstance.SameExecutable(candidate, current)
+            ? fs.Path.Combine(updateDir, $"redux-update-{Guid.NewGuid():N}{fs.Path.GetExtension(assetName)}")
+            : candidate;
+    }
+
     private async Task ShowUpdateFailedAsync()
     {
         var repo = _launcherConfigService.Config.LauncherRepo.TrimEnd('/');
