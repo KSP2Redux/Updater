@@ -69,30 +69,27 @@ public class ManifestReleasesFeed(
 
     public IEnumerable<GameVersion> GetAllVersions()
     {
-        if (_manifest?.Patches != null)
-            foreach (var release in _manifest.Patches)
-            {
-                var pversion = release.ParseVersion();
-                pversion.Channel = CurrentChannel;
-                pversion.ReleasedAt = release.ReleasedAt;
-                pversion.Label = release.Label;
-                yield return pversion;
-            }
+        if (_manifest?.Patches is null) yield break;
+
+        // Keep every route in the graph. In the picker, the recipe takes precedence over legacy duplicates.
+        foreach (var release in _manifest.Patches.DistinctBy(patch => patch.Version))
+        {
+            var version = release.ParseVersion();
+            version.Channel = CurrentChannel;
+            version.ReleasedAt = release.ReleasedAt;
+            version.Label = release.Label;
+            yield return version;
+        }
     }
 
-    public GameVersion? GetLatestVersion()
-    {
-        var latest = _manifest?.Patches?
-            .Where(p => !string.IsNullOrWhiteSpace(p.Version))
-            .OrderByDescending(p => p.ReleasedAt)
-            .FirstOrDefault();
-        if (latest is null) return null;
-        var v = latest.ParseVersion();
-        v.Channel = CurrentChannel;
-        v.ReleasedAt = latest.ReleasedAt;
-        v.Label = latest.Label;
-        return v;
-    }
+    /// <summary>Order distinct builds consistently for Home, CLI listing and updates.</summary>
+    /// <returns>Published versions, oldest first.</returns>
+    public IEnumerable<GameVersion> GetVersionsByReleaseDate() => GetAllVersions()
+        .OrderBy(version => version.ReleasedAt)
+        .ThenBy(version => version.VersionNumber)
+        .ThenBy(version => uint.TryParse(version.BuildNumber, out uint build) ? build : 0);
+
+    public GameVersion? GetLatestVersion() => GetVersionsByReleaseDate().LastOrDefault();
 
     //find the best path to use to get user to the correct game version from their game version
     public InstallPlan GetPatchListToVersion(GameVersion fromGameVersion, GameVersion toGameVersion, bool fromManagedInstall = false)

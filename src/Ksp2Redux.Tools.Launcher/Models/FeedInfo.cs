@@ -22,6 +22,7 @@ public class FeedInfo
     {
         get
         {
+            if (string.IsNullOrWhiteSpace(Repository)) return null;
             string repository = Repository.TrimEnd('/');
             if ((!repository.Equals(LauncherConfig.PUBLIC_REPOSITORY, StringComparison.OrdinalIgnoreCase) &&
                  !repository.Equals("KSP2Redux/Redux", StringComparison.OrdinalIgnoreCase)) ||

@@ -43,6 +43,23 @@ public class Ksp2Install
             ? plan.MatchesInstalledRelease(ManagedRelease)
             : ManagedRelease is null && version.Equals(GameVersion);
 
+    /// <summary>Protect a managed public release when the mirror is missing its current recipe list.</summary>
+    /// <param name="version">The newest version visible on the selected channel.</param>
+    /// <param name="plan">The full-source plan, or null for a legacy patch.</param>
+    /// <returns>True if the player must select a specific version to leave the installed release.</returns>
+    public bool RequiresExplicitSelection(GameVersion version, InstallPlan? plan)
+    {
+        if (ManagedRelease is null || GameVersion is null || version.Channel != ManagedRelease.Channel ||
+            version.Channel is not (ReleaseChannels.SNAPSHOT or ReleaseChannels.STABLE))
+            return false;
+
+        if (plan?.IsFullSource != true || version.VersionNumber < GameVersion.VersionNumber)
+            return true;
+        return version.VersionNumber == GameVersion.VersionNumber &&
+            uint.TryParse(version.BuildNumber, out uint candidate) && uint.TryParse(GameVersion.BuildNumber, out uint installed) &&
+            candidate < installed;
+    }
+
     public Exception? VersionDetectionException { get; private set; }
 
     public string InstallDir { get; }

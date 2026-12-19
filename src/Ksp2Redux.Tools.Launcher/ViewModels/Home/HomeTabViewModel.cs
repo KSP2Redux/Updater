@@ -800,8 +800,9 @@ public partial class HomeTabViewModel : ViewModelBase
         {
             _appliedLaunchVersionDefault = true;
             var latest = value.GetLatestVersion();
+            var latestPlan = latest is null ? null : value.GetFullSourcePlan(latest);
             if (latest is not null && (_ksp2InstallService.Ksp2 is not { } active ||
-                !IsInstalledSelection(active, new GameVersionViewModel(latest))))
+                (!active.IsInstalledVersion(latest, latestPlan) && !active.RequiresExplicitSelection(latest, latestPlan))))
             {
                 defaultVersion = Versions.FirstOrDefault(v =>
                     v.Channel == activeChannel && v.Version.Equals(latest)) ?? currentVersion;

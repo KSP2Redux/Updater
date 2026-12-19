@@ -206,7 +206,8 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         if (!stableHasReleases) return;
         if (ActiveEntry is not { } entry) return;
 
-        var switched = entry.ReleaseChannel == "beta";
+        // A snapshot installed through the CLI may precede the first GUI run.
+        var switched = entry.ReleaseChannel == "beta" && Ksp2?.HasManagedCatalog != true;
         if (switched) entry.ReleaseChannel = "stable";
         launcherConfigService.Config.AutoSwitchedToStable = true;
         launcherConfigService.Save();
