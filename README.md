@@ -102,6 +102,12 @@ newer saves and mods, so keep a separate copy of saves you want to use again.
 If installation stops after restoring the original game, fix the reported problem
 and choose the desired release again.
 
+If a legacy restore was interrupted while the game executable was missing, keep
+`uninstall.zip` and `UninstallTemp` in place. Select that profile and use **Uninstall
+Redux** in Settings or `redux-launcher-cli uninstall`. The launcher verifies the
+folder and backup before it resumes the restore. Once the original game is back,
+choose the snapshot again.
+
 ## Development
 
 Requires the .NET 11 SDK (pinned in `global.json`).

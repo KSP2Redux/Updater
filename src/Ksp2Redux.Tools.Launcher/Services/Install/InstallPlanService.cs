@@ -830,7 +830,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     private long GetSnapshotSize(string directory, string prefix, List<string> ignoredDirectories, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (ignoredDirectories.Contains(prefix)) return 0;
+        if (CacheService.IsIgnored(fileSystem, prefix, ignoredDirectories)) return 0;
 
         long total = 0;
         var dir = fileSystem.DirectoryInfo.New(directory);

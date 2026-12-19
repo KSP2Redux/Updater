@@ -185,23 +185,26 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
     }
 
-    [Test]
-    public async Task LegacyUpgrade_CreditsOnlyFilesRemovedByRestoreAndReusesTheMarkerOnRetry()
+    [TestCase("Redux/Config/preferences")]
+    [TestCase("Mods/example/plugin.dll")]
+    public async Task LegacyUpgrade_CreditsOnlyFilesRemovedByRestoreAndReusesTheMarkerOnRetry(string retained)
     {
         var fixture = Create();
         var fs = fixture.Fs;
         PutLegacyBackup(fixture);
         fixture.Entry.KeepStockBackup = false;
-        const string config = "Redux/Config/preferences";
+        // Start with the spelling a Windows player used when creating their mods folder.
+        fs.File.Delete(At(fs, fixture.Install, "mods/user.txt"));
+        fs.Directory.Delete(At(fs, fixture.Install, "mods"));
         const string overlay = "Redux/legacy.bin";
         byte[] contents = new byte[2 * 1024 * 1024];
-        Put(fs, fixture.Install, config, contents);
+        Put(fs, fixture.Install, retained, contents);
         using var services = (ServiceProvider)Services(fixture);
         var plan = await SelectedPlan(fixture);
         Task Apply() => services.GetRequiredService<IInstallPlanService>().ApplyToFolder(
             plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
 
-        // The marker fits, the release does not. Preserved settings do not count as reclaimed space.
+        // The marker fits, the release does not. Retained files do not count as reclaimed space.
         long free = 512L * 1024 * 1024 + fixture.Patch.Size + 1024;
         fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(() => free);
         var error = await Assert.ThrowsAsync<InsufficientDiskSpaceException>(Apply);
@@ -218,7 +221,7 @@ public partial class FullSourcePreparationServiceTest
             });
         await Apply();
         AssertTree(fs, fixture.Install, fixture.Target);
-        Assert.That(fs.FileInfo.New(At(fs, fixture.Install, config)).Length, Is.EqualTo(contents.Length));
+        Assert.That(fs.FileInfo.New(At(fs, fixture.Install, retained)).Length, Is.EqualTo(contents.Length));
         Assert.That(fixture.Requests.Count(request => request.Url.EndsWith("/release.json", StringComparison.Ordinal)), Is.EqualTo(1));
     }
 
