@@ -56,6 +56,7 @@ public class ManifestReleasesFeedProviderService(
     private AssetDirectory? _assetDirectory;
 
     internal Func<TimeSpan, CancellationToken, Task> RetryDelayAsync { get; init; } = Task.Delay;
+    internal TimeSpan? MetadataIdleTimeout { get; init; }
 
     private sealed record AssetDirectory(string TagUrl, string CredentialHash, DateTimeOffset Expires,
         Dictionary<string, string> Assets);
@@ -126,10 +127,12 @@ public class ManifestReleasesFeedProviderService(
     // These identifiers must round-trip through the version picker and the install plan's lookup key.
     private static bool IsPublicVersion(string? value)
     {
-        int separator = value?.LastIndexOf('.') ?? -1;
-        return separator > 0 && Version.TryParse(value![..separator], out var version) &&
+        if (string.IsNullOrEmpty(value)) return false;
+        int separator = value.LastIndexOf('.');
+        return separator > 0 && Version.TryParse(value[..separator], out var version) &&
                version.Revision >= 0 && version.ToString() == value[..separator] &&
-               uint.TryParse(value.AsSpan(separator + 1), out _);
+               uint.TryParse(value.AsSpan(separator + 1), out uint build) &&
+               build.ToString(System.Globalization.CultureInfo.InvariantCulture) == value[(separator + 1)..];
     }
 
     private async Task<byte[]> DownloadManifestAsync(string url, string? githubToken, CancellationToken ct, bool retryInterrupted = true)
@@ -178,16 +181,29 @@ public class ManifestReleasesFeedProviderService(
         } or
         OperationCanceledException { InnerException: TimeoutException };
 
-    private static async Task<byte[]> ReadMetadataAsync(HttpResponseMessage response, CancellationToken ct)
+    private async Task<byte[]> ReadMetadataAsync(HttpResponseMessage response, CancellationToken ct)
     {
         if (response.Content.Headers.ContentLength > ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES)
             throw new InvalidDataException("Release feed exceeds the 64 MiB metadata budget.");
         await using var input = await response.Content.ReadAsStreamAsync(ct);
         using var bytes = new MemoryStream();
         var buffer = new byte[64 * 1024];
-        int read;
-        while ((read = await input.ReadAsync(buffer, ct)) != 0)
+        // ResponseHeadersRead stops the HTTP timeout at the headers. A large feed can take
+        // minutes on a slow connection, so restart the idle timer whenever bytes arrive.
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        while (true)
         {
+            idle.CancelAfter(MetadataIdleTimeout ?? _downloadClient.Timeout);
+            int read;
+            try
+            {
+                read = await input.ReadAsync(buffer, idle.Token);
+            }
+            catch (OperationCanceledException failure) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new HttpRequestException(HttpRequestError.ConnectionError, "Release metadata transfer stalled.", failure);
+            }
+            if (read == 0) break;
             if (bytes.Length + read > ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES)
                 throw new InvalidDataException("Release feed exceeds the 64 MiB metadata budget.");
             bytes.Write(buffer, 0, read);
@@ -244,7 +260,7 @@ public class ManifestReleasesFeedProviderService(
             return await GetPublicChannelAsync(source, channel);
         string? directUrl = feed.GetManifestUrl(source);
         if (!string.IsNullOrWhiteSpace(directUrl))
-            return await GetPublicManifest(directUrl, source);
+            return await GetPublicManifest(directUrl, source, feed.GetManifestUrl(source.GetAlternate()));
 
         var (owner, name) = ParseRepository(feed.Repository);
 
@@ -286,7 +302,7 @@ public class ManifestReleasesFeedProviderService(
     {
         // Keep both routes in one channel for explicit rollback. Install and repair recheck the
         // selected recipe independently, without relying on this combined display list.
-        using var timeout = new CancellationTokenSource(_downloadClient.Timeout);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
         try
         {
             string legacyUrl = PublicManifestUrl(source, channel, recipes: false);
@@ -325,11 +341,11 @@ public class ManifestReleasesFeedProviderService(
         }
     }
 
-    private async Task<ReleaseManifest?> GetPublicManifest(string url, PatchDownloadSource source)
+    private async Task<ReleaseManifest?> GetPublicManifest(string url, PatchDownloadSource source, string? alternate)
     {
         var ct = CancellationToken.None;
         log.Info($"Fetching {source} manifest: {url}");
-        var request = CreateRequest(HttpMethod.Get, url);
+        using var request = CreateRequest(HttpMethod.Get, url);
         try
         {
             using var response = await _downloadClient.SendAsync(request, ct);
@@ -346,7 +362,9 @@ public class ManifestReleasesFeedProviderService(
         catch (Exception ex)
         {
             log.Error($"Manifest fetch failed for {url}.", ex);
-            throw new PatchDownloadException(source, $"Could not load the {source} release manifest.", ex);
+            bool canSwitch = Uri.TryCreate(alternate, UriKind.Absolute, out var mirror) &&
+                mirror.Scheme == "https" && mirror.UserInfo.Length == 0 && mirror != request.RequestUri;
+            throw new PatchDownloadException(source, $"Could not load the {source} release manifest.", ex, canSwitch);
         }
     }
 

@@ -821,7 +821,15 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             FeedInfo[] configured = _configuration.Config.Feeds.Where(feed => feed.HasSameAuthority(selection)).ToArray();
             if (configured.Length != 1)
                 throw new InvalidDataException("The selected authority does not identify one currently configured feed.");
-            releases = await ReadReleasesAsync(configured[0], ct);
+            var source = _configuration.Config.PatchDownloadSource;
+            try
+            {
+                releases = await ReadReleasesAsync(configured[0], ct);
+            }
+            catch (Exception failure) when (configured[0].PublicChannel == channel && IsUnavailable(failure, ct))
+            {
+                throw new PatchDownloadException(source, $"Could not load the {source} release manifest.", failure);
+            }
         }
         AuthorityRelease[] matches = releases.Where(release => release.Descriptor.ReleaseId == releaseId &&
             release.Descriptor.Channel == channel).ToArray();
@@ -836,6 +844,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         };
     }
 
+    private static bool IsUnavailable(Exception failure, CancellationToken ct) =>
+        !ct.IsCancellationRequested && failure is HttpRequestException or HttpIOException or TaskCanceledException;
+
     private async Task<List<AuthorityRelease>> ReleasesAsync(CancellationToken ct)
     {
         var releases = new List<AuthorityRelease>();
@@ -847,7 +858,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             {
                 releases.AddRange(await ReadReleasesAsync(feed, ct));
             }
-            catch (Exception failure) when (failure is HttpRequestException || failure is TaskCanceledException && !ct.IsCancellationRequested)
+            catch (Exception failure) when (IsUnavailable(failure, ct))
             {
                 // Discovery may use another configured authority. Bound verification never takes this fallback.
                 unavailable ??= failure;

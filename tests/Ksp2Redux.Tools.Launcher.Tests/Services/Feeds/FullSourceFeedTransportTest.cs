@@ -104,7 +104,8 @@ public partial class FullSourceFeedTransportTest
     }
 
     private static ManifestReleasesFeedProviderService Service(HttpMessageHandler handler,
-        Func<TimeSpan, CancellationToken, Task>? delay = null, PatchDownloadSource source = PatchDownloadSource.R2)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, PatchDownloadSource source = PatchDownloadSource.R2,
+        TimeSpan? idleTimeout = null)
     {
         var assembly = new Mock<IAssemblyService>();
         assembly.Setup(service => service.GetName()).Returns(new AssemblyName("Fixture") { Version = new Version(1, 0) });
@@ -112,8 +113,31 @@ public partial class FullSourceFeedTransportTest
         configuration.SetupGet(service => service.Config).Returns(new LauncherConfig { PatchDownloadSource = source });
         return new ManifestReleasesFeedProviderService(assembly.Object, configuration.Object, Mock.Of<ILogService>(), handler)
         {
-            RetryDelayAsync = delay ?? Task.Delay
+            RetryDelayAsync = delay ?? Task.Delay,
+            MetadataIdleTimeout = idleTimeout
         };
+    }
+
+    [Test]
+    public async Task StalledMetadataBody_RetriesWithoutWaitingForCallerCancellation()
+    {
+        var stream = new Mock<Stream>();
+        stream.SetupGet(s => s.CanRead).Returns(true);
+        stream.Setup(s => s.ReadAsync(It.IsAny<Memory<byte>>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Memory<byte> _, CancellationToken token) =>
+            {
+                await Task.Delay(Timeout.Infinite, token).WaitAsync(TimeSpan.FromSeconds(3));
+                return 0;
+            });
+        int attempts = 0;
+        var handler = new Handler();
+        var valid = handler.Respond;
+        handler.Respond = request => ++attempts == 1
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream.Object) }
+            : valid(request);
+        var provider = Service(handler, (_, _) => Task.CompletedTask, idleTimeout: TimeSpan.FromMilliseconds(100));
+        await provider.GetTrustedManifestAsync(LoopbackFeed(), CancellationToken.None);
+        Assert.That(attempts, Is.EqualTo(2));
     }
 
     /// <summary>

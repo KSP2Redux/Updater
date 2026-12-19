@@ -70,10 +70,13 @@ public class UpdateCommandTest
         harness.InstallPlan.Verify(InstallCommandTest.Apply, Times.Never);
     }
 
-    [TestCase(false, false)]
-    [TestCase(true, false)]
-    [TestCase(false, true)]
-    public async Task ManagedSnapshot_OnlyExplicitInstallCanSelectAnOlderRelease(bool staleRecipe, bool explicitInstall)
+    [TestCase(false, false, "beta")]
+    [TestCase(true, false, "beta")]
+    [TestCase(false, true, "beta")]
+    [TestCase(false, false, "stable")]
+    [TestCase(true, false, "stable")]
+    [TestCase(false, true, "stable")]
+    public async Task ManagedSnapshot_OnlyExplicitInstallCanSelectAnOlderRelease(bool staleRecipe, bool explicitInstall, string preferred)
     {
         var coordinator = new Mock<IFullSourceInstallationService>();
         coordinator.Setup(c => c.HasCatalog(GAME)).Returns(true);
@@ -81,9 +84,10 @@ public class UpdateCommandTest
             new FullSourceReleaseIdentity("current", "beta", "0.2.9.0.110201", new string('A', 64), "fixture"));
         var harness = new CliCommandHarness(coordinator.Object);
         var entry = harness.Installs.AddInstall(harness.CreateGame(GAME), "Managed");
+        entry.ReleaseChannel = preferred;
         var older = Patch("0.2.9.0.109473", null);
         if (staleRecipe)
-            older = older with { FullSource = new FullSourceReleaseDescriptor("previous", "beta", older.Version,
+            older = older with { FullSource = new FullSourceReleaseDescriptor("previous", preferred, older.Version,
                 [], new string('B', 64), "https://fixture.test/release.json", "https://mirror.test/release.json", [], 1) };
         harness.FeedProvider.Setup(p => p.GetManifest(It.IsAny<FeedInfo>())).ReturnsAsync(new ReleaseManifest
         {

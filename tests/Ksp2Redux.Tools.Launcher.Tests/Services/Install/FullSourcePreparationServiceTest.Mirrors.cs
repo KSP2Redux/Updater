@@ -34,6 +34,8 @@ public partial class FullSourcePreparationServiceTest
     /// <param name="channel">The public release channel.</param>
     /// <returns>The verification task.</returns>
     [TestCase(PatchDownloadSource.R2, "release.json", "beta")]
+    [TestCase(PatchDownloadSource.R2, "manifest", "stable")]
+    [TestCase(PatchDownloadSource.GitHub, "manifest", "beta")]
     [TestCase(PatchDownloadSource.R2, "pack-000000.bin", "stable")]
     [TestCase(PatchDownloadSource.GitHub, "release.json", "stable")]
     [TestCase(PatchDownloadSource.GitHub, "pack-000000.bin", "beta")]
@@ -43,6 +45,7 @@ public partial class FullSourcePreparationServiceTest
         var service = Services(fixture).GetRequiredService<IInstallPlanService>();
         InstallPlan plan = await SelectedPlan(fixture);
         Task InstallAsync() => service.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        fixture.Offline = filename == "manifest";
         fixture.ResponseOverride = (url, offset, _) => new Uri(url).Segments.Last() == filename
             ? new HttpResponseMessage(HttpStatusCode.NotFound) : fixture.Response(url, offset);
 
@@ -52,6 +55,7 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
 
         fixture.Config.PatchDownloadSource = source.GetAlternate();
+        fixture.Offline = false;
         fixture.Requests.Clear();
         fixture.ResponseOverride = null;
         var selected = fixture.Patch;
@@ -63,7 +67,8 @@ public partial class FullSourcePreparationServiceTest
         fixture.Patch = selected;
         await InstallAsync();
         string alternate = source == PatchDownloadSource.R2 ? selected.FullSource!.GitHubArtifactUrl : selected.FullSource!.R2ArtifactUrl;
-        Assert.That(fixture.Requests.Select(request => request.Url), Does.Contain(new Uri(new Uri(alternate), filename).AbsoluteUri));
+        string expectedFile = filename == "manifest" ? "release.json" : filename;
+        Assert.That(fixture.Requests.Select(request => request.Url), Does.Contain(new Uri(new Uri(alternate), expectedFile).AbsoluteUri));
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
     }
 

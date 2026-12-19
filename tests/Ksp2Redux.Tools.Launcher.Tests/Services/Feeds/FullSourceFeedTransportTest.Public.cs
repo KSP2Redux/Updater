@@ -4,6 +4,7 @@ using System.Text.Json;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Moq;
 
@@ -126,6 +127,7 @@ public partial class FullSourceFeedTransportTest
     [TestCase("server error")]
     [TestCase("wrong channel")]
     [TestCase("wrong schema")]
+    [TestCase("invalid build")]
     [TestCase("duplicate release")]
     [TestCase("duplicate version")]
     [TestCase("legacy in recipes")]
@@ -146,6 +148,10 @@ public partial class FullSourceFeedTransportTest
                     "server error" => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
                     "wrong channel" => JsonFeed(recipes with { Channel = "stable", Patches = [] }),
                     "wrong schema" => JsonFeed(legacy),
+                    "invalid build" => JsonFeed(recipes with { Patches = [recipe with
+                    {
+                        Version = "1.0.0.0.-0", FullSource = recipe.FullSource! with { Version = "1.0.0.0.-0" }
+                    }] }),
                     "duplicate release" => JsonFeed(recipes with { Patches = [recipe, recipe with
                     {
                         Version = "1.0.0.0.1", FullSource = recipe.FullSource! with { Version = "1.0.0.0.1" }
@@ -167,6 +173,21 @@ public partial class FullSourceFeedTransportTest
         else
             Assert.That(feed.GetAllVersions(), Is.Empty);
         Assert.That(async () => await provider.GetTrustedManifestAsync(configured, CancellationToken.None), Throws.Exception);
+    }
+
+    [TestCase(null, false)]
+    [TestCase("https://custom.test/manifest-beta.json", false)]
+    [TestCase("https://other.test/manifest-beta.json", true)]
+    public async Task CustomMirror_OffersOnlyADistinctConfiguredAlternative(string? alternative, bool canSwitch)
+    {
+        var configured = new FeedInfo
+        {
+            Filename = "manifest-beta.json", Repository = LauncherConfig.PUBLIC_REPOSITORY,
+            R2ManifestUrl = "https://custom.test/manifest-beta.json", GitHubManifestUrl = alternative
+        };
+        var provider = Service(new Handler { Respond = _ => new HttpResponseMessage(HttpStatusCode.BadGateway) });
+        var failure = await Assert.ThrowsAsync<PatchDownloadException>(() => provider.GetManifest(configured));
+        Assert.That(failure.CanSwitchSource, Is.EqualTo(canSwitch));
     }
 
     [Test]
