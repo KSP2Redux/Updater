@@ -353,6 +353,46 @@ public class LegacyInstallationBoundaryTest
         Assert.That(harness.FileSystem.File.ReadAllText(marker), Is.Empty);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CliSelfUpdateRechecksAfterStagingAndLeavesExistingFilesAlone(bool pending)
+    {
+        var service = new Mock<IFullSourceInstallationService>();
+        var harness = new CliCommandHarness(service.Object);
+        harness.OperatingSystem.Setup(os => os.IsWindows()).Returns(true);
+        harness.Installs.AddInstall(harness.CreateGame(INSTALL_ROOT));
+        var fs = harness.FileSystem;
+        const string folder = @"C:\Tools";
+        const string executable = folder + @"\redux-cli-x64.exe";
+        const string previous = executable + SelfUpdateCommand.SUPERSEDED_SUFFIX;
+        const string other = executable + ".new";
+        fs.Directory.CreateDirectory(folder);
+        fs.File.WriteAllText(executable, "current");
+        fs.File.WriteAllText(previous, "earlier");
+        fs.File.WriteAllText(other, "unrelated");
+        string marker = fs.Path.Combine(INSTALL_ROOT, MARKER);
+        service.Setup(s => s.EnsureReady(INSTALL_ROOT)).Callback(() =>
+        {
+            if (pending && fs.Directory.GetFiles(folder).Length > 3)
+                fs.File.WriteAllText(marker, "interrupted game update");
+        });
+
+        Task ReplaceAsync() => SelfUpdateCommand.ReplaceAsync(harness.Context, executable, "updated"u8.ToArray());
+        if (pending)
+        {
+            await Assert.ThrowsAsync<IOException>(ReplaceAsync);
+            Assert.That(fs.File.ReadAllText(marker), Is.EqualTo("interrupted game update"));
+        }
+        else
+        {
+            await ReplaceAsync();
+        }
+        Assert.That(fs.File.ReadAllText(executable), Is.EqualTo(pending ? "current" : "updated"));
+        Assert.That(fs.File.ReadAllText(previous), Is.EqualTo(pending ? "earlier" : "current"));
+        Assert.That(fs.File.ReadAllText(other), Is.EqualTo("unrelated"));
+        Assert.That(fs.Directory.GetFiles(folder), Has.Length.EqualTo(3));
+    }
+
     /// <summary>
     /// An inactive pending install prevents launcher replacement while healthy profiles remain installable.
     /// </summary>

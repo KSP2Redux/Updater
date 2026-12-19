@@ -15,10 +15,10 @@ public sealed class SelfUpdateCommand : ReduxCommand<SelfUpdateSettings>
     public const string SUPERSEDED_SUFFIX = ".old";
 
     /// <inheritdoc />
-
     protected override bool NoticeApplies => false;
 
-
+    /// <inheritdoc />
+    protected override bool RequiresReservation(SelfUpdateSettings settings) => !settings.CheckOnly;
 
     /// <inheritdoc />
     protected override async Task<int> RunAsync(
@@ -41,8 +41,6 @@ public sealed class SelfUpdateCommand : ReduxCommand<SelfUpdateSettings>
                 ExitCode.SELF_UPDATE_FAILED,
                 "Could not work out which file is running, so there is nothing to replace.");
         }
-
-        RemoveSupersededBinary(context, executable);
 
         var releases = context.CreateReleaseService();
         CliRelease? latest;
@@ -114,7 +112,7 @@ public sealed class SelfUpdateCommand : ReduxCommand<SelfUpdateSettings>
                 $"Downloading {latest.AssetName}",
                 _ => releases.DownloadAsync(latest, cancellationToken));
 
-            await ReplaceAsync(context, executable, bytes);
+            await ReplaceAsync(context, executable, bytes, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -141,38 +139,52 @@ public sealed class SelfUpdateCommand : ReduxCommand<SelfUpdateSettings>
     }
 
     // Windows will not let a running executable be overwritten, but it will let it be renamed, so
-    // the old build is parked beside the new one and cleaned up the next time this runs. On Linux and macOS
+    // the old build is parked beside the new one until the next replacement. On Linux and macOS
     // the rename replaces the directory entry while the running process keeps its open inode.
-    private static async Task ReplaceAsync(CliContext context, string executable, byte[] bytes)
+    internal static async Task ReplaceAsync(CliContext context, string executable, byte[] bytes, CancellationToken ct = default)
     {
         context.InstallationStateService.EnsureSelfUpdateAllowed(context.ConfigService.Config);
         var fileSystem = context.FileSystem;
-        var staging = $"{executable}.new";
-
-        await fileSystem.File.WriteAllBytesAsync(staging, bytes);
-
-        if (!context.OperatingSystemService.IsWindows())
-        {
-            await MarkExecutableAsync(staging);
-            fileSystem.File.Move(staging, executable, overwrite: true);
-            return;
-        }
-
-        var superseded = executable + SUPERSEDED_SUFFIX;
-        if (fileSystem.File.Exists(superseded))
-        {
-            fileSystem.File.Delete(superseded);
-        }
-
-        fileSystem.File.Move(executable, superseded);
-
+        string directory = fileSystem.Path.GetDirectoryName(executable)!;
+        string staging = fileSystem.Path.Combine(directory, $".redux-cli-update-{Guid.NewGuid():N}.tmp");
+        bool created = false;
         try
         {
-            fileSystem.File.Move(staging, executable);
+            await using (var output = fileSystem.FileStream.New(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                created = true;
+                await output.WriteAsync(bytes, ct);
+                output.Flush(true);
+            }
+
+            bool windows = context.OperatingSystemService.IsWindows();
+            if (!windows)
+                await MarkExecutableAsync(staging);
+
+            ct.ThrowIfCancellationRequested();
+            context.InstallationStateService.EnsureSelfUpdateAllowed(context.ConfigService.Config);
+            if (!windows)
+            {
+                fileSystem.File.Move(staging, executable, overwrite: true);
+                return;
+            }
+
+            string superseded = executable + SUPERSEDED_SUFFIX;
+            fileSystem.File.Move(executable, superseded, overwrite: true);
+            try
+            {
+                fileSystem.File.Move(staging, executable);
+            }
+            catch
+            {
+                fileSystem.File.Move(superseded, executable);
+                throw;
+            }
         }
-        catch (Exception)
+        catch
         {
-            fileSystem.File.Move(superseded, executable);
+            if (created)
+                fileSystem.File.Delete(staging);
             throw;
         }
     }
@@ -187,22 +199,6 @@ public sealed class SelfUpdateCommand : ReduxCommand<SelfUpdateSettings>
         if (chmod.ExitCode != 0)
         {
             throw new InvalidOperationException($"chmod +x on {path} exited with code {chmod.ExitCode}.");
-        }
-    }
-
-    private static void RemoveSupersededBinary(CliContext context, string executable)
-    {
-        var superseded = executable + SUPERSEDED_SUFFIX;
-        try
-        {
-            if (context.FileSystem.File.Exists(superseded))
-            {
-                context.FileSystem.File.Delete(superseded);
-            }
-        }
-        catch (Exception e)
-        {
-            context.LogService.Warn($"Could not delete the superseded binary at {superseded}: {e.Message}");
         }
     }
 }
