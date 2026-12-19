@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Ksp2Redux.Tools.BundleConversion;
 using Ksp2Redux.Tools.BundleConversion.Tests;
 using Ksp2Redux.Tools.Launcher.Localization;
@@ -105,11 +106,12 @@ public class BundleConversionServiceTest
         WriteManifest(game);
         var session = new Mock<ISteamSessionService>();
         session.SetupGet(steam => steam.HasSavedLogin).Returns(false);
-        List<LogMessage> log = [];
+        // Without the install clock, worker progress can still arrive while the warning is checked.
+        var log = new ConcurrentQueue<LogMessage>();
 
         // Act
         await new BundleConversionService(game.FileSystem, new InstallationStateService(game.FileSystem, new Ksp2Redux.Tools.Common.Services.ZipFileService(game.FileSystem)), session.Object, new Mock<ISteamDepotDownloader>().Object)
-            .ConvertAsync(TestGame.ROOT, log.Add, CancellationToken.None);
+            .ConvertAsync(TestGame.ROOT, log.Enqueue, CancellationToken.None);
 
         // Assert
         Assert.That(log.Select(line => line.English), Has.Some.StartsWith("Warning:"));
