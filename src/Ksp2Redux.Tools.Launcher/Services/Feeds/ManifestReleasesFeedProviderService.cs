@@ -115,24 +115,10 @@ public class ManifestReleasesFeedProviderService(
         if (recipeChannel is null)
             return manifest;
 
-        var releases = new HashSet<string>(StringComparer.Ordinal);
-        var versions = new HashSet<string>(StringComparer.Ordinal);
         if (manifest.SchemaVersion != 3 || manifest.Channel != recipeChannel ||
-            manifest.Patches.Any(patch => patch.FullSource is not { } recipe ||
-                !IsPublicVersion(patch.Version) || !releases.Add(recipe.ReleaseId) || !versions.Add(patch.Version)))
-            throw new InvalidDataException("The public recipe feed must contain unique Omni releases for the selected channel.");
+            manifest.Patches.Any(patch => patch.FullSource is null))
+            throw new InvalidDataException("The public recipe feed must contain only Omni releases for the selected channel.");
         return manifest;
-    }
-
-    // These identifiers must round-trip through the version picker and the install plan's lookup key.
-    private static bool IsPublicVersion(string? value)
-    {
-        if (string.IsNullOrEmpty(value)) return false;
-        int separator = value.LastIndexOf('.');
-        return separator > 0 && Version.TryParse(value[..separator], out var version) &&
-               version.Revision >= 0 && version.ToString() == value[..separator] &&
-               uint.TryParse(value.AsSpan(separator + 1), out uint build) &&
-               build.ToString(System.Globalization.CultureInfo.InvariantCulture) == value[(separator + 1)..];
     }
 
     private async Task<byte[]> DownloadManifestAsync(string url, string? githubToken, CancellationToken ct, bool retryInterrupted = true)
@@ -311,7 +297,7 @@ public class ManifestReleasesFeedProviderService(
             await Task.WhenAll(legacyTask, recipesTask);
             ReleaseManifest legacy = ParseManifest(await legacyTask, null);
             if (legacy.Channel != channel || legacy.SchemaVersion >= 3 ||
-                legacy.Patches.Any(patch => !IsPublicVersion(patch.Version) || patch.Requires is null))
+                legacy.Patches.Any(patch => !ReleaseManifestValidator.IsCanonicalGameVersion(patch.Version)))
                 throw new InvalidDataException("The public legacy feed does not match the selected channel or format.");
             if (await recipesTask is not { } recipes)
                 return legacy;

@@ -175,6 +175,36 @@ public partial class FullSourceFeedTransportTest
         Assert.That(async () => await provider.GetTrustedManifestAsync(configured, CancellationToken.None), Throws.Exception);
     }
 
+    [TestCase("duplicate version")]
+    [TestCase("duplicate release")]
+    [TestCase("noncanonical")]
+    public async Task CustomMirror_BadRecipeCannotReplaceTheLastUsableFeed(string problem)
+    {
+        var (_, recipes) = PublicManifests("beta");
+        var original = recipes.Patches.Single();
+        var configured = new FeedInfo { R2ManifestUrl = "https://custom.test/recipes.json" };
+        var handler = new Handler { Respond = _ => JsonFeed(recipes) };
+        var feed = new ManifestReleasesFeed(Service(handler), Mock.Of<ILogService>(), "downloads", configured);
+        Assert.That(await feed.UpdateManifest(), Is.True);
+
+        string newVersion = problem switch
+        {
+            "duplicate version" => original.Version,
+            "noncanonical" => "0.2.09.0.110202",
+            _ => "0.2.9.0.110202"
+        };
+        recipes.Patches.Add(original with
+        {
+            Version = newVersion, ReleasedAt = original.ReleasedAt.AddDays(1),
+            FullSource = original.FullSource! with
+            {
+                Version = newVersion, ReleaseId = problem == "duplicate release" ? original.FullSource!.ReleaseId : "next"
+            }
+        });
+        Assert.That(await feed.UpdateManifest(), Is.False);
+        Assert.That(feed.GetFullSourcePlan(feed.GetLatestVersion()!)?.FullSourceReleaseId, Is.EqualTo(original.FullSource!.ReleaseId));
+    }
+
     [TestCase(null, false)]
     [TestCase("https://custom.test/manifest-beta.json", false)]
     [TestCase("https://other.test/manifest-beta.json", true)]
