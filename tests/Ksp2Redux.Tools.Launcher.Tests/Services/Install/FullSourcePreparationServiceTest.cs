@@ -258,6 +258,7 @@ public partial class FullSourcePreparationServiceTest
         // The publisher lists Steam. Only the separate Epic folder has the original Epic length.
         const string exe = Ksp2Install.KSP2_EXE_NAME;
         byte[] epic = "epic original"u8.ToArray();
+        byte[] epicPlugin = "epic plugin"u8.ToArray();
         byte[] portable = "normalized"u8.ToArray();
         byte[] steam = fs.File.ReadAllBytes(At(fs, fixture.StockRoot, exe));
         var prepatch = new StockBaselineManifest("common", "fixture", fixture.Stock.Files.Select(file =>
@@ -287,6 +288,12 @@ public partial class FullSourcePreparationServiceTest
                         OriginalHash = SHA256.HashData(digest == resources["Steam"] ? steam : epic),
                         FinalHash = SHA256.HashData(portable)
                     });
+                if (digest == resources["Epic"])
+                    manifest.Operations.Add(new PatchOperation
+                    {
+                        Action = PatchOperation.PatchAction.Patch, FileName = SHARED,
+                        OriginalHash = SHA256.HashData(epicPlugin)
+                    });
                 byte[] json = JsonSerializer.SerializeToUtf8Bytes(manifest);
                 var metadata = new Mock<IZipArchiveEntry>();
                 metadata.SetupGet(entry => entry.Length).Returns(json.Length);
@@ -308,6 +315,7 @@ public partial class FullSourcePreparationServiceTest
         string linked = At(fs, fixture.Root, "linked");
         fs.Directory.CreateSymbolicLink(linked, fixture.StockRoot);
         fs.File.WriteAllBytes(At(fs, fixture.StockRoot, exe), epic);
+        fs.File.WriteAllBytes(At(fs, fixture.StockRoot, SHARED), epicPlugin);
         Choose(linked);
         var refused = await Assert.ThrowsAsync<InvalidDataException>(() => SelectAsync());
         Assert.That(refused.Data["MissingStockSource"], Is.EqualTo(profile.Id));
@@ -321,6 +329,17 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(source.Root, Is.EqualTo(fixture.StockRoot));
         Assert.That(source.Contract.Files.Single(file => file.Path == exe).Sha256, Is.EqualTo(Digest(epic)));
         Assert.That(fs.File.Exists(At(fs, fixture.Install, "uninstall.zip")), Is.False);
+
+        // A linked directory in another profile must not prevent recovery from a healthy donor.
+        profile.PendingStockSourceFolder = null;
+        profile.StockSourceFolder = null;
+        fs.File.WriteAllBytes(profile.ExePath, steam);
+        string donor = At(fs, fixture.Root, "other");
+        Put(fs, donor, exe, epic);
+        fs.Directory.CreateSymbolicLink(At(fs, donor, "KSP2_x64_Data"), At(fs, fixture.StockRoot, "KSP2_x64_Data"));
+        fixture.Config.Ksp2Installs.Add(new Ksp2InstallEntry { ExePath = At(fs, donor, exe) });
+        var (_, recovered) = await SelectAsync();
+        Assert.That(recovered, Is.EqualTo("Steam"));
     }
 
     private static Fixture Create(IFileSystem? fileSystem = null, string root = @"C:\preparation-fixture", string? storage = null,

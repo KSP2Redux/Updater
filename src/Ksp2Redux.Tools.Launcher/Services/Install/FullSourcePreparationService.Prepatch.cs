@@ -163,14 +163,10 @@ public partial class FullSourcePreparationService
                     length = final.Length;
                 else if (observedLengths is not null && observedLengths.TryGetValue(path, out long archived))
                     length = archived;
+                else if (TryOriginalFileLength(At(root, path)) is { } observed)
+                    length = observed;
                 else
-                {
-                    string candidate = At(root, path);
-                    _paths.ValidateControlledPath(candidate);
-                    if (!_fs.File.Exists(candidate))
-                        return null;
-                    length = _fs.FileInfo.New(candidate).Length;
-                }
+                    return null;
                 // Length observations are never authority. Original SHA-256 comes from the pinned package,
                 // and ordinary complete stock/archive verification must prove every resulting byte.
                 files[path] = final with { Length = length, Sha256 = hash };
@@ -180,6 +176,20 @@ public partial class FullSourcePreparationService
             $"Original Windows {distribution} bytes derived from pinned prepatch {descriptor.PrepatchManifestSha256}",
             files.Values, prepatch.Directories);
         return new FullSourceBaselineDefinition(stock.ToJson(), []);
+    }
+
+    private long? TryOriginalFileLength(string path)
+    {
+        try
+        {
+            _paths.ValidateControlledPath(path);
+            return _fs.File.Exists(path) ? _fs.FileInfo.New(path).Length : null;
+        }
+        catch (Exception failure) when (IsUnavailableStockSource(failure))
+        {
+            // A linked or unavailable file cannot supply a length hint for this distribution.
+            return null;
+        }
     }
 
     private async Task<RecipeSource> PreparePrepatchSourceAsync(FullSourceReleaseDescriptor descriptor,
@@ -446,24 +456,25 @@ public partial class FullSourcePreparationService
 
         // Without a recovery ZIP the installed files can be missing or have Redux lengths.
         // Read length hints from the chosen copy and verify every byte against the pinned hashes.
-        try
+        foreach (string distribution in new[] { "Steam", "Epic", "Portable" })
         {
-            foreach (string distribution in new[] { "Steam", "Epic", "Portable" })
+            ct.ThrowIfCancellationRequested();
+            if (distribution == "Portable" && _fs.File.Exists(At(root, Ksp2Install.PrepatchMarker)))
+                continue;
+            var definition = DeriveOriginalBaseline(descriptor, prepatch, distribution, root, null);
+            if (definition is null)
+                continue;
+            var stock = StockBaselineManifest.FromJson(definition.Manifest);
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                if (distribution == "Portable" && _fs.File.Exists(At(root, Ksp2Install.PrepatchMarker)))
-                    continue;
-                var definition = DeriveOriginalBaseline(descriptor, prepatch, distribution, root, null);
-                if (definition is null)
-                    continue;
-                var stock = StockBaselineManifest.FromJson(definition.Manifest);
                 if (await TreeMatchesAsync(root, stock, ct, externalStock: true))
                     return new RecipeSource(stock, root);
             }
-        }
-        catch (Exception failure) when (IsUnavailableStockSource(failure))
-        {
-            // A disconnected or linked source must not block the other verified inputs.
+            catch (Exception failure) when (IsUnavailableStockSource(failure))
+            {
+                // A disconnected or linked source must not block the other verified inputs.
+                return null;
+            }
         }
         return null;
     }
