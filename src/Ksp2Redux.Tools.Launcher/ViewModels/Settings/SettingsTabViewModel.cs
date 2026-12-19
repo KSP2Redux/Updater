@@ -445,7 +445,9 @@ public partial class SettingsTabViewModel : ViewModelBase
     };
 
     [RelayCommand]
-    public async Task AddInstall()
+    public Task AddInstall() => AddInstallFromPickerAsync(() => DoOpenFilePickerAsync());
+
+    internal async Task AddInstallFromPickerAsync(Func<Task<IStorageFile?>> pick)
     {
         if (IsAddingInstall) return;
         IsAddingInstall = true;
@@ -454,7 +456,7 @@ public partial class SettingsTabViewModel : ViewModelBase
             IStorageFile? chosenPath;
             try
             {
-                chosenPath = await DoOpenFilePickerAsync();
+                chosenPath = await pick();
             }
             catch (Exception ex)
             {
@@ -474,6 +476,11 @@ public partial class SettingsTabViewModel : ViewModelBase
                 return;
             }
             _ksp2InstallService.AddInstall(path);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Error.Title"], ex.UserMessage(),
+                windowStartupLocation: WindowStartupLocation.CenterOwner);
         }
         finally
         {
