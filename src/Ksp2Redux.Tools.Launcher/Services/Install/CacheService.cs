@@ -13,7 +13,7 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 public interface ICacheService
 {
     List<string> IgnoredDirectories { get; }
-    void RecursivelyCreateCache(string directory);
+    void RecursivelyCreateCache(string directory, bool omitPrepatchMarker = false);
     void AddFolder(IZipArchive archive, string directory, string prefix);
     void RecursivelyRestoreCache(string directory, bool isForRepatch=false, bool keepConfig=false);
 }
@@ -222,7 +222,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         }
     }
 
-    public void RecursivelyCreateCache(string directory)
+    public void RecursivelyCreateCache(string directory, bool omitPrepatchMarker = false)
     {
         installationStateService.EnsureLegacyMutationAllowed(directory);
         var tempFile = fileSystem.Path.Combine(fileSystem.Path.GetTempPath(), $"uninstall-{Guid.CreateVersion7()}.zip");
@@ -232,7 +232,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             {
                 using (var zipArchive = zipFileService.NewArchive(saveStream, ZipArchiveMode.Create, false))
                 {
-                    AddFolder(zipArchive, directory, "");
+                    AddFolder(zipArchive, directory, "", omitPrepatchMarker);
                 }
             }
 
@@ -248,7 +248,10 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         }
     }
 
-    public void AddFolder(IZipArchive archive, string directory, string prefix)
+    public void AddFolder(IZipArchive archive, string directory, string prefix) =>
+        AddFolder(archive, directory, prefix, omitPrepatchMarker: false);
+
+    private void AddFolder(IZipArchive archive, string directory, string prefix, bool omitPrepatchMarker)
     {
         if (IsIgnored(fileSystem, prefix, IgnoredDirectories))
         {
@@ -260,6 +263,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         {
             RejectLink(file);
             if (file.Name == "uninstall.zip" && prefix == "") continue;
+            if (prefix == "" && omitPrepatchMarker && PathComparer(fileSystem).Equals(file.Name, Ksp2Install.PrepatchMarker))
+                continue;
             archive.CreateEntryFromFile(file.FullName, fileSystem.Path.Combine(prefix, file.Name));
         }
 
