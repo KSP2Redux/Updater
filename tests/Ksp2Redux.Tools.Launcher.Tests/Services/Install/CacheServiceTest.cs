@@ -250,6 +250,109 @@ public class CacheServiceTest
         });
     }
 
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    [Platform("Win")]
+    public void LegacyRestore_PreservesCurrentWindowsMods(bool staleArchive, bool removed)
+    {
+        var fs = new RealFileSystem();
+        var zip = new ZipFileService(fs);
+        var cache = new CacheService(fs, zip, new InstallationStateService(fs, zip));
+        string root = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-mods-{Guid.NewGuid():N}");
+        string archive = fs.Path.Combine(root, "uninstall.zip");
+        string mods = fs.Path.Combine(root, "Mods");
+        string current = fs.Path.Combine(mods, "current.txt");
+        string added = fs.Path.Combine(mods, "new.txt");
+        string deleted = fs.Path.Combine(mods, "removed.txt");
+        fs.Directory.CreateDirectory(root);
+        try
+        {
+            fs.File.WriteAllText(fs.Path.Combine(root, "game.txt"), "stock");
+            cache.RecursivelyCreateCache(root);
+            if (staleArchive)
+            {
+                // Earlier Windows launchers included a capitalized Mods folder in uninstall.zip.
+                using var stream = fs.File.Open(archive, FileMode.Open, FileAccess.ReadWrite);
+                using var update = zip.NewArchive(stream, ZipArchiveMode.Update, true);
+                using (var writer = new StreamWriter(update.CreateEntry(@"Mods\current.txt").Open()))
+                    writer.Write("old");
+                using (var writer = new StreamWriter(update.CreateEntry("Mods/removed.txt").Open()))
+                    writer.Write("deleted");
+            }
+            if (!removed)
+            {
+                fs.Directory.CreateDirectory(mods);
+                fs.File.WriteAllText(current, "current");
+                fs.File.WriteAllText(added, "new");
+            }
+            cache.RecursivelyRestoreCache(root, isForRepatch: true);
+            CheckMods();
+            cache.RecursivelyRestoreCache(root, keepConfig: true);
+            CheckMods();
+
+            cache.RecursivelyCreateCache(root);
+            using var fresh = zip.OpenRead(archive);
+            Assert.That(fresh.Entries.Select(e => e.FullName), Is.EquivalentTo(new[] { "game.txt" }));
+
+            void CheckMods()
+            {
+                Assert.That(fs.Directory.Exists(mods), Is.EqualTo(!removed));
+                if (!removed)
+                {
+                    Assert.That(fs.DirectoryInfo.New(root).EnumerateDirectories().Select(item => item.Name), Does.Contain("Mods"));
+                    Assert.That(fs.File.ReadAllText(current), Is.EqualTo("current"));
+                    Assert.That(fs.File.ReadAllText(added), Is.EqualTo("new"));
+                }
+                Assert.That(fs.File.Exists(deleted), Is.False);
+                Assert.That(fs.Directory.Exists(fs.Path.Combine(root, "UninstallTemp")), Is.False);
+            }
+        }
+        finally
+        {
+            fs.Directory.Delete(root, true);
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void InterruptedLegacyRestore_RecoversOnlyExpectedModStaging(bool removed)
+    {
+        var (cache, fs, zip) = MakeService();
+        TestHelpers.InterruptLegacyRestore(fs, zip, InstallDir);
+        string missing = fs.Path.Combine(InstallDir, "UninstallTemp", "Missing");
+        string parked = fs.Path.Combine(InstallDir, "UninstallTemp", "Mods");
+        string live = fs.Path.Combine(InstallDir, "Mods");
+        fs.Directory.CreateDirectory(missing);
+        fs.Directory.CreateDirectory(live);
+        fs.File.WriteAllText(fs.Path.Combine(live, "current.txt"), "old");
+        if (removed)
+            fs.Directory.CreateDirectory(fs.Path.Combine(missing, "mods"));
+        else
+        {
+            fs.Directory.CreateDirectory(parked);
+            fs.File.WriteAllText(fs.Path.Combine(parked, "current.txt"), "current");
+        }
+
+        // A staged mod folder has no purpose if the ZIP lacks mods. Never discard unrelated files.
+        Assert.Throws<InvalidDataException>(() => CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir));
+        using (var stream = fs.File.Open(fs.Path.Combine(InstallDir, "uninstall.zip"), FileMode.Open, FileAccess.ReadWrite))
+        using (var update = new ZipFileService(fs).NewArchive(stream, ZipArchiveMode.Update, true))
+        using (var writer = new StreamWriter(update.CreateEntry("Mods/current.txt").Open()))
+            writer.Write("old");
+
+        CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir);
+        using (fs.Intercept.Deleting(FileSystemTypes.Directory, _ => throw new IOException("Locked mods."), "Mods"))
+            Assert.Throws<IOException>(() => cache.RecursivelyRestoreCache(InstallDir, keepConfig: true));
+        Assert.That(CacheService.InterruptedRestoreRoot(fs, fs.Path.Combine(InstallDir, "KSP2_x64.exe")), Is.EqualTo(InstallDir));
+        CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir);
+        cache.RecursivelyRestoreCache(InstallDir, keepConfig: true);
+        Assert.That(fs.Directory.Exists(live), Is.EqualTo(!removed));
+        if (!removed)
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(live, "current.txt")), Is.EqualTo("current"));
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.False);
+    }
+
     [TestCase("Redux/linked", true)]
     [TestCase("Redux/linked", false)]
     [TestCase("Redux/user.txt", true)]
@@ -260,6 +363,7 @@ public class CacheServiceTest
     [TestCase("KSP2_x64_Data/StreamingAssets", false)]
     [TestCase("KSP2_x64_Data/StreamingAssets/ReduxSDK", false)]
     [TestCase("mods", false)]
+    [TestCase("Mods", false, IncludePlatform = "Win")]
     [TestCase("KSP2_x64_Data/StreamingAssets/user", false)]
     [Platform("Win,Linux")]
     public void LegacyCache_RejectsLinksBeforeChangingFiles(string path, bool create)
@@ -295,7 +399,7 @@ public class CacheServiceTest
             else
                 fs.Directory.CreateSymbolicLink(link, outside);
 
-            if (path is "mods" or "KSP2_x64_Data/StreamingAssets/user")
+            if (path is "mods" or "Mods" or "KSP2_x64_Data/StreamingAssets/user")
             {
                 // An ordinary snapshot skips these links. Only a ZIP targeting one must be blocked.
                 service.RecursivelyCreateCache(install);
