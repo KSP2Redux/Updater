@@ -45,9 +45,10 @@ sealed class Program
 
     private const int StageSettleDelay = 1000;
 
-    internal static void ReplaceLauncherExecutable(string incoming, string installed)
+    internal static void ReplaceLauncherExecutable(string incoming, string installed, int? updateParent = null)
     {
         var fs = new RealFileSystem();
+        PrepareUpdateStep(fs, incoming, installed, updateParent);
         // The download may be on another drive. Only replace the launcher once a complete
         // copy is beside it, so disk or sharing errors leave the previous build intact.
         string directory = fs.Path.GetDirectoryName(fs.Path.GetFullPath(installed))!;
@@ -61,6 +62,22 @@ sealed class Program
         {
             fs.File.Delete(staging);
         }
+    }
+
+    internal static void DeletePreviousLauncher(string current, string previous, int? updateParent = null)
+    {
+        var fs = new RealFileSystem();
+        PrepareUpdateStep(fs, current, previous, updateParent);
+        RetryUpdateFileChange(() => fs.File.Delete(previous));
+    }
+
+    private static void PrepareUpdateStep(RealFileSystem fs, string current, string previous, int? updateParent)
+    {
+        string expected = fs.Path.GetFullPath(previous);
+        if (LauncherInstance.SameExecutable(fs.Path.GetFullPath(current), expected))
+            throw new InvalidDataException("The running launcher cannot replace or delete itself.");
+        if (updateParent is { } pid)
+            TryKillParent(pid, expected);
     }
 
     // Windows may still hold the executable briefly after WaitForExit. Keep the
@@ -84,13 +101,19 @@ sealed class Program
         }
     }
 
-    private static void TryKillParent(int pid)
+    internal static void TryKillParent(int pid, string expectedExecutable)
     {
+        if (pid <= 0 || pid == SystemEnvironmentProvider.Instance.ProcessId) return;
         try
         {
             using var process = Process.GetProcessById(pid);
+            // The original launcher normally exits immediately. Its PID can already belong to a new process.
+            using var current = Process.GetCurrentProcess();
+            if (process.StartTime > current.StartTime || !LauncherInstance.IsUpdateParent(process, expectedExecutable))
+                return;
             process.Kill(false);
-            process.WaitForExit();
+            // A terminated Linux process can remain visible until its own parent reaps it.
+            process.WaitForExit(3000);
         }
         catch
         {
@@ -138,13 +161,11 @@ sealed class Program
             }
             if (options.ParentProcessId is { } pid && options.Executable is { } exe)
             {
-                TryKillParent(pid);
-
                 try
                 {
 #pragma warning disable RS0030
                     var whereAmI = Path.GetFullPath(Environment.ProcessPath!);
-                    ReplaceLauncherExecutable(whereAmI, exe);
+                    ReplaceLauncherExecutable(whereAmI, exe, pid);
                     Thread.Sleep(StageSettleDelay);
                     var stageArgs = $"--pid \"{Environment.ProcessId}\" --prev \"{whereAmI}\" {RenderingFlags}".TrimEnd();
                     var startInfo = new ProcessStartInfo(exe, stageArgs)
@@ -165,11 +186,9 @@ sealed class Program
             }
             else if (options is { PreviousExecutablePath: { } previousExecutablePath, ParentProcessId: { } pidP })
             {
-                TryKillParent(pidP);
                 try
                 {
-                    var fs = new RealFileSystem();
-                    RetryUpdateFileChange(() => fs.File.Delete(previousExecutablePath));
+                    DeletePreviousLauncher(SystemEnvironmentProvider.Instance.ProcessPath!, previousExecutablePath, pidP);
                 }
                 catch (Exception e)
                 {

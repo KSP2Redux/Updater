@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Tests;
@@ -27,6 +29,66 @@ public class LauncherReplacementTest
 
     [TearDown]
     public void TearDown() => _fs.Directory.Delete(_root, true);
+
+    [Test]
+    public void SamePathReplacementCannotLaunchSelfCleanup()
+    {
+        string alias = _fs.Path.Combine(_root, ".", _fs.Path.GetFileName(_installed));
+        Assert.Throws<InvalidDataException>(() => Program.ReplaceLauncherExecutable(_installed, alias));
+        Assert.That(_fs.File.ReadAllText(_installed), Is.EqualTo("previous build"));
+        AssertNoTemporaryFiles();
+    }
+
+    [Test]
+    public void CleanupCannotDeleteRunningLauncher()
+    {
+        string name = _fs.Path.GetFileName(_installed);
+        string alias = _fs.Path.Combine(_root, ".", OperatingSystem.IsWindows() ? name.ToUpperInvariant() : name);
+        Assert.Throws<InvalidDataException>(() => Program.DeletePreviousLauncher(_installed, alias));
+        Assert.That(_fs.File.ReadAllText(_installed), Is.EqualTo("previous build"));
+        Program.DeletePreviousLauncher(_installed, _incoming);
+        Assert.That(_fs.File.Exists(_incoming), Is.False);
+    }
+
+    [Test]
+    public void RetryFromUpdateDirectoryKeepsTheRunningDownloadAndSelectsAnotherPath()
+    {
+        string asset = _fs.Path.GetFileName(_incoming);
+        string path = UpdateService.PrepareDownloadPath(_fs, _root, asset, _fs.Path.Combine(_root, ".", asset));
+        _fs.File.WriteAllText(path, "next release");
+        Assert.That(_fs.File.ReadAllText(_incoming), Is.EqualTo("verified replacement"));
+        Assert.That(_fs.File.ReadAllText(path), Is.EqualTo("next release"));
+        Assert.That(_fs.File.Exists(_installed), Is.False);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    [Platform("Win,Linux")]
+    public async Task ReusedParentIdLeavesAnUnrelatedProcessRunning(bool sameImage)
+    {
+        // A test-owned reader waits on a private pipe until the test closes it.
+        string reader = OperatingSystem.IsWindows()
+            ? _fs.Path.Combine(SystemEnvironmentProvider.Instance.GetFolderPath(Environment.SpecialFolder.System), "findstr.exe")
+            : "/bin/cat";
+        var start = new ProcessStartInfo(reader)
+        {
+            WorkingDirectory = _root, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true
+        };
+        if (OperatingSystem.IsWindows()) start.ArgumentList.Add("unused");
+        using var child = Process.Start(start) ?? throw new IOException("Could not start the test reader.");
+        try
+        {
+            Assert.That(child.HasExited, Is.False);
+            Program.TryKillParent(child.Id, sameImage ? reader : _installed);
+            Assert.That(child.HasExited, Is.False);
+        }
+        finally
+        {
+            child.StandardInput.Close();
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
 
     [Test]
     [Platform("Win")]

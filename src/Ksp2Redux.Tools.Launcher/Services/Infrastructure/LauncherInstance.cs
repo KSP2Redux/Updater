@@ -13,6 +13,12 @@ public static class LauncherInstance
     private static readonly NamedWaitHandleOptions UnixScope = new() { CurrentSessionOnly = false };
     private static bool IsWindows => RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
 
+    internal static bool SameExecutable(string? actualPath, string expectedPath) =>
+        string.Equals(actualPath, expectedPath, IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    internal static bool IsUpdateParent(Process parent, string expectedExecutable) =>
+        !parent.HasExited && SameExecutable(parent.MainModule?.FileName, expectedExecutable);
+
     /// <summary>Reserve the launcher and its installations until the returned handle is disposed.</summary>
     /// <param name="updateParent">The launcher process being replaced during a self-update, if any.</param>
     /// <param name="parentExecutable">The predecessor's executable from the update arguments.</param>
@@ -34,8 +40,7 @@ public static class LauncherInstance
             try
             {
                 using var parent = Process.GetProcessById(pid);
-                var comparison = IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                if (!parent.HasExited && string.Equals(parent.MainModule?.FileName, parentExecutable, comparison))
+                if (IsUpdateParent(parent, parentExecutable))
                     return marker;
             }
             catch (Exception failure) when (failure is ArgumentException or InvalidOperationException or Win32Exception)
