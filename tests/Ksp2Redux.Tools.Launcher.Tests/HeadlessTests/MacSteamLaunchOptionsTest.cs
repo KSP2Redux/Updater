@@ -19,7 +19,7 @@ namespace Ksp2Redux.Tools.Launcher.Tests.HeadlessTests;
 // Steam cannot run KSP2 on macOS.
 public class MacSteamLaunchOptionsTest
 {
-    private static SettingsTabViewModel Start(bool isMacOS, bool native = false)
+    private static async Task<SettingsTabViewModel> StartAsync(bool isMacOS, bool native = false)
     {
         TestAppBuilder.OperatingSystemService.Setup(o => o.IsMacOS()).Returns(isMacOS);
         TestAppBuilder.OperatingSystemService.Setup(o => o.IsNativeMacOS()).Returns(native);
@@ -29,8 +29,10 @@ public class MacSteamLaunchOptionsTest
         TestHelpers.MockKsp2StockSteamInstall();
         TestHelpers.MockMessageBoxAcceptAll();
 
-        var window = new MainWindow { DataContext = TestAppBuilder.ServiceProvider.GetRequiredService<MainWindowViewModel>() };
+        var main = TestAppBuilder.ServiceProvider.GetRequiredService<MainWindowViewModel>();
+        var window = new MainWindow { DataContext = main };
         window.Show();
+        await main.StartupInitialization.WaitAsync(TimeSpan.FromSeconds(5));
         Dispatcher.UIThread.RunJobs();
         return TestAppBuilder.ServiceProvider.GetRequiredService<SettingsTabViewModel>();
     }
@@ -38,7 +40,7 @@ public class MacSteamLaunchOptionsTest
     [AvaloniaTest]
     public async Task NativeLaunch_RequiresAnInstalledPlayer_AndKeepsTheOptOutAfterDowngrade()
     {
-        var settings = Start(isMacOS: true, native: true);
+        var settings = await StartAsync(isMacOS: true, native: true);
         var home = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
         var fs = TestAppBuilder.FileSystem;
         var entry = settings.SelectedInstall!;
@@ -84,7 +86,7 @@ public class MacSteamLaunchOptionsTest
     [AvaloniaTest]
     public async Task NativeLaunch_EarlyMacRejectionShowsFailureAndDoesNotStartASession()
     {
-        var settings = Start(isMacOS: true, native: true);
+        var settings = await StartAsync(isMacOS: true, native: true);
         var home = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
         var fs = TestAppBuilder.FileSystem;
         var entry = settings.SelectedInstall!;
@@ -113,7 +115,7 @@ public class MacSteamLaunchOptionsTest
     [AvaloniaTest]
     public async Task NativeLaunch_StopDuringStartupDoesNotShowARejection()
     {
-        var settings = Start(isMacOS: true, native: true);
+        var settings = await StartAsync(isMacOS: true, native: true);
         var home = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
         var fs = TestAppBuilder.FileSystem;
         var entry = settings.SelectedInstall!;
@@ -141,7 +143,7 @@ public class MacSteamLaunchOptionsTest
     public async Task OpenGameDataFolder_UsesTheSelectedRuntime_WithoutCreatingANativeFolder()
     {
         TestAppBuilder.WineRuntimeService.Setup(w => w.GetGameDataFolder()).Returns(@"C:\Wine\Prefix");
-        var settings = Start(isMacOS: true, native: true);
+        var settings = await StartAsync(isMacOS: true, native: true);
         var fs = TestAppBuilder.FileSystem;
         var entry = settings.SelectedInstall!;
         Ksp2InstallTest.PutMacLayer(fs, fs.Path.GetDirectoryName(entry.ExePath)!);
@@ -159,10 +161,10 @@ public class MacSteamLaunchOptionsTest
     }
 
     [AvaloniaTest]
-    public void DiagnosticInfo_ReportsTheChosenRuntimeAndItsOwnLog()
+    public async Task DiagnosticInfo_ReportsTheChosenRuntimeAndItsOwnLog()
     {
         TestAppBuilder.WineRuntimeService.Setup(w => w.GetGameDataFolder()).Returns(@"C:\Wine\Prefix");
-        var settings = Start(isMacOS: true, native: true);
+        var settings = await StartAsync(isMacOS: true, native: true);
         var fs = TestAppBuilder.FileSystem;
         TestAppBuilder.EnvironmentProvider.SetFolderPath(Environment.SpecialFolder.UserProfile, @"C:\Users\Player");
         var entry = settings.SelectedInstall!;
@@ -182,10 +184,10 @@ public class MacSteamLaunchOptionsTest
     }
 
     [AvaloniaTest]
-    public void SteamLaunchOptions_OnMacOS_AreHidden()
+    public async Task SteamLaunchOptions_OnMacOS_AreHidden()
     {
         // Act
-        var settings = Start(isMacOS: true);
+        var settings = await StartAsync(isMacOS: true);
 
         // Assert
         Assert.That(settings.HasSelectedInstall, Is.True);
@@ -193,10 +195,10 @@ public class MacSteamLaunchOptionsTest
     }
 
     [AvaloniaTest]
-    public void SteamLaunchOptions_OnWindows_AreShown()
+    public async Task SteamLaunchOptions_OnWindows_AreShown()
     {
         // Act
-        var settings = Start(isMacOS: false);
+        var settings = await StartAsync(isMacOS: false);
 
         // Assert
         Assert.That(settings.ShowSteamLaunchOptions, Is.True);
@@ -206,7 +208,7 @@ public class MacSteamLaunchOptionsTest
     public async Task LaunchGame_OnMacOSWithSteamLaunchTicked_UsesTheWineRuntime()
     {
         // Arrange
-        var settings = Start(isMacOS: true);
+        var settings = await StartAsync(isMacOS: true);
         settings.SelectedInstall!.LaunchThroughSteam = true;
         TestAppBuilder.WineRuntimeService.Setup(w => w.Detect()).Returns((WineRuntime?)null);
         var home = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
@@ -227,7 +229,7 @@ public class MacSteamLaunchOptionsTest
     public async Task LaunchGame_OnMacOSWithoutRosetta_SaysHowToInstallItAndStartsNothing()
     {
         // Arrange
-        Start(isMacOS: true);
+        await StartAsync(isMacOS: true);
         TestAppBuilder.WineRuntimeService.Setup(w => w.Detect())
             .Returns(new WineRuntime(WineRuntimeKind.Bundled, "Wine", "/runtime/wine/bin/wine", "/runtime", "/prefix"));
         TestAppBuilder.WineRuntimeService.Setup(w => w.IsRosettaInstalled()).Returns(false);
