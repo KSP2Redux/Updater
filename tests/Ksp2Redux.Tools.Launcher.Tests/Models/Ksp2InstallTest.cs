@@ -29,6 +29,97 @@ public class Ksp2InstallTest
     private static Ksp2Install Detect(MockFileSystem fs) =>
         new(fs, new Mock<IModuleDefinitionService>().Object, fs.Path.Combine(InstallDir, Ksp2Install.KSP2_EXE_NAME));
 
+    internal static string PutMacLayer(System.IO.Abstractions.IFileSystem fs, string root)
+    {
+        var binary = fs.Path.Combine(root, "KSP2.app", "Contents", "MacOS", "Kerbal Space Program 2");
+        var catalog = fs.Path.Combine(root, "KSP2.app", "Contents", "Resources", "Data", "StreamingAssets", "aa", "catalog.json");
+        fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(binary)!);
+        fs.File.WriteAllText(binary, "player");
+        fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(catalog)!);
+        fs.File.WriteAllText(catalog, "{}");
+        fs.Directory.CreateDirectory(fs.Path.Combine(root, "Redux", "Addressables", "StandaloneWindows64"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(root, "Redux", "Addressables", "StandaloneOSX"));
+        return binary;
+    }
+
+    [Test]
+    public void NativePlayerIgnoresFinderMetadataAndHelpers()
+    {
+        var fs = MakeSteamInstall();
+        string binary = PutMacLayer(fs, InstallDir);
+        var folder = fs.Path.GetDirectoryName(binary)!;
+        fs.File.WriteAllText(fs.Path.Combine(folder, ".DS_Store"), "metadata");
+        Assert.That(Detect(fs).FindNativeMacExecutable(), Is.EqualTo(binary));
+
+        fs.File.Delete(binary);
+        Assert.That(Detect(fs).FindNativeMacExecutable(), Is.Null);
+        fs.File.WriteAllText(fs.Path.Combine(folder, "UnityCrashHandler"), "helper");
+        Assert.That(Detect(fs).FindNativeMacExecutable(), Is.Null);
+    }
+
+    [TestCase("KSP2.app")]
+    [TestCase("KSP2.app/Contents")]
+    [TestCase("KSP2.app/Contents/MacOS")]
+    [TestCase("KSP2.app/Contents/Resources")]
+    [TestCase("Redux/Addressables/StandaloneOSX")]
+    public void NativePlayerRejectsLinkedComponents(string relative)
+    {
+        var fs = MakeSteamInstall();
+        PutMacLayer(fs, InstallDir);
+        var path = fs.Path.Combine(InstallDir, relative);
+        fs.Directory.Move(path, @"C:\Outside");
+        fs.Directory.CreateSymbolicLink(path, @"C:\Outside");
+        Assert.That(Detect(fs).FindNativeMacExecutable(), Is.Null);
+    }
+
+    [Test]
+    public void NativePlayerRequiresAnExplicitBundleNameForTheShortExecutable()
+    {
+        var fs = MakeSteamInstall();
+        var binary = PutMacLayer(fs, InstallDir);
+        var shortName = fs.Path.Combine(fs.Path.GetDirectoryName(binary)!, "KSP2");
+        fs.File.Move(binary, shortName);
+        var plist = fs.Path.Combine(InstallDir, "KSP2.app", "Contents", "Info.plist");
+        var install = Detect(fs);
+        Assert.That(install.FindNativeMacExecutable(), Is.Null);
+        fs.File.WriteAllText(plist, "<plist><dict><key>CFBundleExecutable</key><string>../KSP2</string></dict></plist>");
+        Assert.That(install.FindNativeMacExecutable(), Is.Null);
+        fs.File.WriteAllText(plist, "<plist><dict>");
+        Assert.That(install.FindNativeMacExecutable(), Is.Null);
+        fs.File.WriteAllText(plist, """
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0"><dict><key>CFBundleExecutable</key><string>KSP2</string></dict></plist>
+            """);
+        Assert.That(install.FindNativeMacExecutable(), Is.EqualTo(shortName));
+    }
+
+    [Test]
+    public void NativePlayerRejectsLinkedExecutable()
+    {
+        var fs = MakeSteamInstall();
+        var binary = PutMacLayer(fs, InstallDir);
+        fs.File.Move(binary, @"C:\Outside");
+        fs.File.CreateSymbolicLink(binary, @"C:\Outside");
+        Assert.That(Detect(fs).FindNativeMacExecutable(), Is.Null);
+    }
+
+    [Test]
+    public void NativePlayerNeedsTheMixedCatalogAndBothBundleFolders()
+    {
+        var fs = MakeSteamInstall();
+        PutMacLayer(fs, InstallDir);
+        var install = Detect(fs);
+        Assert.That(install.FindNativeMacExecutable(), Is.Not.Null);
+        fs.File.Delete(fs.Path.Combine(InstallDir, "KSP2.app/Contents/Resources/Data/StreamingAssets/aa/catalog.json"));
+        Assert.That(install.FindNativeMacExecutable(), Is.Null);
+        foreach (string platform in new[] { "StandaloneOSX", "StandaloneWindows64" })
+        {
+            PutMacLayer(fs, InstallDir);
+            fs.Directory.Delete(fs.Path.Combine(InstallDir, "Redux", "Addressables", platform));
+            Assert.That(install.FindNativeMacExecutable(), Is.Null);
+        }
+    }
+
     [Test]
     public void ARevertedInstallKeepingTheConfigAndTheConversionJournalIsStock()
     {

@@ -232,7 +232,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     public IDisposable? AcquireLaunchLease(string root, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (!_os.IsWindows() && !_os.IsLinux())
+        if (!_os.IsWindows() && !_os.IsNativeUnix())
         {
             EnsureReady(root);
             ct.ThrowIfCancellationRequested();
@@ -242,7 +242,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         Ksp2InstallEntry? entry = EntryAt(root);
         if (entry is null)
         {
-            if (_os.IsLinux() && _configuration.Config.Ksp2Installs.Any(profile => OverlapsProfile(root, profile)))
+            if (_os.IsNativeUnix() && _configuration.Config.Ksp2Installs.Any(profile => OverlapsProfile(root, profile)))
                 throw new InvalidDataException("Select the configured installation folder before launching KSP2.");
             return null;
         }
@@ -336,7 +336,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 throw Loc.Message("Install.LegacyStockVerificationFailed").ToException(message => new InvalidDataException(message));
             try
             {
-                VerifyTree(root, stock.Stock, ct, portableSource: _os.IsLinux() && !stock.Stock.HasUnixMetadata);
+                VerifyTree(root, stock.Stock, ct, portableSource: _os.IsNativeUnix() && !stock.Stock.HasUnixMetadata);
             }
             catch (InvalidDataException failure)
             {
@@ -452,7 +452,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 throw new InvalidDataException("Prepared target retention does not belong to this installation and generation.");
         }
         bool fullPreparedStage = target.InstalledBaseline is null && retention is null;
-        bool portableLinuxRelease = _os.IsLinux() && !target.Manifest.HasUnixMetadata;
+        bool portableLinuxRelease = _os.IsNativeUnix() && !target.Manifest.HasUnixMetadata;
         if (fullPreparedStage && verifiedStage is null)
             VerifyTree(target.SourceRoot, target.Manifest, ct, portableSource: portableLinuxRelease);
         bool isInitialConversion = catalog is null;
@@ -541,8 +541,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             sourceParent = _fs.Path.GetDirectoryName(sourceParent)!;
         bool moveSource = target.MayConsumeSource && CanRetirePayloads &&
             _fs is RealFileSystem && _preparation is FullSourcePreparationService &&
-            (_os.IsLinux()
-                ? StockArchive.CanRenameOnLinux(target.SourceRoot, sourceParent)
+            (_os.IsNativeUnix()
+                ? StockArchive.CanRenameOnLinux(target.SourceRoot, sourceParent, requireSameGroup: true)
                 : string.Equals(_fs.Path.GetPathRoot(target.SourceRoot), _fs.Path.GetPathRoot(sourceParent), StringComparison.OrdinalIgnoreCase)) &&
             HasExactSourceLayout(_fs, target.SourceRoot, preparedLayout, ct);
         EnsureMutationAllowed(entry);
@@ -577,7 +577,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     // A published source must already match the recovery contract if the process stops after the rename.
                     if (portableLinuxRelease)
                         ApplySourcePermissions(target.SourceRoot, SourceContract(catalog, operation), ct);
-                    if (_os.IsLinux())
+                    if (_os.IsNativeUnix())
                         StockArchive.PublishLinuxDirectory(_fs, target.SourceRoot, operation.SourceRoot);
                     else
                         _fs.Directory.Move(target.SourceRoot, operation.SourceRoot);
@@ -588,7 +588,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             if (!moveSource)
             {
                 CopyTree(target.SourceRoot, operation.SourceRoot, SourceContract(catalog, operation), ct);
-                if (target.MayConsumeSource && _os.IsLinux() && _preparation is FullSourcePreparationService owner)
+                if (target.MayConsumeSource && _os.IsNativeUnix() && _preparation is FullSourcePreparationService owner)
                 {
                     try { await owner.DiscardPreparedStageAsync(target.SourceRoot, preparedLayout, ct); }
                     catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -908,6 +908,19 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         if (configured is null)
             throw new InvalidDataException("The installation identity is no longer configured.");
         ValidateExpectedRoot(Root(configured), root);
+        CheckMacTransactionStorage(entry);
+    }
+
+    // APFS creates the transaction as a sibling of the game. A folder moved from
+    // another group cannot safely receive its files. Check before removing a legacy game.
+    private void CheckMacTransactionStorage(Ksp2InstallEntry entry)
+    {
+        if (!_os.IsNativeMacOS() || _fs is not RealFileSystem)
+            return;
+        string storage = StorageRoot(entry);
+        string parent = _fs.Directory.Exists(storage) ? storage : _fs.Path.GetDirectoryName(storage)!;
+        if (!StockArchive.CanRenameOnLinux(Root(entry), parent, requireSameGroup: true))
+            throw Loc.Message("Install.Error.MacStorageGroup").ToException(message => new InvalidDataException(message));
     }
 
     private Catalog Publish(Ksp2InstallEntry entry, Catalog catalog, Operation operation, InstallTransactionResult result)
@@ -1116,7 +1129,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             }
             return true;
         }
-        bool installedSource = (_os.IsWindows() || (_os.IsLinux() && !stock.Stock.HasUnixMetadata)) &&
+        bool installedSource = (_os.IsWindows() || (_os.IsNativeUnix() && !stock.Stock.HasUnixMetadata)) &&
                                stock.InstallationId == entry.Id && stock.SourceRoot == Root(entry);
         if (!installedSource)
             ValidateInputRoot(entry, stock.SourceRoot);
@@ -1184,7 +1197,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             target.Files.Select(file => file with
             {
                 UnixMode = modes.GetValueOrDefault(file.Path) ??
-                    (file.Path == Ksp2Install.KSP2_EXE_NAME ? ownerDirectoryMode : ownerFileMode)
+                    (file.Path == Ksp2Install.KSP2_EXE_NAME || Ksp2Install.IsNativeMacExecutable(file.Path)
+                        ? ownerDirectoryMode : ownerFileMode)
             }), target.Directories, target.Directories.ToDictionary(path => path, DirectoryMode, StringComparer.Ordinal));
     }
 
@@ -1217,7 +1231,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private void VerifyTree(string root, StockBaselineManifest manifest, CancellationToken ct,
         InstallProgressMessage? phase = null, bool managedInstall = false, bool portableSource = false, bool externalStock = false)
     {
-        if (_os.IsLinux() && !manifest.HasUnixMetadata && !portableSource)
+        if (_os.IsNativeUnix() && !manifest.HasUnixMetadata && !portableSource)
             throw new InvalidDataException("Linux generation contracts require complete version-two Unix metadata.");
         var listings = _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
         foreach (string directory in manifest.Directories)
@@ -1279,8 +1293,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         StockBaselineManifest target, CancellationToken ct)
     {
         Ksp2InstallEntry entry = Entry(id, expectedRoot);
+        CheckMacTransactionStorage(entry);
         string root = Root(entry);
-        bool portableLinuxRelease = _os.IsLinux() && !target.HasUnixMetadata;
+        bool portableLinuxRelease = _os.IsNativeUnix() && !target.HasUnixMetadata;
         if (portableLinuxRelease)
             stock = AddStockPermissions(entry, stock, ct);
         string[] unownedDirectories = GetReleasedStockUnownedDirectories(entry, stock);
@@ -1293,7 +1308,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private string[]? VerifyCollisions(Catalog catalog, StockBaselineManifest current, StockBaselineManifest target, CancellationToken ct,
         bool fromStock = false, bool restoringStock = false)
     {
-        if (_os.IsLinux())
+        if (_os.IsNativeUnix())
         {
             foreach (string directory in current.Directories.Intersect(target.Directories))
             {
@@ -1506,7 +1521,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             _engine.ValidateControlledPath(source);
             _engine.ValidateControlledPath(target);
             using FileSystemStream input = _fs.FileStream.New(source, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var handle = _os.IsLinux() && _fs is RealFileSystem
+            using var handle = _os.IsNativeUnix() && _fs is RealFileSystem
                 ? _fs.File.OpenHandle(target, FileMode.CreateNew, FileAccess.Write, FileShare.None)
                 : null;
             using FileSystemStream output = handle is null
@@ -1558,8 +1573,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
 
     private void EnsureSupported()
     {
-        if (!_os.IsWindows() && !_os.IsLinux())
-            throw new PlatformNotSupportedException("Full-source transactions require a verified Windows or Linux native adapter. " +
+        if (!_os.IsWindows() && !_os.IsNativeUnix())
+            throw new PlatformNotSupportedException("Full-source transactions require a verified Windows, Linux or Apple Silicon macOS native adapter. " +
                 "Existing legacy host routes remain supported.");
     }
 

@@ -34,6 +34,29 @@ public class CliWineProcessesTest
         Assert.That(pids, Is.Empty);
     }
 
+    [Test, Platform("Linux,MacOsX")]
+    public void WithOutputTo_NativeLaunch_PreservesQuotedArgumentsWithoutInterpretingShellSyntax()
+    {
+        var directory = Directory.CreateTempSubdirectory("mac launch ");
+        try
+        {
+            var output = Path.Combine(directory.FullName, "game output.log");
+            var launch = new System.Diagnostics.ProcessStartInfo("/usr/bin/printf")
+            {
+                WorkingDirectory = directory.FullName,
+                Arguments = """%s|%s|%s "two words" "$(echo interpreted)" "$HOME" """,
+            };
+            using var process = System.Diagnostics.Process.Start(CliWineProcesses.WithOutputTo(launch, output))!;
+            Assert.That(process.WaitForExit(5000), Is.True);
+            Assert.That(process.ExitCode, Is.Zero);
+            Assert.That(File.ReadAllText(output), Is.EqualTo("two words|$(echo interpreted)|$HOME"));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Test]
     public void WithOutputTo_Launch_KeepsTheProgramArgumentsAndEnvironment()
     {

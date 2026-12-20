@@ -3,6 +3,7 @@ using System.IO.Abstractions;
 using System.Text.Json;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
+using Ksp2Redux.Tools.Launcher.Services.Game;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
@@ -46,6 +47,8 @@ internal sealed class CliCommandHarness
     public Mock<ISteamDepotDownloader> Downloader { get; } = new();
 
     public Mock<IWineRuntimeService> Wine { get; } = new();
+
+    public Mock<IGameProcessService> GameProcesses { get; } = new();
 
     public Mock<IDiskSpaceService> DiskSpace { get; } = new();
 
@@ -120,6 +123,7 @@ internal sealed class CliCommandHarness
         services.AddSingleton(OperatingSystem.Object);
         services.AddSingleton(DiskSpace.Object);
         services.AddSingleton(Wine.Object);
+        services.AddSingleton(GameProcesses.Object);
         services.AddSingleton(Steam.Object);
         services.AddSingleton(Downloader.Object);
         if (_fullSource is not null)

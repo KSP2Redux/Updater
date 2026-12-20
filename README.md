@@ -3,10 +3,15 @@ This is the installer, updater and uninstaller application for KSP2 Redux.
 
 ## macOS
 
-KSP2 never shipped for the Mac, so the macOS launcher (`Ksp2Redux-macos-arm64.dmg`, Apple Silicon)
-carries a Wine runtime that runs the Windows game, and can download your copy of KSP2 from Steam.
+The launcher supports Apple Silicon Macs running macOS 14 or later. Download
+`Ksp2Redux-macos-arm64.dmg` from the [launcher releases](https://github.com/KSP2Redux/Updater/releases).
+It includes Wine and DXMT to run the Windows game with Rosetta. You can download your
+own Windows copy of KSP2 from Steam in the launcher. For Omni builds, select a game
+folder you own on an APFS volume and use its actual path. Linked folders and files
+with unsupported ownership or permissions can prevent a safe install.
 
-The launcher is not signed by Apple yet, so macOS asks you to approve it the first time:
+The app uses an ad hoc signature. If macOS asks for approval, first check that you
+trust the download. Follow [Apple’s instructions for opening an unverified app](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
 
 1. Open the `.dmg` and drag **KSP2 Redux** into **Applications**.
 2. Open KSP2 Redux. When macOS says it could not verify the app, click **Done**.
@@ -15,11 +20,20 @@ The launcher is not signed by Apple yet, so macOS asks you to approve it the fir
 4. Click **Open Anyway** once more when macOS asks. From then on the launcher opens normally, until
    you download a new version.
 
-If the launcher opens but the game does not start, run this once in Terminal, then try again:
+The launcher checks for updates and opens the new disk image download. Quit the
+launcher and replace the whole app in Applications. This also updates the bundled CLI.
 
-```sh
-xattr -dr com.apple.quarantine "/Applications/KSP2 Redux.app"
-```
+Wine is the default. If a build includes a compatible `KSP2.app` and Mac game data,
+you can enable **Launch natively** in Settings for that profile. A Windows-only
+snapshot still needs Wine. If you switch back to one, turn off **Launch natively**
+to resume playing through Wine.
+
+The native player and Wine have separate saves and backups. Switching keeps both
+sets in place. **Open Game Data Folder** follows the selected mode. On a Mac,
+[Unity’s native player](https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/application/persistentdatapath)
+normally saves under `~/Library/Application Support/unity.Intercept Games.Kerbal Space Program 2`.
+If the Unity Editor folder `~/Library/Application Support/Intercept Games/Kerbal Space Program 2`
+already exists, Unity uses that folder.
 
 ## Command line
 
@@ -60,9 +74,16 @@ redux-launcher-cli steam download      # download KSP2 into ~/Games and add it a
 redux-launcher-cli update              # then install Redux into it
 ```
 
-The sign-in is shared with the launcher window. On macOS, `launch` runs the game through the Wine
-runtime inside the launcher app (or CrossOver when that is all there is), in the same prefix the
-launcher uses, so saves are shared too. `kill` stops it.
+The sign-in is shared with the launcher window. On macOS, `launch` uses the same
+profile and saves as the launcher window. For Windows builds it uses the launcher’s
+Wine runtime, or CrossOver if Wine is unavailable. `kill` stops the game.
+To check native availability or change the mode for a profile named Testing, use
+
+```sh
+redux-launcher-cli installs show Testing
+redux-launcher-cli installs set Testing --native-launch on
+redux-launcher-cli installs set Testing --native-launch off
+```
 
 Everything in the launcher's Settings tab is here too. Each install profile carries its own launch
 settings: `installs show` lists them, `installs set` changes them (including launching through Steam
@@ -70,15 +91,16 @@ on Windows and Linux), and `installs delete` removes a copy of the game from dis
 profile. `settings` shows and changes the patch source, concurrent chunks and verbose logging,
 `open install|logs|game-data|storage` opens those folders, and `news` lists the latest posts.
 
-It keeps itself current: `redux-launcher-cli self-update` installs the newest build, `version
---check` reports whether one is published, and the CLI mentions a new release on its own once a day
-when you are running it in a terminal. `--no-update-check` turns that off, `self-uninstall` removes
-the binary and leaves your launcher config alone.
+Use `version --check` to check for an update. The CLI also reports new releases once
+a day in a terminal, unless you pass `--no-update-check`. For the standalone CLI,
+`self-update` installs the newest build and `self-uninstall` removes the binary,
+leaving your launcher config alone. The CLI inside the Mac app updates with the app
+and cannot be removed separately.
 
 For scripting, `--json` puts a document on stdout and everything else on stderr, exit codes are
 stable, and `completion pwsh|bash` prints a shell completion script.
 
-### Switching between snapshots on Windows and Linux
+### Switching between snapshots on Windows, Linux and Apple Silicon Macs
 
 On Home, choose the snapshot channel and select the build you want. The list includes
 older patches and newer Omni builds. Use `update` for the latest release, or choose an
@@ -156,8 +178,9 @@ The native transaction still checks each staged file and keeps its rollback data
 The write stays within its staging budget, and an existing backup stays in
 place if creation fails.
 
-The launcher also runs on macOS for development (the game itself is not
-available there yet). To produce a proper `.app` bundle:
+On an Apple Silicon Mac, run `packaging/macos/build-mac-app.sh --no-dmg` to
+build the app and CLI. See the [Mac runtime guide](packaging/macos/runtime-layout.md)
+for adding Wine and DXMT. To build just the launcher app, use
 
 ```sh
 dotnet msbuild src/Ksp2Redux.Tools.Launcher/Ksp2Redux.Tools.Launcher.csproj \

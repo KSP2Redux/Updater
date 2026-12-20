@@ -214,11 +214,17 @@ https://ksp2redux.org</value>
   <data name="Settings.SteamAppId.Tooltip" xml:space="preserve">
     <value>KSP2を「非Steamゲームを追加」ショートカットで起動するための上書き設定です。通常のSteam版の場合は、954850のままにしておいてください。</value>
   </data>
+  <data name="Settings.LaunchNatively.Label" xml:space="preserve">
+    <value>ネイティブ版を起動</value>
+  </data>
+  <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
+    <value>このMacでKSP2.appを起動します。Wineを使う場合はオフにしてください。ネイティブ版とWineのセーブデータとバックアップは別々に保存されます。切り替えても両方のフォルダはそのまま残ります。</value>
+  </data>
   <data name="Settings.LaunchArguments.Label" xml:space="preserve">
     <value>起動オプション</value>
   </data>
   <data name="Settings.LaunchArguments.Tooltip" xml:space="preserve">
-    <value>起動時に KSP2_x64.exe へ渡される引数です。「Steam経由で起動」が有効な場合は無視されます。</value>
+    <value>起動時にゲームへ渡される引数です。「Steam経由で起動」が有効な場合は無視されます。</value>
   </data>
   <data name="Settings.DisableGfxJobs.Label" xml:space="preserve">
     <value>グラフィックスジョブ（gfx jobs）を無効にする</value>
@@ -275,7 +281,7 @@ https://ksp2redux.org</value>
     <value>Game Dataフォルダを開く</value>
   </data>
   <data name="Settings.OpenGameDataFolder.Tooltip" xml:space="preserve">
-    <value>KSP2のセーブデータ、設定、およびPlayer.logが保存されているフォルダを開きます。</value>
+    <value>選択したゲームのセーブデータと設定が保存されているフォルダを開きます。</value>
   </data>
   <data name="Settings.CopyDiagnosticInfo" xml:space="preserve">
     <value>アプリの診断情報をコピーする</value>
@@ -782,9 +788,16 @@ Steamがインストールされていることを確認し、再度試してく
     <value>ゲームを起動することができませんでした: {0} 
 ファイルが移動または削除されたか、ウイルス対策ソフトウェアによってブロックされている可能性があります。</value>
   </data>
+  <data name="Home.LaunchFailed.NativeExit" xml:space="preserve">
+    <value>KSP2.appが起動中に終了しました（終了コード {0}）。インストールを修復し、macOSがアプリをブロックしていないか確認してください。設定で「ネイティブ版を起動」をオフにすると、Wineとそのセーブデータを使用できます。</value>
+  </data>
+  <data name="Home.LaunchFailed.NoNativeApp" xml:space="preserve">
+    <value>このインストールには使用可能なMacネイティブ版アプリ（KSP2.app）がありません。
+インストールを修復するか、設定で「ネイティブ版を起動」をオフにしてWineで起動してください。Wineのセーブデータは別のフォルダに保存されます。</value>
+  </data>
   <data name="Home.LaunchFailed.NoRuntime" xml:space="preserve">
-    <value>MacでKSP2を起動するにはWindows互換ランタイムソフトウェアが必要ですが、見つかりませんでした。
-macOS用のランチャーをダウンロードするか、CrossOverをインストールしてください。</value>
+    <value>Windows版を起動するには、Wineを同梱したmacOS用ランチャーを使うか、CrossOverをインストールしてください。
+KSP2.appが含まれている場合は、設定で「ネイティブ版を起動」をオンにできます。ネイティブ版のセーブデータは別のフォルダに保存されます。</value>
   </data>
   <data name="Home.LaunchFailed.Wine" xml:space="preserve">
     <value>{0}からゲームを起動できませんでした: {1}</value>
@@ -1019,6 +1032,9 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
     <value>変更対象のインストール先とは別の、既存のローカルフォルダを選んでください。ドライブのルート、ネットワーク共有、リンク先のフォルダは使用できません。</value>
+  </data>
+  <data name="Install.Error.MacStorageGroup" xml:space="preserve">
+    <value>ゲームと復元用フォルダは同じAPFSボリューム上にあり、同じグループに属している必要があります。親フォルダのグループを継承しているゲームフォルダを選択してください。</value>
   </data>
   <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
     <value>KSP2が実行中か、終了したことをランチャーが確認できません。ゲームを終了してからもう一度お試しください。ゲームと復元用のファイルは保持されています。</value>

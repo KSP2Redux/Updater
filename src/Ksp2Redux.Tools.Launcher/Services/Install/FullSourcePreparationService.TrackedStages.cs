@@ -1,6 +1,8 @@
 using System.IO.Abstractions;
 using System.Text.Json;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
+using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
@@ -101,7 +103,7 @@ public partial class FullSourcePreparationService
                 if (recorded?.Stage is null || !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(recorded)))
                     return;
                 var stock = recorded.Stock is null ? null : ReadStageContract(recorded.Stock);
-                if (_os.IsLinux() && stock is { HasUnixMetadata: false })
+                if (_os.IsNativeUnix() && stock is { HasUnixMetadata: false })
                     return;
                 StockBaselineManifest manifest = ReadStageContract(recorded.Stage);
                 // Either writer may have finished before the other was interrupted.
@@ -147,19 +149,27 @@ public partial class FullSourcePreparationService
                 return false;
             if (!_fs.File.Exists(path))
                 return true;
-            bool linux = UsesNativeLinuxStageChecks;
-            var original = linux ? StockArchive.LinuxIdentity(path) : default;
+            bool nativeUnix = _fs is RealFileSystem && _os.IsNativeUnix();
+            var original = nativeUnix ? StockArchive.LinuxIdentity(path) : default;
             // Only the current canonical format is written beside a stage. Avoid accepting a
             // legacy archive whose extra boot.config entry is ignored during ordinary restore.
             if (_archive.ReadEmbeddedManifest(path, ct) is not { } embedded || !embedded.AsSpan().SequenceEqual(stock.ToJson()))
                 return false;
-            if (linux)
+            if (nativeUnix)
             {
                 string parent = _fs.Path.GetDirectoryName(path)!;
-                using var input = OpenLegacyStageInput(parent, path);
+                if (_os.IsNativeMacOS())
+                    RequireLegacyStageMount(parent, path);
+                using var handle = _os.IsNativeMacOS()
+                    ? _fs.File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+                using var input = handle is null ? OpenLegacyStageInput(parent, path)
+                    : _fs.FileStream.New(handle, FileAccess.Read, 64 * 1024, false);
                 _archive.VerifyAsync(input, stock, ct).GetAwaiter().GetResult();
+                if (handle is not null)
+                    StockArchive.RequireLinuxFileIdentity(handle, path);
                 var current = StockArchive.LinuxIdentity(path);
-                if (current.Inode != original.Inode || current.Mount != original.Mount)
+                if (current.Inode != original.Inode || current.Mount != original.Mount ||
+                    current.DeviceMajor != original.DeviceMajor || current.DeviceMinor != original.DeviceMinor)
                     return false;
                 _fs.File.Delete(path);
                 StockArchive.FlushLinuxDirectory(_fs, parent);

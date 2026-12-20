@@ -103,6 +103,16 @@ public sealed class CliContext
     /// </summary>
     public Version RunningVersion => AssemblyService.GetVersion() ?? new Version(0, 0, 0, 0);
 
+    // A separately signed download can replace itself. Changing a nested executable
+    // independently invalidates the enclosing application's code signature.
+    internal bool IsBundledMacCli => OperatingSystemService.IsMacOS() &&
+        EnvironmentProvider.ProcessPath is { } path &&
+        path.Replace('\\', '/').Contains(".app/Contents/", StringComparison.OrdinalIgnoreCase);
+
+    internal string DescribeCliUpdate(Version version) => IsBundledMacCli
+        ? $"CLI {version} is available. Update KSP2 Redux.app using the latest macOS disk image."
+        : $"CLI {version} is available. Run 'redux-launcher-cli self-update' to install it.";
+
     /// <summary>
     /// Builds a service that reads the CLI's own releases off GitHub.
     /// </summary>

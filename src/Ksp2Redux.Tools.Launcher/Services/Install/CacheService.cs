@@ -6,6 +6,7 @@ using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -35,23 +36,33 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         => [fileSystem.Path.Combine("KSP2_x64_Data", "StreamingAssets"), UNINSTALL_TEMP,
             .. ModFolders.Select(path => path.Replace('/', fileSystem.Path.DirectorySeparatorChar))];
 
-    private static StringComparer PathComparer(IFileSystem fs) =>
-        fs.Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private static StringComparer PathComparer(IFileSystem fs, string root) =>
+        fs.Path.DirectorySeparatorChar == '\\' ||
+        (fs is RealFileSystem && new OperatingSystemService().IsMacOS() && !StockArchive.MacVolumeIsCaseSensitive(root))
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
 
-    internal static bool IsIgnored(IFileSystem fileSystem, string prefix, IReadOnlyList<string> ignored) =>
-        ignored.Contains(prefix, PathComparer(fileSystem));
+    internal static bool IsIgnored(IFileSystem fs, string directory, string prefix, IReadOnlyList<string> ignored) =>
+        ignored.Contains(prefix, StringComparer.Ordinal) ||
+        (ignored.Contains(prefix, StringComparer.OrdinalIgnoreCase) &&
+         PathComparer(fs, fs.Path.GetDirectoryName(directory) ?? directory) == StringComparer.OrdinalIgnoreCase);
 
-    internal static bool IsPlayerSetting(IFileSystem fs, string relative) =>
-        PlayerSettings.Contains(relative.Replace(fs.Path.DirectorySeparatorChar, '/'), PathComparer(fs));
+    internal static bool IsPlayerSetting(IFileSystem fs, string directory, string relative)
+    {
+        string path = relative.Replace(fs.Path.DirectorySeparatorChar, '/');
+        return PlayerSettings.Contains(path, StringComparer.Ordinal) ||
+            (PlayerSettings.Contains(path, StringComparer.OrdinalIgnoreCase) &&
+             PathComparer(fs, directory) == StringComparer.OrdinalIgnoreCase);
+    }
 
     // Most restores leave mods in place. Park only folders an older ZIP would overwrite.
-    // On Linux mods and Mods may both exist. On Windows preserve the player's spelling.
+    // Keep distinct folders on case-sensitive volumes and preserve the player's spelling on other volumes.
     private static string[] ModFoldersToPreserve(IFileSystem fs, string root, IReadOnlyList<IZipArchiveEntry> entries)
     {
         string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
         string missing = fs.Path.Combine(temp, "Missing");
-        var comparer = PathComparer(fs);
-        var comparison = fs.Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var comparer = PathComparer(fs, root);
+        var comparison = comparer == StringComparer.OrdinalIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var names = entries.Select(entry => entry.FullName.Replace('\\', '/')).ToArray();
         List<string> keep = [];
         foreach (string folder in ModFolders.Distinct(comparer))
@@ -119,19 +130,20 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     internal static void PrepareInterruptedRestore(IFileSystem fs, IZipFileService zip, string root)
     {
+        var comparer = PathComparer(fs, root);
         string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
         string missing = fs.Path.Combine(temp, "Missing");
         foreach (string path in fs.Directory.EnumerateFileSystemEntries(root))
         {
             string name = fs.Path.GetFileName(path);
             if (Ksp2GameUninstallService.IsKnownGameEntry(name)) continue;
-            if (PathComparer(fs).Equals(name, SCRIPTS) && fs.Directory.Exists(path)) continue;
-            if (IsPlayerSetting(fs, name) && fs.File.Exists(path))
+            if (comparer.Equals(name, SCRIPTS) && fs.Directory.Exists(path)) continue;
+            if (IsPlayerSetting(fs, root, name) && fs.File.Exists(path))
             {
                 RejectLink(fs.FileInfo.New(path));
                 continue;
             }
-            if (!PathComparer(fs).Equals(name, "GameData") || !fs.Directory.Exists(path))
+            if (!comparer.Equals(name, "GameData") || !fs.Directory.Exists(path))
                 throw UnsafeInterruptedRestore();
             RejectLink(fs.DirectoryInfo.New(path));
             CheckStaging(path, "Mods");
@@ -190,13 +202,13 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             {
                 RejectLink(item);
                 string relative = fs.Path.GetRelativePath(temp, item.FullName);
-                if (item is IFileInfo && IsPlayerSetting(fs, relative) &&
+                if (item is IFileInfo && IsPlayerSetting(fs, root, relative) &&
                     fs.Directory.Exists(missing) && !fs.Directory.Exists(fs.Path.Combine(missing, relative)))
                     continue;
-                if (item is IDirectoryInfo marker && IsPlayerSetting(fs, fs.Path.GetRelativePath(missing, item.FullName)) &&
+                if (item is IDirectoryInfo marker && IsPlayerSetting(fs, root, fs.Path.GetRelativePath(missing, item.FullName)) &&
                     !marker.EnumerateFileSystemInfos().Any())
                     continue;
-                if (item is not IDirectoryInfo || !allowed.Contains(item.Name, PathComparer(fs)))
+                if (item is not IDirectoryInfo || !allowed.Contains(item.Name, comparer))
                     throw UnsafeInterruptedRestore();
             }
         }
@@ -219,12 +231,13 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     internal static void ValidateRestoreTree(IFileSystem fs, string directory, string initialPrefix = "")
     {
         string streaming = fs.Path.Combine("KSP2_x64_Data", "StreamingAssets");
-        var comparer = PathComparer(fs);
-        Visit(fs.DirectoryInfo.New(directory), initialPrefix);
+        var root = fs.DirectoryInfo.New(directory);
+        RejectLink(root);
+        var comparer = PathComparer(fs, directory);
+        Visit(root, initialPrefix);
 
         void Visit(IDirectoryInfo folder, string prefix)
         {
-            RejectLink(folder);
             foreach (var item in folder.EnumerateFileSystemInfos())
             {
                 if (comparer.Equals(prefix, streaming) && !StreamingPurge.Contains(item.Name, comparer))
@@ -232,10 +245,13 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 if (item is IDirectoryInfo child)
                 {
                     string path = fs.Path.Combine(prefix, child.Name);
-                    if (IsPlayerSetting(fs, path))
+                    if (IsPlayerSetting(fs, directory, path))
                         throw UnsafeInterruptedRestore();
                     if (!ModFolders.Contains(path.Replace('\\', '/'), comparer))
+                    {
+                        RejectLink(child);
                         Visit(child, path);
+                    }
                 }
                 else
                     RejectLink(item);
@@ -274,7 +290,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     private void AddFolder(IZipArchive archive, string directory, string prefix, bool omitPrepatchMarker)
     {
-        if (IsIgnored(fileSystem, prefix, IgnoredDirectories))
+        if (IsIgnored(fileSystem, directory, prefix, IgnoredDirectories))
         {
             return;
         }
@@ -284,7 +300,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         {
             RejectLink(file);
             if (file.Name == "uninstall.zip" && prefix == "") continue;
-            if (prefix == "" && omitPrepatchMarker && PathComparer(fileSystem).Equals(file.Name, Ksp2Install.PrepatchMarker))
+            if (prefix == "" && omitPrepatchMarker && PathComparer(fileSystem, directory).Equals(file.Name, Ksp2Install.PrepatchMarker))
                 continue;
             archive.CreateEntryFromFile(file.FullName, fileSystem.Path.Combine(prefix, file.Name));
         }
@@ -444,8 +460,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         string[] parts = name.Split('/', '\\');
         string root = parts[0].TrimEnd(' ', '.');
         if (fileSystem.Path.IsPathRooted(name) || parts.Any(part => part is "." or "..") ||
-            (parts.Length > 1 && IsPlayerSetting(fileSystem, root)) ||
-            (parts.Length > 2 && IsPlayerSetting(fileSystem, $"{root}/{parts[1]}")) ||
+            (parts.Length > 1 && IsPlayerSetting(fileSystem, directory, root)) ||
+            (parts.Length > 2 && IsPlayerSetting(fileSystem, directory, $"{root}/{parts[1]}")) ||
             (fileSystem.Path.DirectorySeparatorChar == '\\' && parts.Any(part => part.EndsWith('.') || part.EndsWith(' '))) ||
             root.Equals(UNINSTALL_TEMP, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The uninstall snapshot contains an ambiguous or reserved path.");
@@ -473,7 +489,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     private bool ClearOutFolder(string dir, string prefix="")
     {
-        if (IsIgnored(fileSystem, prefix, IgnoredDirectories))
+        if (IsIgnored(fileSystem, dir, prefix, IgnoredDirectories))
         {
             return false;
         }

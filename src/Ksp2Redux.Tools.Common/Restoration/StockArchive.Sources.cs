@@ -494,7 +494,7 @@ public partial class StockArchive
         if (_recoveryPaths is null)
             return;
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) &&
-            !(allowLinux && RuntimeInformation.IsOSPlatform(OSPlatform.Linux)))
+            !(allowLinux && IsNativeUnixHost))
             throw new PlatformNotSupportedException("Existing-backup recovery requires the Windows native path contract.");
         _recoveryPaths.ValidateControlledPath(path);
     }

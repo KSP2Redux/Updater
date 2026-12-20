@@ -838,10 +838,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             long temporaryBytes = checked(snapshotBytes + DISK_SAFETY_BYTES);
             if (handoff is { InstallGrowth: > 0 } estimate)
             {
-                bool sameVolume = fileSystem is Testably.Abstractions.RealFileSystem && (os ?? new OperatingSystemService()).IsLinux()
-                    ? StockArchive.CanRenameOnLinux(fileSystem.Path.TrimEndingDirectorySeparator(temp), install)
-                    : string.Equals(fileSystem.Path.GetPathRoot(temp), fileSystem.Path.GetPathRoot(install), StringComparison.OrdinalIgnoreCase);
-                if (sameVolume)
+                if (TempSharesVolume(temp, install))
                     temporaryBytes = checked(temporaryBytes + estimate.InstallGrowth);
             }
             EnsureVolumeSpace(temp, temporaryBytes, "Install.Disk.Temporary");
@@ -852,18 +849,31 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         EnsureVolumeSpace(install, requiredBytes, "Install.Disk.Install");
     }
 
+    private bool TempSharesVolume(string temp, string install)
+    {
+        if (fileSystem is Testably.Abstractions.RealFileSystem)
+        {
+            var platform = os ?? new OperatingSystemService();
+            if (platform.IsNativeMacOS())
+                return StockArchive.MacTempSharesVolume(temp, install);
+            if (platform.IsLinux())
+                return StockArchive.CanRenameOnLinux(fileSystem.Path.TrimEndingDirectorySeparator(temp), install);
+        }
+        return string.Equals(fileSystem.Path.GetPathRoot(temp), fileSystem.Path.GetPathRoot(install), StringComparison.OrdinalIgnoreCase);
+    }
+
     private long GetSnapshotSize(string directory, string prefix, List<string> ignoredDirectories, CancellationToken ct = default,
         bool keepPlayerSettings = false)
     {
         ct.ThrowIfCancellationRequested();
-        if (CacheService.IsIgnored(fileSystem, prefix, ignoredDirectories)) return 0;
+        if (CacheService.IsIgnored(fileSystem, directory, prefix, ignoredDirectories)) return 0;
 
         long total = 0;
         var dir = fileSystem.DirectoryInfo.New(directory);
         foreach (var file in dir.GetFiles())
         {
             if (file.Name == "uninstall.zip" && prefix == "") continue;
-            if (keepPlayerSettings && CacheService.IsPlayerSetting(fileSystem, fileSystem.Path.Combine(prefix, file.Name))) continue;
+            if (keepPlayerSettings && CacheService.IsPlayerSetting(fileSystem, directory, fileSystem.Path.Combine(prefix, file.Name))) continue;
             try { total = checked(total + file.Length); }
             catch (IOException) { /* file may have been removed/locked concurrently; ignore for this estimate */ }
         }

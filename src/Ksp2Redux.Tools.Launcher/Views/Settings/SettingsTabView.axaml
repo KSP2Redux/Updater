@@ -190,6 +190,18 @@
 						          IsChecked="{Binding SelectedInstall.LaunchThroughSteam, Mode=TwoWay}" />
 					</Grid>
 
+					<Grid Classes="field" IsVisible="{Binding ShowNativeLaunchOption}">
+						<Grid.ColumnDefinitions>
+							<ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
+							<ColumnDefinition Width="*" />
+						</Grid.ColumnDefinitions>
+						<TextBlock Classes="label"
+						           Text="{loc:T Settings.LaunchNatively.Label}"
+						           ToolTip.Tip="{loc:T Settings.LaunchNatively.Tooltip}" />
+						<CheckBox Grid.Column="1" HorizontalAlignment="Left"
+						          IsChecked="{Binding SelectedInstall.LaunchNatively, Mode=TwoWay}" />
+					</Grid>
+
 					<Grid Classes="field" RowDefinitions="Auto,Auto" IsVisible="{Binding ShowSteamLaunchOptions}">
 						<Grid.ColumnDefinitions>
 							<ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
@@ -227,7 +239,7 @@
 						</TextBox>
 					</Grid>
 
-					<Grid Classes="field" IsVisible="{Binding HasSelectedInstall}">
+					<Grid Classes="field" IsVisible="{Binding ShowGraphicsJobsOption}">
 						<Grid.ColumnDefinitions>
 							<ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
 							<ColumnDefinition Width="*" />

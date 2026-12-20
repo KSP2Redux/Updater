@@ -18,11 +18,12 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
         InstallsSetSettings settings,
         CancellationToken cancellationToken)
     {
-        if (settings is { Path: null, Arguments: null, ClearArguments: false, GraphicsJobs: null, SteamLaunch: null, SteamAppId: null, KeepStockBackup: null, StockSource: null })
+        if (settings is { Path: null, Arguments: null, ClearArguments: false, GraphicsJobs: null, SteamLaunch: null,
+            NativeLaunch: null, SteamAppId: null, KeepStockBackup: null, StockSource: null })
         {
             return Task.FromResult(context.Output.Fail(
                 ExitCode.USAGE_ERROR,
-                "Nothing to change. Pass at least one of --path, --args, --clear-args, --graphics-jobs, --steam-launch, --steam-app-id, --keep-stock-backup or --stock-source."));
+                "Nothing to change. Pass at least one of --path, --args, --clear-args, --graphics-jobs, --steam-launch, --native-launch, --steam-app-id, --keep-stock-backup or --stock-source."));
         }
 
         if (settings is { ClearArguments: true, Arguments: not null })
@@ -34,9 +35,10 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
 
         if (!CliSwitch.TryParse(settings.GraphicsJobs, out var graphicsJobs)
             || !CliSwitch.TryParse(settings.SteamLaunch, out var steamLaunch)
+            || !CliSwitch.TryParse(settings.NativeLaunch, out var nativeLaunch)
             || !CliSwitch.TryParse(settings.KeepStockBackup, out var keepStockBackup))
         {
-            return Task.FromResult(context.Output.Fail(ExitCode.USAGE_ERROR, "--graphics-jobs, --steam-launch and --keep-stock-backup take on or off."));
+            return Task.FromResult(context.Output.Fail(ExitCode.USAGE_ERROR, "--graphics-jobs, --steam-launch, --native-launch and --keep-stock-backup take on or off."));
         }
 
         var steamAppId = settings.SteamAppId?.Trim();
@@ -52,13 +54,21 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
         }
 
         string? exePath = null;
+        var install = context.InstallService.Ksp2;
         if (settings.Path is not null)
         {
             exePath = context.ResolveExePath(settings.Path);
-            if (context.ReadInstall(exePath) is not { IsValid: true })
+            install = context.ReadInstall(exePath);
+            if (install is not { IsValid: true })
             {
                 return Task.FromResult(context.Output.Fail(ExitCode.INSTALL_NOT_FOUND, $"{exePath} is not a KSP2 install."));
             }
+        }
+
+        if (nativeLaunch == true && (!context.OperatingSystemService.IsNativeMacOS() || install?.FindNativeMacExecutable() is null))
+        {
+            return Task.FromResult(context.Output.Fail(ExitCode.USAGE_ERROR,
+                "--native-launch on requires Apple Silicon and an installed KSP2.app with its Mac game files."));
         }
 
         string? stockSource = null;
@@ -92,6 +102,12 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
             entry.LaunchThroughSteam = steamOn;
         }
 
+        if (nativeLaunch is { } nativeOn && nativeOn != entry.LaunchNatively)
+        {
+            entry.LaunchNatively = nativeOn;
+            context.Output.Warn("The native Mac player and Wine use separate saves and backups. No files are moved.");
+        }
+
         if (steamAppId is not null)
         {
             entry.SteamAppId = steamAppId;
@@ -109,6 +125,7 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
                 && (stockSource is null || e.StockSourceFolder == stockSource)
                 && (arguments is null || e.LaunchArguments == arguments)
                 && (steamLaunch is null || e.LaunchThroughSteam == steamLaunch)
+                && (nativeLaunch is null || e.LaunchNatively == nativeLaunch)
                 && (steamAppId is null || e.SteamAppId == steamAppId))))
         {
             return Task.FromResult(context.Output.Fail(
@@ -120,6 +137,8 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
         {
             context.Output.Warn("Steam cannot run KSP2 on macOS, so launching through Steam is ignored here.");
         }
+        if (graphicsJobs is not null && context.OperatingSystemService.IsMacOS() && entry.LaunchNatively)
+            context.Output.Warn("--graphics-jobs applies to Wine. The native Mac app uses its own graphics settings.");
 
         context.Output.Payload(
             new
@@ -133,6 +152,7 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
                 keepStockBackup = entry.KeepStockBackup,
                 stockSource = entry.StockSourceFolder,
                 steamLaunch = entry.LaunchThroughSteam,
+                nativeLaunch = entry.LaunchNatively,
                 steamAppId = entry.SteamAppId,
             },
             () => context.Output.Result(entry.Name));

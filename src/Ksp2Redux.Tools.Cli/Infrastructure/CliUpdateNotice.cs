@@ -44,7 +44,7 @@ public static class CliUpdateNotice
                 return;
             }
 
-            context.Output.Detail($"A newer CLI is available: {latest}. Run 'redux-launcher-cli self-update' to get it.");
+            context.Output.Detail(context.DescribeCliUpdate(latest));
         }
         catch (Exception e)
         {

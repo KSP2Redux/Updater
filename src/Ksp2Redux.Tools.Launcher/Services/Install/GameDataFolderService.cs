@@ -8,20 +8,24 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 public interface IGameDataFolderService
 {
     /// <summary>
-    /// Works out where KSP2 keeps its saves, settings and its own log file.
+    /// Works out where KSP2 keeps its saves and settings.
     /// </summary>
     /// <param name="entry">The install to resolve it for, used on Linux to find the Proton prefix.</param>
     /// <returns>The folder path, which may not exist yet, or null when it cannot be worked out.</returns>
     string? Resolve(Ksp2InstallEntry? entry);
+
+    /// <summary>Finds Unity's player log for the selected runtime.</summary>
+    /// <param name="entry">The profile whose game log is wanted.</param>
+    /// <returns>The log path, or null when the runtime's folder is unknown.</returns>
+    string? ResolvePlayerLog(Ksp2InstallEntry? entry);
 }
 
 /// <summary>
-/// Finds the folder Unity gives KSP2 for persistent data: saves, settings, screenshots and Player.log.
+/// Finds the folder Unity gives KSP2 for persistent data.
 /// </summary>
 // On Windows this is LocalLow, which has no SpecialFolder of its own, so it is built off the user
 // profile. On Linux the game runs under Proton, so the same folder lives inside the Steam prefix
-// beside the install rather than anywhere in the real home directory. On macOS it lives inside the
-// Wine prefix or CrossOver bottle the game runs in.
+// beside the install. On macOS the native player and Wine each have their own save folders.
 public class GameDataFolderService(
     IFileSystem fileSystem,
     IEnvironmentProvider environmentProvider,
@@ -34,8 +38,33 @@ public class GameDataFolderService(
 
     public string? Resolve(Ksp2InstallEntry? entry)
     {
-        if (operatingSystemService.IsMacOS()) return wineRuntimeService.GetGameDataFolder();
+        if (operatingSystemService.IsMacOS())
+            return entry?.LaunchNatively == true ? ResolveNativeMac() : wineRuntimeService.GetGameDataFolder();
         return operatingSystemService.IsLinux() ? ResolveUnderProton(entry) : ResolveOnWindows();
+    }
+
+    /// <inheritdoc />
+    public string? ResolvePlayerLog(Ksp2InstallEntry? entry)
+    {
+        if (operatingSystemService.IsMacOS() && entry?.LaunchNatively == true)
+        {
+            var home = environmentProvider.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return fileSystem.Path.IsPathFullyQualified(home)
+                ? fileSystem.Path.Combine(home, "Library", "Logs", PUBLISHER_FOLDER, GAME_FOLDER, "Player.log") : null;
+        }
+        return Resolve(entry) is { } data ? fileSystem.Path.Combine(data, "Player.log") : null;
+    }
+
+    // Unity's Mac player uses the Editor folder only when it already exists. Creating it would move
+    // future saves away from the player's existing campaigns.
+    private string? ResolveNativeMac()
+    {
+        var support = environmentProvider.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!fileSystem.Path.IsPathFullyQualified(support))
+            return null;
+        var editor = fileSystem.Path.Combine(support, PUBLISHER_FOLDER, GAME_FOLDER);
+        return fileSystem.Directory.Exists(editor) ? editor
+            : fileSystem.Path.Combine(support, $"unity.{PUBLISHER_FOLDER}.{GAME_FOLDER}");
     }
 
     private string ResolveOnWindows()

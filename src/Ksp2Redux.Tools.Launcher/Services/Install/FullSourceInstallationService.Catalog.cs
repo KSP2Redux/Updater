@@ -129,11 +129,13 @@ public partial class FullSourceInstallationService
 
     private string ValidatedRoot(string exePath)
     {
-        _engine.ValidateControlledPath(exePath);
+        // A profile lookup also runs for legacy launch leases and protected siblings.
+        // Transaction preparation separately admits the installation and its storage.
+        _engine.ValidateReferencedPath(exePath);
         if (_fs.Path.GetFileName(exePath) != Ksp2Install.KSP2_EXE_NAME)
             throw new InvalidDataException("The configured executable identity is not KSP2.");
         string root = _fs.Path.GetDirectoryName(exePath)!;
-        _engine.ValidateControlledPath(root);
+        _engine.ValidateReferencedPath(root);
         return root;
     }
 
@@ -152,7 +154,7 @@ public partial class FullSourceInstallationService
     private string StorageRoot(Ksp2InstallEntry entry)
     {
         string path = _fs.Path.Combine(_fs.Path.GetDirectoryName(Root(entry))!, $".redux-fullsource-{entry.Id:N}");
-        _engine.ValidateControlledPath(path);
+        _engine.ValidateReferencedPath(path);
         if (_configuration.Config.Ksp2Installs.Any(other => OverlapsProfile(path, other)))
             throw new InvalidDataException("Owned operation storage overlaps a configured installation. All bytes retained.");
         return path;
@@ -180,6 +182,7 @@ public partial class FullSourceInstallationService
             catalog.RetentionPolicy is not (RETENTION or LEGACY_RETENTION) || catalog.Pending == Guid.Empty || catalog.LastTransaction == Guid.Empty ||
             catalog.LastResult is { } lastResult && !Enum.IsDefined(lastResult))
             throw new InvalidDataException("The catalog identity, root, format or retention policy is invalid. Evidence retained.");
+        _engine.ValidateControlledPath(catalog.InstallRoot);
         _engine.ValidateControlledPath(catalog.StorageRoot);
         StockBaselineManifest stock = Manifest(catalog.Stock);
         StockBaselineManifest owned = Manifest(catalog.Ownership);
@@ -398,7 +401,7 @@ public partial class FullSourceInstallationService
         }
         foreach (string root in operation.ProtectedRoots)
         {
-            _engine.ValidateControlledPath(root);
+            _engine.ValidateReferencedPath(root);
             if (root != CatalogRoot(entry) &&
                 _fs.Path.GetDirectoryName(root) != StorageRoot(entry) &&
                 !_configuration.Config.Ksp2Installs.Where(other => other.Id != entry.Id).Select(ProtectedRoot).Contains(root))

@@ -66,6 +66,9 @@ public partial class HomeTabViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool MainButtonEnabled { get; set; }
 
+    [ObservableProperty]
+    internal partial bool HasNativeMacApp { get; private set; }
+
     // Null/empty means "no tooltip" - the enabled states below intentionally clear this, since
     // a tooltip that just repeats the button's own label (e.g. "Install Ksp2Redux" on an already
     // labeled INSTALL button) is redundant clutter. It's only worth showing when it explains why
@@ -430,6 +433,12 @@ public partial class HomeTabViewModel : ViewModelBase
         try
         {
             // Before the Steam check: a config may still have LaunchThroughSteam set, and Steam on macOS cannot run KSP2.
+            if (_operatingSystemService.IsMacOS() && activeEntry.LaunchNatively)
+            {
+                await LaunchNativeMacApp(_ksp2InstallService.Ksp2, activeEntry.LaunchArguments, cancellation.Token);
+                return;
+            }
+
             if (_operatingSystemService.IsMacOS())
             {
                 await LaunchThroughWine(_ksp2InstallService.Ksp2, activeEntry.LaunchArguments, cancellation.Token);
@@ -476,14 +485,24 @@ public partial class HomeTabViewModel : ViewModelBase
         try
         {
             string root = install.InstallDir;
-            _ksp2InstallService.ApplyActiveInstallBootConfig();
+            if (!_operatingSystemService.IsMacOS())
+                _ksp2InstallService.ApplyActiveInstallBootConfig();
             using IDisposable? lease = await Task.Run(
                 () => _installationStateService.AcquireLaunchLease(root, cancellationToken), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (_repairSuggestedExe == install.ExePath)
                 _repairSuggestedExe = null;
-            _gameProcessService.Start(startInfo);
-            await TrackRunningGame(startTimeout, root, lease);
+            if (_operatingSystemService.IsMacOS())
+            {
+                using var player = _gameProcessService.StartTracked(startInfo)
+                    ?? throw new InvalidOperationException("The native game launch returned no process handle.");
+                await TrackRunningGame(startTimeout, root, lease, player);
+            }
+            else
+            {
+                _gameProcessService.Start(startInfo);
+                await TrackRunningGame(startTimeout, root, lease);
+            }
             return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -506,7 +525,7 @@ public partial class HomeTabViewModel : ViewModelBase
         }
     }
 
-    private async Task TrackRunningGame(TimeSpan startTimeout, string root, IDisposable? launchLease)
+    private async Task TrackRunningGame(TimeSpan startTimeout, string root, IDisposable? launchLease, Process? nativePlayer = null)
     {
         _gameSession = new CancellationTokenSource();
         var token = _gameSession.Token;
@@ -514,10 +533,27 @@ public partial class HomeTabViewModel : ViewModelBase
         UpdateMainButtonState();
         try
         {
-            bool started = launchLease is null
-                ? await _gameProcessService.WaitForStartAsync(startTimeout, token)
-                : await _gameProcessService.WaitForStartAsync(root, startTimeout, token);
+            bool started;
+            int? earlyExit = null;
+            if (nativePlayer is not null)
+                (started, earlyExit) = await GameProcessService.WaitForNativeMacStartAsync(
+                    _gameProcessService, nativePlayer, root, startTimeout, token);
+            else
+                started = launchLease is null
+                    ? await _gameProcessService.WaitForStartAsync(startTimeout, token)
+                    : await _gameProcessService.WaitForStartAsync(root, startTimeout, token);
             launchLease?.Dispose();
+            if (earlyExit is { } code)
+            {
+                if (code != 0 && !_stoppingGame)
+                {
+                    _log.Error($"KSP2.app exited during startup with code {code}.");
+                    await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"],
+                        _localization.Format("Home.LaunchFailed.NativeExit", code), icon: Icon.Error,
+                        windowStartupLocation: WindowStartupLocation.CenterOwner);
+                }
+                return;
+            }
             if (started)
             {
                 appeared = true;
@@ -568,6 +604,21 @@ public partial class HomeTabViewModel : ViewModelBase
                 _localization.Format("Home.StopFailed.Message", ex.UserMessage()), icon: Icon.Error,
                 windowStartupLocation: WindowStartupLocation.CenterOwner);
         }
+    }
+
+    private async Task LaunchNativeMacApp(Ksp2Install ksp2, string? launchArguments, CancellationToken cancellationToken)
+    {
+        if (!_operatingSystemService.IsNativeMacOS() || ksp2.FindNativeMacExecutable() is not { } executable)
+        {
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"],
+                _localization["Home.LaunchFailed.NoNativeApp"], windowStartupLocation: WindowStartupLocation.CenterOwner);
+            return;
+        }
+        var nativeLaunch = new ProcessStartInfo { FileName = executable, WorkingDirectory = ksp2.InstallDir };
+        if (!string.IsNullOrWhiteSpace(launchArguments))
+            nativeLaunch.Arguments = launchArguments;
+        await TryStartGame(nativeLaunch, "Failed to launch the native macOS app.",
+            ex => _localization.Format("Home.LaunchFailed.Direct", ex.UserMessage()), DirectStartTimeout, cancellationToken);
     }
 
     private async Task LaunchThroughWine(Ksp2Install ksp2, string? launchArguments, CancellationToken cancellationToken)
@@ -669,6 +720,7 @@ public partial class HomeTabViewModel : ViewModelBase
 
         _ksp2InstallService.TryLoadKsp2Install();
         var ksp2 = _ksp2InstallService.Ksp2;
+        HasNativeMacApp = _operatingSystemService.IsNativeMacOS() && ksp2?.FindNativeMacExecutable() is not null;
         IsRepairAvailable = CanRepair(ksp2);
         IsRepairSuggested = IsRepairAvailable && ksp2 is not null &&
             (!ksp2.IsValid || _repairSuggestedExe == ksp2.ExePath);
@@ -701,53 +753,31 @@ public partial class HomeTabViewModel : ViewModelBase
             return;
         }
 
-        var linuxLaunchBlocked = (_operatingSystemService.IsLinux() && !(_ksp2InstallService.ActiveEntry?.LaunchThroughSteam ?? false))
-                                 || (_operatingSystemService.IsMacOS() && _wineRuntimeService.Detect() is null);
-        var linuxLaunchBlockedTooltip = _operatingSystemService.IsMacOS()
-            ? _localization["Home.Tooltip.NoRuntime"]
-            : _localization["Home.Tooltip.LinuxSteam"];
-
-        var installationDisabledTooltip = _localization["Home.Tooltip.LauncherUpdate"];
-
-        if (ksp2.Distribution != Distribution.Redux)
-        {
-            MainButtonEnabled = true;
-            MainButtonTooltip = null;
-            if (selectedVersion.Channel == "installed" || IsInstalledSelection(ksp2, selectedVersion))
-            {
-                MainButtonShown = MainButtonState.Launch;
-                if (linuxLaunchBlocked)
-                {
-                    MainButtonEnabled = false;
-                    MainButtonTooltip = linuxLaunchBlockedTooltip;
-                }
-            }
-            else
-            {
-                MainButtonEnabled = !InstallationDisabled;
-                MainButtonShown = MainButtonState.Install;
-                if (InstallationDisabled) MainButtonTooltip = installationDisabledTooltip;
-            }
-            return;
-        }
-
         if (selectedVersion.Channel == "installed" || IsInstalledSelection(ksp2, selectedVersion))
         {
-            MainButtonEnabled = true;
             MainButtonShown = MainButtonState.Launch;
-            MainButtonTooltip = null;
-            if (linuxLaunchBlocked)
-            {
-                MainButtonEnabled = false;
-                MainButtonTooltip = linuxLaunchBlockedTooltip;
-            }
+            MainButtonTooltip = LaunchBlockedReason();
+            MainButtonEnabled = MainButtonTooltip is null;
         }
         else
         {
             MainButtonEnabled = !InstallationDisabled;
-            MainButtonShown = MainButtonState.Update;
-            MainButtonTooltip = InstallationDisabled ? installationDisabledTooltip : null;
+            MainButtonShown = ksp2.Distribution == Distribution.Redux ? MainButtonState.Update : MainButtonState.Install;
+            MainButtonTooltip = InstallationDisabled ? _localization["Home.Tooltip.LauncherUpdate"] : null;
         }
+    }
+
+    private string? LaunchBlockedReason()
+    {
+        var entry = _ksp2InstallService.ActiveEntry;
+        if (_operatingSystemService.IsMacOS())
+        {
+            if (entry?.LaunchNatively == true)
+                return HasNativeMacApp ? null : _localization["Home.LaunchFailed.NoNativeApp"];
+            return _wineRuntimeService.Detect() is null ? _localization["Home.Tooltip.NoRuntime"] : null;
+        }
+        return _operatingSystemService.IsLinux() && entry?.LaunchThroughSteam != true
+            ? _localization["Home.Tooltip.LinuxSteam"] : null;
     }
 
     private bool IsInstalledSelection(Ksp2Install install, GameVersionViewModel selection)
@@ -758,7 +788,7 @@ public partial class HomeTabViewModel : ViewModelBase
     }
 
     private bool CanRepair(Ksp2Install? install) => install?.ManagedRelease is not null && !InstallationDisabled &&
-        (_operatingSystemService.IsWindows() || _operatingSystemService.IsLinux());
+        (_operatingSystemService.IsWindows() || _operatingSystemService.IsNativeUnix());
 
     private void RebuildVersionsCollection()
     {

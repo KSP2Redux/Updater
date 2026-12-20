@@ -58,6 +58,7 @@ public class SaveBackupService(
     private const string FILE_PREFIX = "saves-";
     private readonly bool _linux = fileSystem.Path.DirectorySeparatorChar == '/' &&
                                    (operatingSystem ?? new OperatingSystemService()).IsLinux();
+    private bool IsUnix => fileSystem.Path.DirectorySeparatorChar == '/';
 
     public string? BackupDirectory => ResolveGameDataFolder(null) is { } gameData ? DirectoryFor(gameData) : null;
 
@@ -171,7 +172,7 @@ public class SaveBackupService(
     }
 
     private bool IsLinkedBackupPath(string path) =>
-        _linux && fileSystem.Path.Exists(path) && (fileSystem.File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        IsUnix && fileSystem.Path.Exists(path) && (fileSystem.File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
 
     private List<SaveBackup> ListIn(string directory)
     {
@@ -232,9 +233,9 @@ public class SaveBackupService(
     {
         string? directory = fileSystem.Path.GetDirectoryName(fileSystem.Path.GetFullPath(backup.Path));
         string current = fileSystem.Path.GetFullPath(DirectoryFor(gameData));
-        if (!_linux)
+        if (!IsUnix)
             return string.Equals(directory, current, StringComparison.OrdinalIgnoreCase);
-        if (directory is null || directory != current && !LegacyDirectories(active, gameData).Contains(directory))
+        if (directory is null || directory != current && (!_linux || !LegacyDirectories(active, gameData).Contains(directory)))
             return false;
         return !IsLinkedBackupPath(directory) && !IsLinkedBackupPath(backup.Path);
     }
@@ -273,7 +274,9 @@ public class SaveBackupService(
         if (installDir is null)
             return gameDataFolderService.Resolve(ksp2InstallService.ActiveEntry);
         var matches = ksp2InstallService.Entries.Where(entry => IsInstallOf(entry, installDir));
-        if (!_linux)
+        // A Mac profile selects either native saves or Wine. Only the exact requested
+        // install can select that runtime, including on case-sensitive APFS volumes.
+        if (!IsUnix)
             return gameDataFolderService.Resolve(matches.FirstOrDefault() ?? ksp2InstallService.ActiveEntry);
         return matches.Take(2).ToArray() is [var selected] ? gameDataFolderService.Resolve(selected) : null;
     }
@@ -283,7 +286,7 @@ public class SaveBackupService(
         string.Equals(
             fileSystem.Path.TrimEndingDirectorySeparator(fileSystem.Path.GetFullPath(directory)),
             fileSystem.Path.TrimEndingDirectorySeparator(fileSystem.Path.GetFullPath(installDir)),
-            _linux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+            IsUnix ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
 
     private SaveBackup ToBackup(string path)
     {

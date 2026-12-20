@@ -382,7 +382,7 @@ public interface IFullSourceInstallationService
     void EnsureReady(string root);
 
     /// <summary>
-    /// Reserve a configured Windows or Linux installation, reconcile pending work and verify owned bytes before a launcher handoff.
+    /// Reserve a configured installation, reconcile pending work and verify owned bytes before a launcher handoff.
     /// </summary>
     /// <remarks>
     /// Hold the lease through handoff until game detection, launch failure or the existing startup timeout.

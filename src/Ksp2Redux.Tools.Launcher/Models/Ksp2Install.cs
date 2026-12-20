@@ -1,4 +1,7 @@
 ﻿using System.IO.Abstractions;
+using System.Xml;
+using System.Xml.Linq;
+using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Mono.Cecil;
 
@@ -73,6 +76,85 @@ public class Ksp2Install
     public string ExePath { get; }
 
     public const string KSP2_EXE_NAME = "KSP2_x64.exe";
+
+    /// <summary>The native macOS app bundle that sits beside KSP2_x64.exe.</summary>
+    public const string MAC_APP_NAME = "KSP2.app";
+    private const string MacExecutableFolder = MAC_APP_NAME + "/Contents/MacOS/";
+    internal const string NativeMacExecutable = MacExecutableFolder + "Kerbal Space Program 2";
+    internal const string MacBundleExecutable = MacExecutableFolder + "KSP2";
+
+    /// <summary>
+    /// Whether a release path names the executable of the native macOS app, which must be installed with execute permission.
+    /// </summary>
+    /// <param name="relativePath">A path relative to the install root, with forward slashes.</param>
+    public static bool IsNativeMacExecutable(string relativePath) => relativePath is NativeMacExecutable or MacBundleExecutable;
+
+    /// <summary>
+    /// Find the executable of the native macOS app in this install.
+    /// </summary>
+    /// <returns>The Unity player, or null if the native layer is absent, incomplete or linked outside the install.</returns>
+    public string? FindNativeMacExecutable()
+    {
+        if (!IsValid || !_fileSystem.Directory.Exists(_fileSystem.Path.Combine(InstallDir, MAC_APP_NAME)))
+            return null;
+        try
+        {
+            // Finder metadata and crash helpers may sit next to the player. The Mac catalog uses
+            // bundles from both platforms, so a leftover app alone cannot run after a downgrade.
+            string executable = _fileSystem.File.Exists(_fileSystem.Path.Combine(InstallDir, NativeMacExecutable))
+                ? NativeMacExecutable : MacBundleExecutable;
+            if (!HasNativePath(executable, directory: false) ||
+                (executable == MacBundleExecutable && !DeclaresBundleExecutable()) ||
+                !HasNativePath(MAC_APP_NAME + "/Contents/Resources/Data/StreamingAssets/aa/catalog.json", directory: false) ||
+                !HasNativePath("Redux/Addressables/StandaloneOSX", directory: true) ||
+                !HasNativePath("Redux/Addressables/StandaloneWindows64", directory: true))
+                return null;
+
+            var binary = _fileSystem.Path.GetFullPath(_fileSystem.Path.Combine(InstallDir, executable));
+            if (StockArchive.ReadUnixPermissions(_fileSystem, binary) is int mode && (mode & (int)UnixFileMode.UserExecute) == 0)
+                return null;
+            return binary;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException or XmlException)
+        {
+            return null;
+        }
+    }
+
+    // Unity can name the player after the bundle instead of the project. Only honor that exact
+    // alternate name from Info.plist. Never interpret an arbitrary plist value as a path.
+    private bool DeclaresBundleExecutable()
+    {
+        const string plist = MAC_APP_NAME + "/Contents/Info.plist";
+        if (!HasNativePath(plist, directory: false))
+            return false;
+        var info = _fileSystem.FileInfo.New(_fileSystem.Path.Combine(InstallDir, plist));
+        if (info.Length is <= 0 or > 1024 * 1024)
+            return false;
+        using var input = info.OpenRead();
+        using var reader = XmlReader.Create(input, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Ignore, XmlResolver = null, MaxCharactersInDocument = 1024 * 1024,
+        });
+        var keys = XDocument.Load(reader).Element("plist")?.Element("dict")?.Elements("key")
+            .Where(key => key.Value == "CFBundleExecutable").ToArray();
+        return keys is [var key] && key.ElementsAfterSelf().FirstOrDefault() is { Name.LocalName: "string", Value: "KSP2" };
+    }
+
+    private bool HasNativePath(string relativePath, bool directory)
+    {
+        var path = InstallDir;
+        var parts = relativePath.Split('/');
+        for (int i = 0; i < parts.Length; i++)
+        {
+            path = _fileSystem.Path.Combine(path, parts[i]);
+            var attributes = _fileSystem.File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                ((attributes & FileAttributes.Directory) != 0) != (directory || i < parts.Length - 1))
+                return false;
+        }
+        return true;
+    }
 
     private static string GetManagedFolder(IFileSystem fileSystem, string installDir)
         => fileSystem.Path.Combine(installDir, "KSP2_x64_Data", "Managed");

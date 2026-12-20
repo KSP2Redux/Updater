@@ -2,6 +2,7 @@ using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -64,7 +65,7 @@ public partial class FullSourcePreparationService
     private (string SourceRoot, StockBaselineManifest Stock)? SelectParallelBackup(string stage, long stageBytes,
         string recipeSource, bool hasPrepatchOverlay, FullSourceStockPreparation? stock, CancellationToken ct)
     {
-        bool linux = _os.IsLinux();
+        bool linux = _os.IsNativeUnix();
         if ((!_os.IsWindows() && !linux) || _fs is not RealFileSystem ||
             stock is not { ExistingArchive: null, InstallationId: { } id, SourceRoot.Length: > 0 } ||
             stock.SourceRoot != InstallRoot(Entry(id)))
@@ -72,7 +73,8 @@ public partial class FullSourcePreparationService
         string stageParent = _fs.Path.GetDirectoryName(stage)!;
         // The Linux overlay and backup both open the original stock tree read-only.
         if (linux
-            ? !hasPrepatchOverlay || recipeSource != stock.SourceRoot || !StockArchive.CanRenameOnLinux(stock.SourceRoot, stageParent)
+            ? !hasPrepatchOverlay || recipeSource != stock.SourceRoot ||
+              !StockArchive.CanRenameOnLinux(stock.SourceRoot, stageParent, requireSameGroup: true)
             : !string.Equals(_fs.Path.GetPathRoot(stage), _fs.Path.GetPathRoot(stock.SourceRoot), StringComparison.OrdinalIgnoreCase) ||
               Overlaps(stock.SourceRoot, recipeSource))
             return null;

@@ -1,10 +1,12 @@
 # macOS runtime
 
-KSP2 has no macOS build, so the macOS launcher runs the Windows build through Wine, with
+The macOS launcher runs Windows builds through Wine, with
 [DXMT](https://github.com/3Shain/dxmt) translating Direct3D 11 to Metal. Both are LGPL-2.1, so the
 runtime can ship inside the launcher as long as its source is published alongside each release.
 
-Only the macOS download carries it. Build it, then bundle it into the app:
+An optional native game layer in a compatible release can run without Wine.
+The macOS download includes the runtime so players can use Windows-only releases
+and older snapshots. Build it, then bundle it into the app.
 
 ```sh
 packaging/macos/build-runtime.sh --install-deps --test-game ~/path/to/stock-or-redux/KSP2

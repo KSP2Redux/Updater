@@ -2,6 +2,7 @@ using System.IO.Compression;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Services.Install;
+using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Moq;
 using Testably.Abstractions;
 using Testably.Abstractions.Testing;
@@ -321,7 +322,7 @@ public class CacheServiceTest
     [TestCase(true, false, "scripts")]
     [TestCase(true, true, "scripts")]
     [TestCase(true, false, "Scripts", IncludePlatform = "Win")]
-    [Platform("Win,Linux")]
+    [Platform("Win,Linux,MacOsX")]
     public void LegacyRestore_PreservesCurrentMods(bool staleArchive, bool removed, string relative = "Mods")
     {
         var fs = new RealFileSystem();
@@ -381,6 +382,58 @@ public class CacheServiceTest
         {
             fs.Directory.Delete(root, true);
         }
+    }
+
+    [TestCase("mods", false)]
+    [TestCase("Mods", true)]
+    [TestCase("GameData/Mods", false)]
+    [TestCase("KSP2_x64_Data/Mods", true)]
+    [Platform("MacOsX")]
+    public void MacInterruptedLegacyRestore_RespectsTheVolumeAndPreservesThePlayersModFolder(string folder, bool removed)
+    {
+        using var native = new NativeLinuxFixture("-interrupted-mods");
+        var fs = native.FileSystem;
+        string root = native.Root;
+        var zip = new ZipFileService(fs);
+        var cache = new CacheService(fs, zip, new InstallationStateService(fs, zip));
+        string archive = fs.Path.Combine(root, "uninstall.zip");
+        string temp = fs.Path.Combine(root, "UninstallTemp");
+        string missing = fs.Path.Combine(temp, "Missing");
+        fs.File.WriteAllText(fs.Path.Combine(root, "KSP2_x64.exe"), "stock");
+        fs.Directory.CreateDirectory(fs.Path.Combine(root, "KSP2_x64_Data/Managed"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(root, "KSP2_x64_Data/StreamingAssets"));
+        fs.File.WriteAllText(fs.Path.Combine(root, "KSP2_x64_Data/Managed/Assembly-CSharp.dll"), "assembly");
+        cache.RecursivelyCreateCache(root);
+        bool insensitive = fs.File.Exists(fs.Path.Combine(root, "UNINSTALL.ZIP"));
+        string actual = insensitive ? folder.Replace("Mods", "MODS", StringComparison.Ordinal) : folder;
+        string archived = insensitive && folder == "mods" ? "Mods" : folder;
+        using (var stream = fs.File.Open(archive, FileMode.Open, FileAccess.ReadWrite))
+        using (var update = zip.NewArchive(stream, ZipArchiveMode.Update, true))
+        using (var writer = new StreamWriter(update.CreateEntry(archived + "/old.cfg").Open()))
+            writer.Write("stale");
+
+        fs.File.Delete(fs.Path.Combine(root, "KSP2_x64.exe"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(missing, "Redux/Config"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(root, archived));
+        fs.File.WriteAllText(fs.Path.Combine(root, archived, "old.cfg"), "partly extracted");
+        fs.Directory.CreateDirectory(fs.Path.Combine(removed ? missing : temp, actual));
+        if (!removed)
+            fs.File.WriteAllText(fs.Path.Combine(temp, actual, "current.cfg"), "keep");
+
+        CacheService.PrepareInterruptedRestore(fs, zip, root);
+        cache.RecursivelyRestoreCache(root, keepConfig: true);
+
+        Assert.That(fs.Directory.Exists(temp), Is.False);
+        Assert.That(fs.File.Exists(fs.Path.Combine(root, archived, "old.cfg")), Is.False);
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(root, actual)), Is.EqualTo(!removed));
+        if (removed)
+            return;
+        Assert.That(fs.File.ReadAllText(fs.Path.Combine(root, actual, "current.cfg")), Is.EqualTo("keep"));
+        string parent = fs.Path.GetDirectoryName(fs.Path.Combine(root, actual))!;
+        Assert.That(fs.DirectoryInfo.New(parent).GetDirectories().Select(item => item.Name), Does.Contain(fs.Path.GetFileName(actual)));
+        cache.RecursivelyCreateCache(root);
+        using var fresh = zip.OpenRead(archive);
+        Assert.That(fresh.Entries.Any(entry => entry.FullName.EndsWith(".cfg", StringComparison.Ordinal)), Is.False);
     }
 
     [TestCase(false, "Mods")]
@@ -449,7 +502,7 @@ public class CacheServiceTest
     [TestCase("scripts", false)]
     [TestCase("Redux/scripts", false)]
     [TestCase("KSP2_x64_Data/StreamingAssets/user", false)]
-    [Platform("Win,Linux")]
+    [Platform("Win,Linux,MacOsX")]
     public void LegacyCache_RejectsLinksBeforeChangingFiles(string path, bool create)
     {
         var fs = new RealFileSystem();

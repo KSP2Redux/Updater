@@ -1,6 +1,5 @@
 using System.IO.Compression;
 using System.Collections.Concurrent;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -23,7 +22,9 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
-    private static async Task<Fixture> CreateLinuxPrepatchFixtureAsync(NativeLinuxFixture native)
+    private const string NATIVE_MAC_EXECUTABLE = "KSP2.app/Contents/MacOS/Kerbal Space Program 2";
+
+    private static async Task<Fixture> CreateLinuxPrepatchFixtureAsync(NativeLinuxFixture native, bool runnableMacPlayer = false)
     {
         var fs = native.FileSystem;
         string stockRoot = At(fs, native.Root, "original");
@@ -68,8 +69,18 @@ public partial class FullSourcePreparationServiceTest
         {
             [Ksp2Install.KSP2_EXE_NAME] = "released executable"u8.ToArray(),
             [WEM] = "released sound bank"u8.ToArray(),
-            ["Redux/marker.bin"] = marker
+            ["Redux/marker.bin"] = marker,
+            [NATIVE_MAC_EXECUTABLE] = "native macOS player"u8.ToArray(),
+            ["KSP2.app/Contents/Info.plist"] = "<plist><dict><key>CFBundleExecutable</key><string>Kerbal Space Program 2</string></dict></plist>"u8.ToArray(),
+            ["KSP2.app/Contents/Resources/Data/StreamingAssets/aa/catalog.json"] = "{}"u8.ToArray(),
+            ["Redux/Addressables/StandaloneOSX/shaders.bundle"] = "mac shaders"u8.ToArray(),
+            ["Redux/Addressables/StandaloneWindows64/common.bundle"] = "shared content"u8.ToArray()
         };
+        if (runnableMacPlayer)
+        {
+            foreach (var (path, bytes) in TestHelpers.MacPlayerFiles())
+                targetFiles[path] = bytes;
+        }
         StockBaselineManifest target = PutManifest(fs, targetRoot, RELEASE_ID, targetFiles);
         var pipeline = new ReleaseRecipePipeline(fs);
         var publication = pipeline.PublishHosted(targetRoot, target,
@@ -81,13 +92,15 @@ public partial class FullSourcePreparationServiceTest
         var feed = new ReleaseManifest { SchemaVersion = 3, Channel = CHANNEL, GeneratedAt = DateTime.UtcNow, Patches = [release] };
         var fixture = new Fixture(fs, native.Root, stockRoot, stock, target, artifact, publication, suppliedFeed: feed, suppliedPatch: release);
         fixture.Os.Setup(service => service.IsWindows()).Returns(false);
-        fixture.Os.Setup(service => service.IsLinux()).Returns(true);
+        fixture.Os.Setup(service => service.IsLinux()).Returns(OperatingSystem.IsLinux());
+        fixture.Os.Setup(service => service.IsMacOS()).Returns(OperatingSystem.IsMacOS());
+        fixture.Os.Setup(service => service.IsNativeMacOS()).Returns(OperatingSystem.IsMacOS());
         fixture.Transport.Setup(service => service.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new TrustedReleaseManifest(fixture.Feed(), "online-https:https://fixture.test/manifest-beta.json"));
         return fixture;
     }
 
-    [TestCase(true), TestCase(false), Platform("Linux")]
+    [TestCase(true), TestCase(false), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_OtherLibraryLinkDoesNotBlockLaunchOrUpgradeAsync(bool movedGame)
     {
         using var native = new NativeLinuxFixture("-other-library");
@@ -133,10 +146,10 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fs, fixture.Install, fixture.Target);
     }
 
-    [TestCase(false), TestCase(true), Platform("Linux")]
+    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync(bool migrateLegacy)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException();
         using var native = new NativeLinuxFixture("-portable-prepatch");
         var fs = native.FileSystem;
@@ -202,6 +215,10 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fs, fixture.Install, target);
         foreach (var (path, mode) in modes)
             Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, path)), Is.EqualTo(mode), path);
+        Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, NATIVE_MAC_EXECUTABLE)),
+            Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute));
+        Assert.That(fs.File.GetUnixFileMode(At(fs, fixture.Install, "KSP2.app/Contents/Info.plist")),
+            Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite));
         Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.MatchesManifestDigest(plan.FullSourceManifestSha256), Is.True);
 
         void AssertNoFullPreparationCopies()
@@ -292,10 +309,10 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
     }
 
-    [TestCase(false), TestCase(true), Platform("Linux")]
+    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_InterruptedStageMoveRetiresOnlyUnchangedPayloadsAsync(bool changed)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        if (OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException();
         using var native = new NativeLinuxFixture($"-stage-move-{changed}");
         var fs = native.FileSystem;
@@ -336,7 +353,7 @@ public partial class FullSourcePreparationServiceTest
         }
     }
 
-    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux")]
+    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_InterruptedSourceCopyPreservesReplacementAsync(bool cancel, bool replace)
     {
         using var native = new NativeLinuxFixture($"-stage-copy-{cancel}-{replace}");
@@ -366,10 +383,13 @@ public partial class FullSourcePreparationServiceTest
         });
 
         Task CopyAsync() => coordinator.ApplyAsync(fixture.Entry.Id, target, stock, false, _ => { }, cancellation.Token);
-        if (cancel)
-            await Assert.ThrowsAsync<OperationCanceledException>(CopyAsync);
+        Exception? failure = cancel
+            ? await Assert.ThrowsAsync<OperationCanceledException>(CopyAsync)
+            : await Assert.ThrowsAsync<IOException>(CopyAsync);
+        if (replace)
+            Assert.That(failure!.Data["PartialSourceCleanupFailure"], Is.TypeOf<InvalidDataException>());
         else
-            await Assert.ThrowsAsync<IOException>(CopyAsync);
+            Assert.That(failure!.Data["PartialSourceCleanupFailure"], Is.Null);
         Assert.That(opened, Is.Not.Null);
         Assert.That(fixture.Coordinator().Reconcile(fixture.Entry.Id)!.Release, Is.Null);
         AssertTree(fs, fixture.Install, fixture.Stock);
@@ -379,7 +399,7 @@ public partial class FullSourcePreparationServiceTest
             Assert.That(fs.Directory.GetDirectories(storage, "*-source"), Is.Empty);
     }
 
-    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux")]
+    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_RestartRetiresOnlyVerifiedAbandonedBackupsAsync(bool changed, bool interruptedTarget)
     {
         using var native = new NativeLinuxFixture($"-backup-restart-{changed}-{interruptedTarget}");
@@ -423,7 +443,7 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fs, fixture.Install, fixture.Stock);
     }
 
-    [TestCase(true), TestCase(false), Platform("Linux")]
+    [TestCase(true), TestCase(false), Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_RepairUsesSelectedArchiveOrNextValidDonorAsync(bool localBackup)
     {
         using var native = new NativeLinuxFixture($"-backup-donor-{localBackup}");
@@ -472,7 +492,7 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fs.File.ReadAllBytes(damaged), Is.EqualTo(before));
     }
 
-    [Test, Platform("Linux")]
+    [Test, Platform("Linux,MacOsX")]
     public async Task LinuxPrepatch_UnreadableDonorCannotBlockVerifiedStockFolderAsync()
     {
         using var native = new NativeLinuxFixture("-backup-donor-external");

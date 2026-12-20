@@ -215,11 +215,17 @@ https://ksp2redux.org</value>
   <data name="Settings.SteamAppId.Tooltip" xml:space="preserve">
     <value>覆盖此项以启动KSP2的Steam“添加非Steam游戏”快捷方式。正常Steam发行版请保留为954850。</value>
   </data>
+  <data name="Settings.LaunchNatively.Label" xml:space="preserve">
+    <value>启动原生版</value>
+  </data>
+  <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
+    <value>在这台Mac上启动KSP2.app。关闭此选项可使用Wine。原生版与Wine分别保存存档和备份，切换时两个文件夹都会保留。</value>
+  </data>
   <data name="Settings.LaunchArguments.Label" xml:space="preserve">
     <value>启动参数</value>
   </data>
   <data name="Settings.LaunchArguments.Tooltip" xml:space="preserve">
-    <value>启动时传递给KSP2_x64.exe的参数。启用“通过Steam启动”时忽略此项。</value>
+    <value>启动时传递给游戏的参数。启用“通过Steam启动”时忽略此项。</value>
   </data>
   <data name="Settings.DisableGfxJobs.Label" xml:space="preserve">
     <value>禁用图形作业</value>
@@ -276,7 +282,7 @@ https://ksp2redux.org</value>
     <value>打开Game Data文件夹</value>
   </data>
   <data name="Settings.OpenGameDataFolder.Tooltip" xml:space="preserve">
-    <value>打开KSP2存放存档、设置以及Player.log文件的文件夹。</value>
+    <value>打开所选游戏存放存档和设置的文件夹。</value>
   </data>
   <data name="Settings.CopyDiagnosticInfo" xml:space="preserve">
     <value>复制诊断信息</value>
@@ -783,9 +789,16 @@ https://ksp2redux.org</value>
     <value>无法启动游戏：{0}
 它可能已被移动、删除，或被杀毒软件拦截。</value>
   </data>
+  <data name="Home.LaunchFailed.NativeExit" xml:space="preserve">
+    <value>KSP2.app 在启动时退出（退出代码 {0}）。请修复安装并检查 macOS 是否阻止了该应用。也可以在设置中关闭“启动原生版”，改用 Wine 及其单独的存档。</value>
+  </data>
+  <data name="Home.LaunchFailed.NoNativeApp" xml:space="preserve">
+    <value>此安装中没有可用的Mac原生应用（KSP2.app）。
+请修复安装，或在设置中关闭“启动原生版”以通过Wine启动游戏。Wine使用单独的存档文件夹。</value>
+  </data>
   <data name="Home.LaunchFailed.NoRuntime" xml:space="preserve">
-    <value>KSP2在Mac上运行需要Windows兼容层，但未找到。
-请使用包含该兼容层的macOS版启动器，或安装CrossOver。</value>
+    <value>若要运行Windows版，请使用随附Wine的macOS版启动器，或安装CrossOver。
+如果此安装包含KSP2.app，可以在设置中开启“启动原生版”。原生版使用单独的存档文件夹。</value>
   </data>
   <data name="Home.LaunchFailed.Wine" xml:space="preserve">
     <value>无法通过{0}启动游戏：{1}</value>
@@ -1020,6 +1033,9 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
     <value>请选择现有的本地文件夹，并确保它与要修改的游戏目录分开。不能使用驱动器根目录、网络共享或链接文件夹。</value>
+  </data>
+  <data name="Install.Error.MacStorageGroup" xml:space="preserve">
+    <value>游戏与恢复文件夹必须位于同一APFS宗卷且属于同一群组。请选择继承了上级文件夹群组的游戏文件夹。</value>
   </data>
   <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
     <value>KSP2正在运行，或启动器无法确认游戏是否已退出。请关闭游戏后重试。游戏文件和恢复文件均已保留。</value>

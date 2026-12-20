@@ -47,6 +47,47 @@ public partial class FullSourceFeedTransportTest
     private static HttpResponseMessage JsonFeed(ReleaseManifest manifest) =>
         new(HttpStatusCode.OK) { Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(manifest)) };
 
+    [TestCase("beta", PatchDownloadSource.R2, true)]
+    [TestCase("stable", PatchDownloadSource.GitHub, true)]
+    [TestCase("beta", PatchDownloadSource.GitHub, false)]
+    [TestCase("stable", PatchDownloadSource.R2, false)]
+    public async Task PublicChannel_MacOffersOnlyReleasesItCanInstall(string channel, PatchDownloadSource source, bool nativeAdapter)
+    {
+        var (legacy, recipes) = PublicManifests(channel);
+        var os = new Mock<IOperatingSystemService>();
+        os.Setup(host => host.IsMacOS()).Returns(true);
+        os.Setup(host => host.IsNativeMacOS()).Returns(nativeAdapter);
+        var configured = new LauncherConfig().Feeds.Single(feed => feed.Filename == $"manifest-{channel}.json");
+        var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var provider = Service(new Handler
+        {
+            Respond = request =>
+            {
+                string path = request.RequestUri!.AbsolutePath;
+                requests.Enqueue(path);
+                return JsonFeed(path.EndsWith(".v3.json", StringComparison.Ordinal) ? recipes : legacy);
+            }
+        }, source: source, os: os.Object);
+        var feed = new ManifestReleasesFeed(provider, Mock.Of<ILogService>(), "downloads", configured);
+        Assert.That(await feed.UpdateManifest(), Is.True);
+        GameVersion latest = feed.GetLatestVersion()!;
+        if (!nativeAdapter)
+        {
+            Assert.That(latest.Label, Is.EqualTo("26w47a"));
+            Assert.That(requests.Count, Is.EqualTo(1));
+            return;
+        }
+
+        GameVersion old = legacy.Patches[0].ParseVersion();
+        Assert.That(latest.Label, Is.EqualTo("26w50a"));
+        Assert.That(feed.GetPatchListToVersion(old, latest).FullSourceReleaseId, Is.EqualTo("omni"));
+        Assert.That(feed.GetFullSourcePlan(latest, repair: true)!.IsFullSourceRepair, Is.True);
+        Assert.That(feed.GetPatchListToVersion(latest, old, fromManagedInstall: true).RestoreManagedStock, Is.True);
+        var fresh = await provider.GetTrustedManifestAsync(configured, CancellationToken.None);
+        Assert.That(fresh.Authority, Does.EndWith($"/manifest-{channel}.v3.json"));
+        Assert.That(requests.Count(path => path.EndsWith(".v3.json", StringComparison.Ordinal)), Is.EqualTo(2));
+    }
+
     [TestCase("beta", PatchDownloadSource.R2)]
     [TestCase("beta", PatchDownloadSource.GitHub)]
     [TestCase("stable", PatchDownloadSource.R2)]

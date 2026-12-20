@@ -46,6 +46,10 @@ public sealed class SelfUpdateCommand : ReduxCommand<SelfUpdateSettings>
                 "Could not work out which file is running, so there is nothing to replace.");
         }
 
+        if (!settings.CheckOnly && context.IsBundledMacCli)
+            return context.Output.Fail(ExitCode.SELF_UPDATE_FAILED,
+                "This CLI is included in KSP2 Redux.app. Update the whole app using the latest macOS disk image.");
+
         var releases = context.CreateReleaseService();
         CliRelease? latest;
         try
@@ -82,7 +86,7 @@ public sealed class SelfUpdateCommand : ReduxCommand<SelfUpdateSettings>
 
         if (settings.CheckOnly)
         {
-            context.Output.Heading($"{latest.Version} is available. Run without --check to install it.");
+            context.Output.Heading(context.DescribeCliUpdate(latest.Version));
             context.Output.Payload(
                 new { ok = true, updateAvailable = true, current = current.ToString(), latest = latest.Version.ToString() },
                 () => context.Output.Result(latest.Version.ToString()));

@@ -148,9 +148,7 @@ public partial class InstallTransactionEngineTest
         var (_, plan) = Fixture();
         var engine = new InstallTransactionEngine(new RealFileSystem());
         Assert.That(() => engine.RetireTerminalPayloads(plan, InstallTransactionResult.Committed,
-            plan.Target, new string('A', 64)), OperatingSystem.IsLinux()
-            ? Throws.TypeOf<InvalidDataException>()
-            : Throws.TypeOf<PlatformNotSupportedException>());
+            plan.Target, new string('A', 64)), Throws.TypeOf<InvalidDataException>());
     }
 
     private static StockBaselineManifest Manifest(string identity, Dictionary<string, string> files, string[]? directories = null)

@@ -4,17 +4,11 @@ using Ksp2Redux.Tools.Launcher.Services.Game;
 namespace Ksp2Redux.Tools.Cli.Infrastructure;
 
 /// <summary>
-/// Finds KSP2 and gives it somewhere to write when it runs under Wine on macOS.
+/// Finds KSP2 and gives it somewhere to write on macOS.
 /// </summary>
 // Under Wine every process is named "wine" to .NET, but ps reports the Windows program as the command.
 public static class CliWineProcesses
 {
-    /// <summary>
-    /// Lists the ids of running KSP2 processes, read from ps.
-    /// </summary>
-    /// <returns>The process ids, empty when the game is not running or ps could not be run.</returns>
-    public static IReadOnlyList<int> FindGame() => GameProcessFinder.FindUnderWine();
-
     /// <summary>
     /// Picks the KSP2 processes out of a ps listing of process ids and command names.
     /// </summary>
@@ -36,20 +30,27 @@ public static class CliWineProcesses
             WorkingDirectory = launch.WorkingDirectory,
             UseShellExecute = false,
         };
-        wrapped.ArgumentList.Add("-c");
-        wrapped.ArgumentList.Add("exec \"$0\" \"$@\" > \"$REDUX_GAME_OUTPUT\" 2>&1");
-        wrapped.ArgumentList.Add(launch.FileName);
-        foreach (var argument in launch.ArgumentList)
-        {
-            wrapped.ArgumentList.Add(argument);
-        }
-
         foreach (var (key, value) in launch.Environment)
         {
             wrapped.Environment[key] = value;
         }
 
         wrapped.Environment["REDUX_GAME_OUTPUT"] = logPath;
+        if (launch.Arguments.Length != 0)
+        {
+            // .NET parses the profile's quoted arguments exactly as for a direct launch. The
+            // shell receives them as positional parameters, never as part of its script.
+            wrapped.Environment["REDUX_GAME_PROGRAM"] = launch.FileName;
+            wrapped.Arguments = """-c "exec \"$REDUX_GAME_PROGRAM\" \"$@\" > \"$REDUX_GAME_OUTPUT\" 2>&1" redux """ + launch.Arguments;
+        }
+        else
+        {
+            wrapped.ArgumentList.Add("-c");
+            wrapped.ArgumentList.Add("exec \"$0\" \"$@\" > \"$REDUX_GAME_OUTPUT\" 2>&1");
+            wrapped.ArgumentList.Add(launch.FileName);
+            foreach (var argument in launch.ArgumentList)
+                wrapped.ArgumentList.Add(argument);
+        }
         return wrapped;
     }
 }

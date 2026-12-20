@@ -6,7 +6,7 @@ using Ksp2Redux.Tools.Launcher.Models;
 namespace Ksp2Redux.Tools.Launcher.Services.Game;
 
 /// <summary>
-/// Finds KSP2 running through Wine or Proton.
+/// Finds KSP2 running natively on macOS or through Wine or Proton.
 /// </summary>
 // Under Wine every process is named "wine" to .NET, but ps reports the Windows program as the command.
 public static class GameProcessFinder
@@ -33,7 +33,7 @@ public static class GameProcessFinder
                     {
                         // Unity can rename its main thread after Wine has started the Windows executable.
                         string command = Encoding.UTF8.GetString(argv, 0, separator);
-                        if (IsGameCommand(command))
+                        if (IsWindowsGame(command))
                             found.Add(pid);
                         break;
                     }
@@ -48,60 +48,55 @@ public static class GameProcessFinder
         return found;
     }
 
-    /// <summary>
-    /// Lists the ids of running KSP2 processes, read from ps.
-    /// </summary>
-    /// <returns>The process ids, empty when the game is not running or ps could not be run.</returns>
-    public static IReadOnlyList<int> FindUnderWine()
+    /// <summary>Finds native and Wine players using the untruncated executable paths from macOS ps.</summary>
+    /// <returns>The process ids and which players use Wine.</returns>
+    /// <exception cref="IOException">The process list could not be inspected reliably.</exception>
+    public static IReadOnlyList<(int Pid, bool UnderWine)> FindOnMacOS()
     {
         try
         {
-            using var ps = Process.Start(new ProcessStartInfo("/bin/ps", "-axo pid=,comm=")
+            using var ps = Process.Start(new ProcessStartInfo("/bin/ps", "-axww -o pid=,comm=")
             {
                 RedirectStandardOutput = true,
                 UseShellExecute = false,
-            });
-            if (ps is null)
-            {
-                return [];
-            }
-
+            }) ?? throw new IOException("Could not start /bin/ps.");
             var listing = ps.StandardOutput.ReadToEnd();
             ps.WaitForExit();
-            return ParseWineListing(listing);
+            if (ps.ExitCode != 0 || string.IsNullOrWhiteSpace(listing))
+                throw new IOException($"Could not inspect macOS processes (ps exit code {ps.ExitCode}).");
+            return ParseMacListing(listing);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return [];
+            throw new IOException($"Could not inspect macOS processes: {ex.Message}", ex);
         }
     }
 
-    /// <summary>
-    /// Picks the KSP2 processes out of a ps listing of process ids and command names.
-    /// </summary>
+    /// <summary>Extracts both kinds of KSP2 players from a macOS process listing.</summary>
     /// <param name="listing">Lines of a pid, whitespace, then the command name.</param>
-    /// <returns>The ids of the lines whose command is KSP2_x64.exe, by macOS or Windows path.</returns>
-    public static IReadOnlyList<int> ParseWineListing(string listing)
+    /// <returns>The ids of the Wine or native KSP2 players.</returns>
+    public static IReadOnlyList<int> ParseWineListing(string listing) =>
+        ParseMacListing(listing).Select(game => game.Pid).ToList();
+
+    internal static IReadOnlyList<(int Pid, bool UnderWine)> ParseMacListing(string listing)
     {
-        List<int> found = [];
+        List<(int, bool)> found = [];
         foreach (var line in listing.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var split = line.IndexOfAny([' ', '\t']);
-            if (split <= 0 || !int.TryParse(line[..split], out var pid))
-            {
+            if (split <= 0 || !int.TryParse(line[..split], out int pid) || pid <= 1)
                 continue;
-            }
 
             var command = line[split..].Trim();
-            if (IsGameCommand(command))
-            {
-                found.Add(pid);
-            }
+            if (IsWindowsGame(command))
+                found.Add((pid, true));
+            else if (command.EndsWith("/" + Ksp2Install.NativeMacExecutable, StringComparison.Ordinal) ||
+                     command.EndsWith("/" + Ksp2Install.MacBundleExecutable, StringComparison.Ordinal))
+                found.Add((pid, false));
         }
-
         return found;
     }
 
-    private static bool IsGameCommand(string command) => command.AsSpan(command.LastIndexOfAny(['/', '\\']) + 1)
-        .Equals(Ksp2Install.KSP2_EXE_NAME, StringComparison.OrdinalIgnoreCase);
+    private static bool IsWindowsGame(string command) =>
+        command.AsSpan(command.LastIndexOfAny(['/', '\\']) + 1).Equals(Ksp2Install.KSP2_EXE_NAME, StringComparison.OrdinalIgnoreCase);
 }

@@ -25,6 +25,7 @@ public sealed class InstallsShowCommand : ReduxCommand<InstallsShowSettings>
         var active = context.InstallService.ActiveEntry?.Id == entry.Id;
         var version = install?.GameVersion is null ? null : CliContext.FormatVersion(install.GameVersion);
         var steamLaunchApplies = !context.OperatingSystemService.IsMacOS();
+        var nativeAvailable = context.OperatingSystemService.IsNativeMacOS() && install?.FindNativeMacExecutable() is not null;
 
         context.Output.Payload(
             new
@@ -43,6 +44,8 @@ public sealed class InstallsShowCommand : ReduxCommand<InstallsShowSettings>
                 keepStockBackup = entry.KeepStockBackup,
                 stockSource = entry.StockSourceFolder,
                 steamLaunch = entry.LaunchThroughSteam,
+                nativeLaunch = entry.LaunchNatively,
+                nativeAvailable,
                 steamAppId = entry.SteamAppId,
             },
             () =>
@@ -58,9 +61,14 @@ public sealed class InstallsShowCommand : ReduxCommand<InstallsShowSettings>
                 Row(context, "launch args", steamLaunchApplies && entry.LaunchThroughSteam ? $"{arguments} (not used while launching via Steam)" : arguments);
                 Row(context, "keep stock backup", entry.KeepStockBackup ? "on" : "off");
                 if (entry.StockSourceFolder is { } source) Row(context, "stock source", source);
-                Row(context, "graphics jobs", entry.DisableGraphicsJobs ? "off" : "on");
+                var jobs = entry.DisableGraphicsJobs ? "off" : "on";
+                Row(context, "graphics jobs", !steamLaunchApplies && entry.LaunchNatively ? $"{jobs} (Wine only)" : jobs);
                 Row(context, "steam launch", !steamLaunchApplies ? "not used on macOS"
                     : entry.LaunchThroughSteam ? $"on (app {entry.SteamAppId})" : "off");
+                if (!steamLaunchApplies)
+                    Row(context, "native launch", entry.LaunchNatively
+                        ? nativeAvailable ? "on" : "on (unavailable, repair or use --native-launch off for Wine)"
+                        : nativeAvailable ? "off (Wine)" : "off (Wine, no native player available)");
             });
 
         return Task.FromResult(ExitCode.SUCCESS);
