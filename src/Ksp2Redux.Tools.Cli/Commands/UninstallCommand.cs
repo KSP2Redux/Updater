@@ -92,13 +92,9 @@ public sealed class UninstallCommand : ReduxCommand<UninstallSettings>
         {
             return context.Output.Fail(ExitCode.CANCELLED, "Uninstall cancelled. The install may be in a partial state.");
         }
-        catch (InstallFailedException e)
-        {
-            return context.Output.Fail(ExitCode.INSTALL_FAILED, e.Message);
-        }
         catch (Exception e)
         {
-            return context.Output.Fail(ExitCode.INSTALL_FAILED, e.Message);
+            return context.Output.Fail(ExitCode.INSTALL_FAILED, InstallWorkflow.RecoveryMessage(e) ?? e.Message);
         }
 
         context.InstallService.TryLoadKsp2Install();

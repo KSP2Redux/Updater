@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Ksp2Redux.Tools.Launcher.Models;
 
 public class Ksp2InstallEntry
@@ -27,6 +29,11 @@ public class Ksp2InstallEntry
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
     public string ExePath { get; set; } = "";
+
+    // Previous launchers keyed Proton backups by the symlinked Steam path.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PreviousSteamExePath { get; set; }
+
     public string ReleaseChannel { get; set; } = "beta";
     public GameVersion? LastInstalledVersion { get; set; }
     public bool LaunchThroughSteam { get; set; } = false;

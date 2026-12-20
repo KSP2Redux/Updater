@@ -768,7 +768,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         StockArchive.CreateDirectory(_fs, storage);
         // New source and work names are absent canonical GUID siblings. Native identity checks reject
         // aliases and reparse points, so retained sibling metadata needs no ever-growing protected list.
-        string[] protectedRoots = _configuration.Config.Ksp2Installs.Where(other => other.Id != entry.Id).Select(Root)
+        string[] protectedRoots = _configuration.Config.Ksp2Installs.Where(other => other.Id != entry.Id).Select(ProtectedRoot)
             .Concat(CanRetirePayloads ? [] : _fs.Directory.EnumerateDirectories(storage))
             .Append(CatalogRoot(entry))
             .Order(StringComparer.Ordinal).ToArray();

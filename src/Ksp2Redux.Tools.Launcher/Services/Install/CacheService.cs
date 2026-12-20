@@ -27,8 +27,9 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     private const string BUNDLE_CONVERSION = "Redux/BundleConversion";
     internal const string CORE_CONFIG = "Redux/config.json";
     private static readonly string[] PlayerSettings = [CORE_CONFIG, "disabled_plugins.cfg", "feature_defaults.cfg"];
-    // SpaceWarp uses mods. KSP1 imports can also live under any of the three Mods paths.
-    private static readonly string[] ModFolders = ["mods", "Mods", "GameData/Mods", "KSP2_x64_Data/Mods"];
+    private const string SCRIPTS = "scripts";
+    // SpaceWarp uses mods and scripts. KSP1 imports can also live under any of the three Mods paths.
+    private static readonly string[] ModFolders = ["mods", "Mods", "GameData/Mods", "KSP2_x64_Data/Mods", SCRIPTS];
     private static readonly string[] StreamingPurge = ["EntityScenes", "ReduxSDK"];
 
     public List<string> IgnoredDirectories
@@ -136,6 +137,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         {
             string name = fs.Path.GetFileName(path);
             if (Ksp2GameUninstallService.IsKnownGameEntry(name)) continue;
+            if (comparer.Equals(name, SCRIPTS) && fs.Directory.Exists(path)) continue;
             if (IsPlayerSetting(fs, root, name) && fs.File.Exists(path))
             {
                 RejectLink(fs.FileInfo.New(path));
@@ -148,9 +150,9 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         }
 
         // RestoreSavedDirectories consumes the whole staging directory, including deletion markers.
-        CheckStaging(temp, "Redux", "Missing", "mods", "Mods", "KSP2_x64_Data", "GameData");
+        CheckStaging(temp, "Redux", "Missing", "mods", "Mods", "KSP2_x64_Data", "GameData", SCRIPTS);
         CheckStaging(fs.Path.Combine(temp, "Redux"), "Config", "BundleConversion");
-        CheckStaging(missing, "Redux", "mods", "Mods", "KSP2_x64_Data", "GameData");
+        CheckStaging(missing, "Redux", "mods", "Mods", "KSP2_x64_Data", "GameData", SCRIPTS);
         foreach (string stage in new[] { temp, missing })
         {
             CheckStaging(fs.Path.Combine(stage, "KSP2_x64_Data"), "Mods");
@@ -466,6 +468,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
         // An older ZIP may write into a subtree the normal restore walk leaves alone.
         if (!root.Equals("mods", StringComparison.OrdinalIgnoreCase) &&
+            !root.Equals(SCRIPTS, StringComparison.OrdinalIgnoreCase) &&
             !(parts.Length > 1 && parts[1].Equals("Mods", StringComparison.OrdinalIgnoreCase)) &&
             !(parts.Length > 1 && root.Equals("KSP2_x64_Data", StringComparison.OrdinalIgnoreCase) &&
               parts[1].TrimEnd(' ', '.').Equals("StreamingAssets", StringComparison.OrdinalIgnoreCase)))

@@ -318,6 +318,10 @@ public class CacheServiceTest
     [TestCase(true, false, "GameData/Mods")]
     [TestCase(true, true, "KSP2_x64_Data/Mods")]
     [TestCase(true, false, "KSP2_x64_Data/Mods")]
+    [TestCase(false, false, "scripts")]
+    [TestCase(true, false, "scripts")]
+    [TestCase(true, true, "scripts")]
+    [TestCase(true, false, "Scripts", IncludePlatform = "Win")]
     [Platform("Win,Linux,MacOsX")]
     public void LegacyRestore_PreservesCurrentMods(bool staleArchive, bool removed, string relative = "Mods")
     {
@@ -337,7 +341,7 @@ public class CacheServiceTest
             cache.RecursivelyCreateCache(root);
             if (staleArchive)
             {
-                // Older launchers included the KSP1 import folders in uninstall.zip.
+                // Older launchers included KSP1 imports and Lua scripts in uninstall.zip.
                 using var stream = fs.File.Open(archive, FileMode.Open, FileAccess.ReadWrite);
                 using var update = zip.NewArchive(stream, ZipArchiveMode.Update, true);
                 using (var writer = new StreamWriter(update.CreateEntry(fs.Path.Combine(relative, "current.txt")).Open()))
@@ -366,7 +370,7 @@ public class CacheServiceTest
                 if (!removed)
                 {
                     Assert.That(fs.DirectoryInfo.New(fs.Path.GetDirectoryName(mods)!).EnumerateDirectories().Select(item => item.Name),
-                        Does.Contain("Mods"));
+                        Does.Contain(fs.Path.GetFileName(relative)));
                     Assert.That(fs.File.ReadAllText(current), Is.EqualTo("current"));
                     Assert.That(fs.File.ReadAllText(added), Is.EqualTo("new"));
                 }
@@ -436,6 +440,8 @@ public class CacheServiceTest
     [TestCase(true, "Mods")]
     [TestCase(false, "GameData/Mods")]
     [TestCase(true, "KSP2_x64_Data/Mods")]
+    [TestCase(false, "scripts")]
+    [TestCase(true, "scripts")]
     public void InterruptedLegacyRestore_RecoversOnlyExpectedModStaging(bool removed, string relative)
     {
         var (cache, fs, zip) = MakeService();
@@ -461,8 +467,15 @@ public class CacheServiceTest
         using (var writer = new StreamWriter(update.CreateEntry(relative + "/current.txt").Open()))
             writer.Write("old");
 
+        if (relative == "scripts")
+        {
+            string other = fs.Path.Combine(InstallDir, "UninstallTemp", "Redux", "scripts");
+            fs.Directory.CreateDirectory(other);
+            Assert.Throws<InvalidDataException>(() => CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir));
+            fs.Directory.Delete(other);
+        }
         CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir);
-        using (fs.Intercept.Deleting(FileSystemTypes.Directory, _ => throw new IOException("Locked mods."), "Mods"))
+        using (fs.Intercept.Deleting(FileSystemTypes.Directory, _ => throw new IOException("Locked mods."), fs.Path.GetFileName(relative)))
             Assert.Throws<IOException>(() => cache.RecursivelyRestoreCache(InstallDir, keepConfig: true));
         Assert.That(CacheService.InterruptedRestoreRoot(fs, fs.Path.Combine(InstallDir, "KSP2_x64.exe")), Is.EqualTo(InstallDir));
         CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir);
@@ -486,6 +499,8 @@ public class CacheServiceTest
     [TestCase("Mods", false)]
     [TestCase("GameData/Mods", false)]
     [TestCase("KSP2_x64_Data/Mods", false)]
+    [TestCase("scripts", false)]
+    [TestCase("Redux/scripts", false)]
     [TestCase("KSP2_x64_Data/StreamingAssets/user", false)]
     [Platform("Win,Linux,MacOsX")]
     public void LegacyCache_RejectsLinksBeforeChangingFiles(string path, bool create)
@@ -521,7 +536,7 @@ public class CacheServiceTest
             else
                 fs.Directory.CreateSymbolicLink(link, outside);
 
-            if (path is "mods" or "Mods" or "GameData/Mods" or "KSP2_x64_Data/Mods" or "KSP2_x64_Data/StreamingAssets/user")
+            if (path is "mods" or "Mods" or "GameData/Mods" or "KSP2_x64_Data/Mods" or "scripts" or "KSP2_x64_Data/StreamingAssets/user")
             {
                 // An ordinary snapshot skips these links. Only a ZIP targeting one must be blocked.
                 service.RecursivelyCreateCache(install);

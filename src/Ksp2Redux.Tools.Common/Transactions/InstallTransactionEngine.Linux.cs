@@ -9,6 +9,41 @@ public partial class InstallTransactionEngine
     // Linux and macOS share the native Unix adapter, which branches only at the system calls.
     private bool IsNativeLinux => _fileSystem is RealFileSystem && StockArchive.IsNativeUnixHost;
 
+    // Another library may be reached through a link. Resolve it only for protection.
+    // The selected installation, sources and writable paths still require canonical paths.
+    internal string ProtectedProfileDirectory(string directory)
+    {
+        if (!IsNativeLinux || !_fileSystem.Directory.Exists(directory))
+            return directory;
+
+        DiskPath(directory);
+        for (var current = _fileSystem.DirectoryInfo.New(directory); current.Parent is not null; current = current.Parent)
+        {
+            if (current.LinkTarget is null) continue;
+            var target = current.ResolveLinkTarget(returnFinalTarget: true)
+                ?? throw new InvalidDataException("An installation link changed while checking profile paths.");
+            string physical = target.FullName + directory[current.FullName.Length..];
+            ValidateReferencedPath(physical);
+            return physical;
+        }
+        return directory;
+    }
+
+    internal bool OverlapsProfileDirectory(string path, string directory)
+    {
+        string physical = ProtectedProfileDirectory(directory);
+        if (physical != directory)
+        {
+            bool mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
+            var comparison = mac ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string first = mac ? path.Normalize() : path;
+            string second = mac ? directory.Normalize() : directory;
+            if (first.Equals(second, comparison) || first.StartsWith(second + "/", comparison) || second.StartsWith(first + "/", comparison))
+                return true;
+        }
+        return PathsOverlap(path, physical);
+    }
+
     private void ValidateNativePathIdentity(string path, bool readOnlyReference = false)
     {
         if (IsNativeLinux)
