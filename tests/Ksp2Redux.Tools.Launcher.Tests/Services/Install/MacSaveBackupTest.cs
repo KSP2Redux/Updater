@@ -5,6 +5,7 @@ using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
 using Ksp2Redux.Tools.Launcher.Tests.Models;
+using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Moq;
 using Testably.Abstractions.Testing;
 
@@ -19,6 +20,73 @@ public class MacSaveBackupTest
     private const string MixedInstall = Home + "/Games/Omni";
     private const string WindowsInstall = Home + "/Games/Snapshot";
     private static readonly string[] PlayerFiles = ["Saves/SinglePlayer/Default/autosave_1.json", "Workspaces/rocket.json"];
+
+    [Test]
+    public void CaseDistinctMacProfilesBackUpOnlyTheRequestedRuntime()
+    {
+        // Model case-sensitive APFS even on a default case-insensitive host.
+        var fs = new MockFileSystem(o => o.SimulatingOperatingSystem(SimulationMode.Linux));
+        var environment = Mock.Of<IEnvironmentProvider>(e =>
+            e.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) == Support);
+        var os = Mock.Of<IOperatingSystemService>(o => o.IsMacOS() && o.IsNativeMacOS());
+        const string wine = Home + "/wine/LocalLow";
+        var folders = new GameDataFolderService(fs, environment, os, Mock.Of<IWineRuntimeService>(w => w.GetGameDataFolder() == wine));
+        var windows = new Ksp2InstallEntry { ExePath = MixedInstall.ToLowerInvariant() + "/KSP2_x64.exe" };
+        var mac = new Ksp2InstallEntry { ExePath = MixedInstall + "/KSP2_x64.exe", LaunchNatively = true };
+        var profiles = new Mock<IKsp2InstallService>();
+        profiles.Setup(i => i.ActiveEntry).Returns(windows);
+        profiles.Setup(i => i.Entries).Returns([windows, mac]);
+        var config = Mock.Of<ILauncherConfigService>(c => c.GetLocalStorageDirectory() == Home + "/launcher");
+        var service = new SaveBackupService(fs, new ZipFileService(fs), folders, profiles.Object, config, os);
+        foreach (string folder in new[] { wine, Native })
+        {
+            fs.Directory.CreateDirectory(folder + "/Saves");
+            fs.File.WriteAllText(folder + "/Saves/save.json", folder);
+        }
+
+        var saved = service.BackUp(MixedInstall)!;
+        Assert.That(service.List(), Is.Empty);
+        Assert.Throws<InvalidOperationException>(() => service.Restore(saved));
+        profiles.Setup(i => i.ActiveEntry).Returns(mac);
+        Assert.That(service.List().Single().Path, Is.EqualTo(saved.Path));
+        Assert.That(service.BackUp(Home + "/unknown"), Is.Null);
+        Assert.That(fs.File.ReadAllText(wine + "/Saves/save.json"), Is.EqualTo(wine));
+    }
+
+    [Test, Platform("MacOsX,Linux")]
+    public void LinkedHistoryCannotExposeAnotherRuntimesSaves()
+    {
+        using var native = new NativeLinuxFixture("-linked-save-backups");
+        var fs = native.FileSystem;
+        string wine = fs.Path.Combine(native.Root, "wine");
+        string mac = fs.Path.Combine(native.Root, "native");
+        var folders = new Mock<IGameDataFolderService>();
+        folders.Setup(f => f.Resolve(null)).Returns(wine);
+        var profiles = new Mock<IKsp2InstallService>();
+        profiles.Setup(i => i.Entries).Returns([]);
+        var config = Mock.Of<ILauncherConfigService>(c => c.GetLocalStorageDirectory() == native.Root);
+        var service = new SaveBackupService(fs, new ZipFileService(fs), folders.Object, profiles.Object, config);
+        foreach (string folder in new[] { wine, mac })
+        {
+            fs.Directory.CreateDirectory(fs.Path.Combine(folder, "Saves"));
+            fs.File.WriteAllText(fs.Path.Combine(folder, "Saves/save.json"), folder);
+        }
+        var windows = service.BackUp()!;
+        folders.Setup(f => f.Resolve(null)).Returns(mac);
+        string directory = service.BackupDirectory!;
+        fs.Directory.CreateDirectory(directory);
+        string alias = fs.Path.Combine(directory, "saves-linked.zip");
+        fs.File.CreateSymbolicLink(alias, windows.Path);
+        Assert.That(service.List(), Is.Empty);
+        Assert.Throws<InvalidOperationException>(() => service.Restore(windows with { Path = alias }));
+        fs.File.Delete(alias);
+        fs.Directory.Delete(directory);
+        fs.Directory.CreateSymbolicLink(directory, fs.Path.GetDirectoryName(windows.Path)!);
+        Assert.That(service.List(), Is.Empty);
+        Assert.Throws<InvalidOperationException>(() => service.BackUp());
+        Assert.That(fs.File.ReadAllText(fs.Path.Combine(mac, "Saves/save.json")), Is.EqualTo(mac));
+        Assert.That(fs.File.Exists(windows.Path), Is.True);
+    }
 
     [TestCase(false)]
     [TestCase(true)]
@@ -109,7 +177,7 @@ public class MacSaveBackupTest
             profiles.TryLoadKsp2Install();
             var runtime = new WineRuntimeService(fs, environment.Object, config, Mock.Of<IProcessRunner>(), log);
             var folders = new GameDataFolderService(fs, environment.Object, os, runtime);
-            return (profiles, new SaveBackupService(fs, zip, folders, profiles, config));
+            return (profiles, new SaveBackupService(fs, zip, folders, profiles, config, os));
         }
 
         string Write(string path, string text)
