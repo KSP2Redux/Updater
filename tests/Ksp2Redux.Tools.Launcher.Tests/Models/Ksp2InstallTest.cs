@@ -31,12 +31,20 @@ public class Ksp2InstallTest
 
     internal static string PutMacLayer(System.IO.Abstractions.IFileSystem fs, string root)
     {
-        var binary = fs.Path.Combine(root, "KSP2.app", "Contents", "MacOS", "Kerbal Space Program 2");
-        var catalog = fs.Path.Combine(root, "KSP2.app", "Contents", "Resources", "Data", "StreamingAssets", "aa", "catalog.json");
-        fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(binary)!);
-        fs.File.WriteAllText(binary, "player");
-        fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(catalog)!);
-        fs.File.WriteAllText(catalog, "{}");
+        string Put(string relative, string contents)
+        {
+            string path = fs.Path.Combine(root, relative);
+            fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(path)!);
+            fs.File.WriteAllText(path, contents);
+            return path;
+        }
+
+        string binary = Put("KSP2.app/Contents/MacOS/Kerbal Space Program 2", "player");
+        Put("KSP2.app/Contents/Info.plist", "<plist><dict><key>CFBundleExecutable</key><string>Kerbal Space Program 2</string></dict></plist>");
+        Put("KSP2.app/Contents/Resources/Data/Managed/Ksp2Redux.dll", "game");
+        Put("KSP2.app/Contents/Resources/Data/StreamingAssets/aa/catalog.json", "{}");
+        Put("KSP2.app/Contents/Resources/Data/StreamingAssets/aa/settings.json", "{}");
+        Put("KSP2_x64_Data/StreamingAssets/Audio/GeneratedSoundBanks/Windows/Init.bnk", "sound bank");
         fs.Directory.CreateDirectory(fs.Path.Combine(root, "Redux", "Addressables", "StandaloneWindows64"));
         fs.Directory.CreateDirectory(fs.Path.Combine(root, "Redux", "Addressables", "StandaloneOSX"));
         return binary;
@@ -103,15 +111,29 @@ public class Ksp2InstallTest
         Assert.That(Detect(fs).FindNativeMacExecutable(), Is.Null);
     }
 
-    [Test]
-    public void NativePlayerNeedsTheMixedCatalogAndBothBundleFolders()
+    [TestCase("KSP2.app/Contents/Info.plist")]
+    [TestCase("KSP2.app/Contents/Resources/Data/Managed/Ksp2Redux.dll")]
+    [TestCase("KSP2.app/Contents/Resources/Data/StreamingAssets/aa/catalog.json")]
+    [TestCase("KSP2.app/Contents/Resources/Data/StreamingAssets/aa/settings.json")]
+    [TestCase("KSP2_x64_Data/StreamingAssets/Audio/GeneratedSoundBanks/Windows/Init.bnk")]
+    public void NativePlayerRejectsMissingOrLinkedGameFiles(string relative)
     {
         var fs = MakeSteamInstall();
         PutMacLayer(fs, InstallDir);
         var install = Detect(fs);
         Assert.That(install.FindNativeMacExecutable(), Is.Not.Null);
-        fs.File.Delete(fs.Path.Combine(InstallDir, "KSP2.app/Contents/Resources/Data/StreamingAssets/aa/catalog.json"));
+        string path = fs.Path.Combine(InstallDir, relative);
+        fs.File.Move(path, @"C:\Outside");
         Assert.That(install.FindNativeMacExecutable(), Is.Null);
+        fs.File.CreateSymbolicLink(path, @"C:\Outside");
+        Assert.That(install.FindNativeMacExecutable(), Is.Null);
+    }
+
+    [Test]
+    public void NativePlayerNeedsBothBundleFolders()
+    {
+        var fs = MakeSteamInstall();
+        var install = Detect(fs);
         foreach (string platform in new[] { "StandaloneOSX", "StandaloneWindows64" })
         {
             PutMacLayer(fs, InstallDir);

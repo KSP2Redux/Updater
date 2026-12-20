@@ -80,6 +80,8 @@ public class Ksp2Install
     /// <summary>The native macOS app bundle that sits beside KSP2_x64.exe.</summary>
     public const string MAC_APP_NAME = "KSP2.app";
     private const string MacExecutableFolder = MAC_APP_NAME + "/Contents/MacOS/";
+    private const string MacInfoPlist = MAC_APP_NAME + "/Contents/Info.plist";
+    private const string MacData = MAC_APP_NAME + "/Contents/Resources/Data/";
     internal const string NativeMacExecutable = MacExecutableFolder + "Kerbal Space Program 2";
     internal const string MacBundleExecutable = MacExecutableFolder + "KSP2";
 
@@ -99,13 +101,17 @@ public class Ksp2Install
             return null;
         try
         {
-            // Finder metadata and crash helpers may sit next to the player. The Mac catalog uses
-            // bundles from both platforms, so a leftover app alone cannot run after a downgrade.
+            // The native player uses its own game code and catalog, but still loads the Windows
+            // sound banks and shared bundles. A leftover app alone cannot run after a downgrade.
             string executable = _fileSystem.File.Exists(_fileSystem.Path.Combine(InstallDir, NativeMacExecutable))
                 ? NativeMacExecutable : MacBundleExecutable;
             if (!HasNativePath(executable, directory: false) ||
+                !HasNativePath(MacInfoPlist, directory: false) ||
                 (executable == MacBundleExecutable && !DeclaresBundleExecutable()) ||
-                !HasNativePath(MAC_APP_NAME + "/Contents/Resources/Data/StreamingAssets/aa/catalog.json", directory: false) ||
+                !HasNativePath(MacData + "Managed/Ksp2Redux.dll", directory: false) ||
+                !HasNativePath(MacData + "StreamingAssets/aa/catalog.json", directory: false) ||
+                !HasNativePath(MacData + "StreamingAssets/aa/settings.json", directory: false) ||
+                !HasNativePath("KSP2_x64_Data/StreamingAssets/Audio/GeneratedSoundBanks/Windows/Init.bnk", directory: false) ||
                 !HasNativePath("Redux/Addressables/StandaloneOSX", directory: true) ||
                 !HasNativePath("Redux/Addressables/StandaloneWindows64", directory: true))
                 return null;
@@ -125,10 +131,7 @@ public class Ksp2Install
     // alternate name from Info.plist. Never interpret an arbitrary plist value as a path.
     private bool DeclaresBundleExecutable()
     {
-        const string plist = MAC_APP_NAME + "/Contents/Info.plist";
-        if (!HasNativePath(plist, directory: false))
-            return false;
-        var info = _fileSystem.FileInfo.New(_fileSystem.Path.Combine(InstallDir, plist));
+        var info = _fileSystem.FileInfo.New(_fileSystem.Path.Combine(InstallDir, MacInfoPlist));
         if (info.Length is <= 0 or > 1024 * 1024)
             return false;
         using var input = info.OpenRead();

@@ -72,7 +72,10 @@ public partial class FullSourcePreparationServiceTest
             ["Redux/marker.bin"] = marker,
             [NATIVE_MAC_EXECUTABLE] = "native macOS player"u8.ToArray(),
             ["KSP2.app/Contents/Info.plist"] = "<plist><dict><key>CFBundleExecutable</key><string>Kerbal Space Program 2</string></dict></plist>"u8.ToArray(),
+            ["KSP2.app/Contents/Resources/Data/Managed/Ksp2Redux.dll"] = "native game"u8.ToArray(),
             ["KSP2.app/Contents/Resources/Data/StreamingAssets/aa/catalog.json"] = "{}"u8.ToArray(),
+            ["KSP2.app/Contents/Resources/Data/StreamingAssets/aa/settings.json"] = "{}"u8.ToArray(),
+            ["KSP2_x64_Data/StreamingAssets/Audio/GeneratedSoundBanks/Windows/Init.bnk"] = "sound bank"u8.ToArray(),
             ["Redux/Addressables/StandaloneOSX/shaders.bundle"] = "mac shaders"u8.ToArray(),
             ["Redux/Addressables/StandaloneWindows64/common.bundle"] = "shared content"u8.ToArray()
         };
