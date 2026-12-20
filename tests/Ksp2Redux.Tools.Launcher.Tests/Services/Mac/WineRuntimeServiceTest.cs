@@ -1,4 +1,6 @@
 ﻿using EnvironmentAbstractions;
+using System.Diagnostics;
+using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -14,6 +16,9 @@ public class WineRuntimeServiceTest
     private const string BUNDLED_ROOT = "/Applications/KSP2 Redux.app/Contents/Resources/wine-runtime";
     private const string STORAGE = "/Users/player/Library/Application Support/Ksp2Redux";
     private const string CROSSOVER_WINE = "/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine";
+    private const string PROFILE_ARGUMENTS = "-popupwindow\t" + """
+        -logFile "/Users/Jeb Kerman/Player.log" "" "say \"hi\"" "left""right" -name="A B" "Z:\My Files\\" "$(printf expanded)" "$HOME" *.json
+        """;
 
     private static WineRuntimeService Build(MockFileSystem fileSystem, Mock<IProcessRunner>? processRunner = null,
         string processPath = APP_EXE, LauncherConfig? launcherConfig = null)
@@ -112,6 +117,75 @@ public class WineRuntimeServiceTest
     }
 
     [Test]
+    public void CreateLaunchInfo_QuotesOnlyRuntimePathsAndPreservesTheProfile([Values] WineRuntimeKind kind)
+    {
+        const string folder = "/Games/A \\\"B\" \\";
+        const string quotedFolder = """
+            "/Games/A \\\"B\" \\"
+            """;
+        const string quotedExe = """
+            "/Games/A \\\"B\" \/KSP2_x64.exe"
+            """;
+        var runtime = new WineRuntime(kind, "Wine", "/Applications/Wine Kit/bin/wine", "/runtime", "/prefix");
+        var launch = Build(NewMacFileSystem()).CreateLaunchInfo(runtime, folder + "/KSP2_x64.exe", folder, PROFILE_ARGUMENTS);
+        var wrapped = CliWineProcesses.WithOutputTo(launch, "/logs/game output.log");
+
+        string prefix = kind == WineRuntimeKind.CrossOver ? $"--bottle KSP2Redux --workdir {quotedFolder} -- " : "";
+        string expected = $"{prefix}{quotedExe} {PROFILE_ARGUMENTS}";
+        Assert.That(launch.UseShellExecute, Is.False);
+        Assert.That(launch.ArgumentList, Is.Empty);
+        Assert.That(launch.Arguments, Is.EqualTo(expected));
+        Assert.That(wrapped.Environment["REDUX_GAME_PROGRAM"], Is.EqualTo(runtime.WineBinary));
+        Assert.That(wrapped.Arguments, Does.EndWith(" redux " + expected));
+    }
+
+    [Test, Platform("Linux,MacOsX")]
+    public void CreateLaunchInfo_GuiAndCliPassTheSameArgumentsAsDirectDotNet([Values] WineRuntimeKind kind)
+    {
+        if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var temp = Directory.CreateTempSubdirectory("mac wine ");
+        try
+        {
+            string folder = temp.CreateSubdirectory("game \\\"quoted\" \\").FullName;
+            string game = Path.Combine(folder, "KSP2_x64.exe");
+            string wine = Path.Combine(temp.FullName, "mock wine");
+            string log = Path.Combine(temp.FullName, "game output.log");
+            File.WriteAllText(Path.Combine(folder, "would-expand.json"), "{}");
+            File.WriteAllText(wine, "#!/bin/sh\nprintf '%s\\000' \"$@\"\n");
+            File.SetUnixFileMode(wine, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            var runtime = new WineRuntime(kind, "Wine", wine, temp.FullName, temp.FullName);
+
+            string direct = Capture(new ProcessStartInfo(wine, PROFILE_ARGUMENTS) { WorkingDirectory = folder });
+            string[] prefix = kind == WineRuntimeKind.CrossOver
+                ? ["--bottle", "KSP2Redux", "--workdir", folder, "--", game] : [game];
+            string expected = string.Join('\0', prefix) + '\0' + direct;
+            var launch = Build(NewMacFileSystem()).CreateLaunchInfo(runtime, game, folder, PROFILE_ARGUMENTS);
+            var wrapped = CliWineProcesses.WithOutputTo(launch, log);
+
+            Assert.That(Capture(launch), Is.EqualTo(expected));
+            Assert.That(Capture(wrapped), Is.Empty);
+            Assert.That(File.ReadAllText(log), Is.EqualTo(expected));
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+
+        static string Capture(ProcessStartInfo info)
+        {
+            info.RedirectStandardOutput = true;
+            using var process = Process.Start(info)!;
+            if (!process.WaitForExit(5000))
+            {
+                process.Kill();
+                Assert.Fail("The argument printer did not finish.");
+            }
+            Assert.That(process.ExitCode, Is.Zero);
+            return process.StandardOutput.ReadToEnd();
+        }
+    }
+
+    [Test]
     public void CreateLaunchInfo_CrossOver_RunsTheExeInTheBottle()
     {
         // Arrange
@@ -125,10 +199,8 @@ public class WineRuntimeServiceTest
 
         // Assert
         Assert.That(info.FileName, Is.EqualTo(CROSSOVER_WINE));
-        Assert.That(info.ArgumentList, Is.EqualTo(new[]
-        {
-            "--bottle", "KSP2Redux", "--workdir", "/Games/KSP2", "--", "/Games/KSP2/KSP2_x64.exe", "-popupwindow"
-        }));
+        Assert.That(info.Arguments, Is.EqualTo(
+            """--bottle KSP2Redux --workdir "/Games/KSP2" -- "/Games/KSP2/KSP2_x64.exe" -popupwindow"""));
     }
 
     [Test]
@@ -144,7 +216,7 @@ public class WineRuntimeServiceTest
         var info = service.CreateLaunchInfo(runtime, "/Games/KSP2/KSP2_x64.exe", "/Games/KSP2", null);
 
         // Assert
-        Assert.That(info.ArgumentList, Is.EqualTo(new[] { "/Games/KSP2/KSP2_x64.exe" }));
+        Assert.That(info.Arguments, Is.EqualTo("\"/Games/KSP2/KSP2_x64.exe\""));
         Assert.That(info.Environment["WINEPREFIX"], Is.EqualTo(runtime.PrefixPath));
         Assert.That(info.WorkingDirectory, Is.EqualTo("/Games/KSP2"));
     }
