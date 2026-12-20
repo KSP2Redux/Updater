@@ -2,6 +2,7 @@ using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using System.Text;
+using System.Text.Json;
 using Ksp2Redux.Tools.Common.Services;
 using Testably.Abstractions;
 using Testably.Abstractions.Testing;
@@ -292,7 +293,8 @@ public partial class FullSourcePreparationServiceTest
             Is.EqualTo(corruptCachedMarker ? 2 : 1));
     }
 
-    [TestCase(false, false, false), TestCase(true, false, false), TestCase(false, true, false), TestCase(true, true, false), TestCase(false, false, true)]
+    [TestCase(false, false, false), TestCase(true, false, false), TestCase(false, false, true)]
+    [TestCase(false, true, false), TestCase(true, true, false), TestCase(false, true, true)]
     public async Task LegacyUpgrade_SelectedPlanUninstallsBeforeStockVerification(bool damageStock, bool viaCli, bool badAuthority)
     {
         Fixture fixture = Create();
@@ -316,31 +318,41 @@ public partial class FullSourcePreparationServiceTest
         });
         var plan = new InstallPlan { FullSourceReleaseId = RELEASE_ID, FullSourceChannel = CHANNEL, FullSourceVersion = VERSION };
         var service = services.GetRequiredService<IInstallPlanService>();
-        async Task Run()
+        Task RunPlan() => service.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        bool shouldFail = damageStock || badAuthority;
+        string? error = null;
+        if (viaCli)
         {
-            if (viaCli)
+            using var output = new StringWriter();
+            var context = new CliContext(services, new CliOutput(output, isJson: true));
+            int result = await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
             {
-                using var output = new StringWriter();
-                var context = new CliContext(services, new CliOutput(output, isJson: true));
-                Assert.That(await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
-                    { Operation = "apply", Release = RELEASE_ID, Channel = CHANNEL, Install = fixture.Entry.Id.ToString(), NoUpdateCheck = true }, CancellationToken.None), Is.Zero);
+                Operation = "apply", Release = RELEASE_ID, Channel = CHANNEL,
+                Install = fixture.Entry.Id.ToString(), NoUpdateCheck = true
+            }, CancellationToken.None);
+            Assert.That(result, Is.EqualTo(shouldFail ? ExitCode.INSTALL_FAILED : ExitCode.SUCCESS), output.ToString());
+            if (shouldFail)
+            {
+                using var json = JsonDocument.Parse(output.ToString());
+                Assert.That(json.RootElement.GetProperty("exitCode").GetInt32(), Is.EqualTo(result));
+                error = json.RootElement.GetProperty("error").GetString();
             }
-            else
-                await service.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
         }
-        if (damageStock || badAuthority)
+        else if (shouldFail)
+            error = (await Assert.ThrowsAsync<InvalidDataException>(RunPlan))!.Message;
+        else
+            await RunPlan();
+
+        if (shouldFail)
         {
-            var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
-                await Run());
-            if (badAuthority) Assert.That(failure!.Message, Is.EqualTo("Publisher contract invalid."));
-            else Assert.That(failure!.Message, Does.Contain("Verify integrity"));
+            if (badAuthority) Assert.That(error, Is.EqualTo("Publisher contract invalid."));
+            else Assert.That(error, Does.Contain("Verify integrity"));
             Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()),
                 Is.EqualTo(new[] { "release.json" }), "Only recipe metadata can precede stock verification.");
             Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
         }
         else
         {
-            await Run();
             AssertTree(fixture.Fs, fixture.Install, fixture.Target);
         }
         Assert.That(uninstalled, Is.True);

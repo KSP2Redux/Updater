@@ -13,10 +13,11 @@ public partial class InstallTransactionEngine
     // The selected installation, sources and writable paths still require canonical paths.
     internal string ProtectedProfileDirectory(string directory)
     {
-        if (!IsNativeLinux || !_fileSystem.Directory.Exists(directory))
+        if (!IsNativeLinux)
             return directory;
 
         DiskPath(directory);
+        // Steam may already have moved the game. Preserve the absent suffix under its linked library.
         for (var current = _fileSystem.DirectoryInfo.New(directory); current.Parent is not null; current = current.Parent)
         {
             if (current.LinkTarget is null) continue;

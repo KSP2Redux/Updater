@@ -123,7 +123,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         if (paths.PathsOverlap(root, launcherConfigService.GetLocalStorageDirectory()) ||
             (environmentProvider.ProcessPath is { Length: > 0 } launcher && paths.PathsOverlap(root, launcher)) ||
             profiles.Any(profile => profile.Id != id && fileSystem.Path.GetDirectoryName(profile.ExePath) is { } other &&
-                                    paths.PathsOverlap(root, other)))
+                                    paths.OverlapsProfileDirectory(root, other)))
             throw CacheService.UnsafeInterruptedRestore();
     }
 

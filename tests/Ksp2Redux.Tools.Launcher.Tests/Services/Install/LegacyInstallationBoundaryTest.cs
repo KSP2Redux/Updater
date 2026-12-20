@@ -8,6 +8,7 @@ using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -785,6 +786,15 @@ public class LegacyInstallationBoundaryTest
             plan.Uninstall(interruptedInstallationId: entry.Id);
             Task Restore(string target) => service.ApplyToFolder(plan, target, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
             await Assert.ThrowsAsync<InvalidDataException>(() => Restore(storage));
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
+                string library = fs.Path.Combine(temp, "linked");
+                fs.Directory.CreateSymbolicLink(library, temp);
+                var sibling = new Ksp2InstallEntry { ExePath = fs.Path.Combine(library, "game", Ksp2Install.KSP2_EXE_NAME) };
+                config.Ksp2Installs.Add(sibling);
+                await Assert.ThrowsAsync<InvalidDataException>(() => Restore(root));
+                sibling.ExePath = fs.Path.Combine(library, "moved", Ksp2Install.KSP2_EXE_NAME);
+            }
             await Restore(root);
 
             Assert.That(fs.File.ReadAllText(entry.ExePath), Is.EqualTo("original"));
@@ -796,6 +806,29 @@ public class LegacyInstallationBoundaryTest
         {
             fs.Directory.Delete(temp, true);
         }
+    }
+
+    [Test, Platform("Linux,MacOsX")]
+    public void SteamRecovery_AllowsASeparateDownloadButReservesTheMovedGamesDirectory()
+    {
+        using var fixture = new Transactions.NativeLinuxFixture("-stock-download");
+        var fs = fixture.FileSystem;
+        string library = fs.Path.Combine(fixture.Root, "library");
+        string link = fs.Path.Combine(fixture.Root, "alias");
+        fs.Directory.CreateDirectory(library);
+        fs.Directory.CreateSymbolicLink(link, library);
+        var profile = new Ksp2InstallEntry { ExePath = fs.Path.Combine(link, "moved", Ksp2Install.KSP2_EXE_NAME) };
+        var installs = new Mock<IKsp2InstallService>();
+        installs.SetupGet(service => service.Entries).Returns([profile]);
+        var dialog = new SteamDialogService(Mock.Of<ISteamSessionService>(), Mock.Of<ISteamDepotDownloader>(),
+            installs.Object, fs, new MockEnvironmentProvider(), Mock.Of<ILogService>(), LocalizationService.Default);
+        string target = fs.Path.Combine(library, "separate");
+        fs.Directory.CreateDirectory(target);
+        dialog.ValidateStockDownloadTarget(target);
+        Assert.Throws<IOException>(() => dialog.ValidateStockDownloadTarget(fs.Path.Combine(library, "moved")));
+        Assert.Throws<InvalidDataException>(() => dialog.ValidateStockDownloadTarget(fs.Path.Combine(link, "separate")));
+        fs.File.WriteAllText(fs.Path.Combine(target, "keep"), "unrelated");
+        Assert.Throws<IOException>(() => dialog.ValidateStockDownloadTarget(target));
     }
 
     /// <summary>
