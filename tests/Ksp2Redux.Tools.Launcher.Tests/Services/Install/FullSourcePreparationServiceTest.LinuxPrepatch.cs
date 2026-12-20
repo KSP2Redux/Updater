@@ -87,8 +87,8 @@ public partial class FullSourcePreparationServiceTest
         return fixture;
     }
 
-    [Test, Platform("Linux")]
-    public async Task LinuxPrepatch_OtherLibraryLinkDoesNotBlockLaunchOrUpgradeAsync()
+    [TestCase(true), TestCase(false), Platform("Linux")]
+    public async Task LinuxPrepatch_OtherLibraryLinkDoesNotBlockLaunchOrUpgradeAsync(bool movedGame)
     {
         using var native = new NativeLinuxFixture("-other-library");
         var fs = native.FileSystem;
@@ -96,10 +96,10 @@ public partial class FullSourcePreparationServiceTest
         string library = At(fs, native.Root, "External Library");
         string alias = At(fs, native.Root, "linked");
         string other = At(fs, library, "steamapps/common/Other");
-        fs.Directory.CreateDirectory(other);
+        fs.Directory.CreateDirectory(movedGame ? library : other);
         fs.Directory.CreateSymbolicLink(alias, library);
         string original = At(fs, other, Ksp2Install.KSP2_EXE_NAME);
-        fs.File.WriteAllText(original, "another legacy game");
+        if (!movedGame) fs.File.WriteAllText(original, "another legacy game");
         string linked = At(fs, alias, "steamapps/common/Other");
         var sibling = new Ksp2InstallEntry { ExePath = At(fs, linked, Ksp2Install.KSP2_EXE_NAME) };
         fixture.Config.Ksp2Installs.Insert(0, sibling);
@@ -115,7 +115,8 @@ public partial class FullSourcePreparationServiceTest
             _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
         AssertTree(fs, fixture.Install, fixture.Target);
         using (state.AcquireLaunchLease(fixture.Install)) { }
-        Assert.That(fs.File.ReadAllText(original), Is.EqualTo("another legacy game"));
+        if (movedGame) Assert.That(fs.Directory.Exists(other), Is.False);
+        else Assert.That(fs.File.ReadAllText(original), Is.EqualTo("another legacy game"));
         Assert.That(sibling.ExePath, Is.EqualTo(At(fs, linked, Ksp2Install.KSP2_EXE_NAME)));
         await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Coordinator().UpgradeLegacyAsync(sibling.Id,
             () => throw new AssertionException("The linked game must never be uninstalled."),

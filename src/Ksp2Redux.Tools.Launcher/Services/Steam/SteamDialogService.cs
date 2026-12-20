@@ -83,17 +83,20 @@ public class SteamDialogService(
         if (target is null) return null;
 
         if (!registerInstall)
-        {
-            // A stock download must never replace files in a live game installation.
-            var paths = new InstallTransactionEngine(fileSystem);
-            paths.ValidateControlledPath(target);
-            if (installService.Entries.Any(entry => fileSystem.Path.IsPathFullyQualified(entry.ExePath) &&
-                fileSystem.Path.GetDirectoryName(entry.ExePath) is { } root && paths.PathsOverlap(root, target)) ||
-                (fileSystem.Directory.Exists(target) && fileSystem.Directory.EnumerateFileSystemEntries(target).Any()))
-                throw new IOException(localization["Install.StockSource.Empty"]);
-        }
+            ValidateStockDownloadTarget(target);
         var window = new SteamDownloadWindow(new SteamDownloadViewModel(target, downloader, installService, fileSystem, log, localization, registerInstall));
         return await window.ShowDialog<string?>(owner);
+    }
+
+    // A stock download must never replace files in a live game installation.
+    internal void ValidateStockDownloadTarget(string target)
+    {
+        var paths = new InstallTransactionEngine(fileSystem);
+        paths.ValidateControlledPath(target);
+        if (installService.Entries.Any(entry => fileSystem.Path.IsPathFullyQualified(entry.ExePath) &&
+            fileSystem.Path.GetDirectoryName(entry.ExePath) is { } root && paths.OverlapsProfileDirectory(target, root)) ||
+            (fileSystem.Directory.Exists(target) && fileSystem.Directory.EnumerateFileSystemEntries(target).Any()))
+            throw new IOException(localization["Install.StockSource.Empty"]);
     }
 
     private async Task<string?> PickTargetFolderAsync(Window owner)
