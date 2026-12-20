@@ -160,6 +160,7 @@ public class Ksp2Install
         => fileSystem.Path.Combine(installDir, "KSP2_x64_Data", "Managed");
 
     private const string MainAssemblyFileName = "Assembly-CSharp.dll";
+    private const string ReduxAssemblyName = "Ksp2Redux";
     private const string VersionTypeName = "VersionID";
 
     // Only Redux builds declare it, so it tells Redux game code from stock without trusting the folder layout.
@@ -235,12 +236,30 @@ public class Ksp2Install
     {
         try
         {
-            using var versionModule = ReadModuleDeclaringVersionId(GetManagedFolder(_fileSystem, installDir));
-            var versionType = versionModule.Types.First(t => t.Name == VersionTypeName);
-            var isRedux = versionType.Fields.Any(f => f.Name == ReduxChannelField);
+            string managed = GetManagedFolder(_fileSystem, installDir);
+            using var main = ReadMainAssembly(managed);
+            if (main is not null)
+            {
+                var declared = main.Types.SingleOrDefault(t => t.FullName == VersionTypeName);
+                var exported = main.ExportedTypes.SingleOrDefault(t => t.FullName == VersionTypeName);
+                if (declared is not null && exported is null)
+                {
+                    bool isRedux = declared.Fields.Any(f => f.Name == ReduxChannelField);
+                    GameVersion = GameVersion.FromVersionIDType(declared, isRedux);
+                    return isRedux;
+                }
 
-            GameVersion = GameVersion.FromVersionIDType(versionType, isRedux);
-            return isRedux;
+                // Only the historical Redux facade can redirect the reader. Never use metadata as a file path.
+                if (declared is not null || exported is not
+                    { IsForwarder: true, Scope: AssemblyNameReference { Name: ReduxAssemblyName } })
+                    throw new InvalidOperationException($"{MainAssemblyFileName} has no unambiguous {VersionTypeName} declaration or Redux forwarder.");
+            }
+
+            using var redux = _moduleDefinitionService.ReadModule(_fileSystem.Path.Combine(managed, ReduxAssemblyName + ".dll"));
+            if (redux.Assembly?.Name.Name != ReduxAssemblyName || redux.ExportedTypes.Any(t => t.FullName == VersionTypeName))
+                throw new InvalidOperationException($"Expected {ReduxAssemblyName}.dll to declare {VersionTypeName}.");
+            GameVersion = GameVersion.FromVersionIDType(redux.Types.Single(t => t.FullName == VersionTypeName), true);
+            return true;
         }
         catch (Exception e)
         {
@@ -250,26 +269,19 @@ public class Ksp2Install
         }
     }
 
-    // Stock KSP2 and Redux builds up to the repository consolidation keep VersionID in Assembly-CSharp. Later
-    // builds compile the game into its own assembly and ship an Assembly-CSharp made only of type forwarders,
-    // so the forwarder names the assembly to read instead.
-    private ModuleDefinition ReadModuleDeclaringVersionId(string managedFolder)
+    // Source players omit the facade. A damaged or inaccessible stock assembly must still take
+    // precedence over any Redux files left behind by store verification.
+    private ModuleDefinition? ReadMainAssembly(string managedFolder)
     {
-        var mainModule = _moduleDefinitionService.ReadModule(_fileSystem.Path.Combine(managedFolder, MainAssemblyFileName));
-        if (mainModule.Types.Any(t => t.Name == VersionTypeName))
+        string path = _fileSystem.Path.Combine(managedFolder, MainAssemblyFileName);
+        try
         {
-            return mainModule;
+            return _moduleDefinitionService.ReadModule(path);
         }
-
-        var forwarder = mainModule.ExportedTypes.FirstOrDefault(t => t.Name == VersionTypeName && t.IsForwarder);
-        if (forwarder?.Scope is not AssemblyNameReference targetAssembly)
+        catch (FileNotFoundException) when (!_fileSystem.Path.Exists(path))
         {
-            mainModule.Dispose();
-            throw new InvalidOperationException($"{MainAssemblyFileName} neither declares nor forwards {VersionTypeName}.");
+            return null;
         }
-
-        mainModule.Dispose();
-        return _moduleDefinitionService.ReadModule(_fileSystem.Path.Combine(managedFolder, $"{targetAssembly.Name}.dll"));
     }
 
     public override string ToString()

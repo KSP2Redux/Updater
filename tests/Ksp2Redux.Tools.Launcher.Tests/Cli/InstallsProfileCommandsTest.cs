@@ -288,6 +288,41 @@ public class InstallsProfileCommandsTest
     }
 
     [Test]
+    public async Task SourcePlayerWithoutFacadeCanBeAddedAndLaunchItsAttachedNativePlayer()
+    {
+        var harness = new CliCommandHarness();
+        string exe = harness.CreateGame(GAME);
+        string binary = Ksp2InstallTest.PutMacLayer(harness.FileSystem, GAME);
+        string managed = harness.FileSystem.Path.Combine(GAME, "KSP2_x64_Data", "Managed");
+        string assembly = harness.FileSystem.Path.Combine(managed, "Ksp2Redux.dll");
+        harness.FileSystem.File.WriteAllText(assembly, "source player");
+        harness.Modules.Setup(m => m.ReadModule(harness.FileSystem.Path.Combine(managed, "Assembly-CSharp.dll")))
+            .Throws(new FileNotFoundException());
+        harness.Modules.Setup(m => m.ReadModule(assembly)).Returns(() => Ksp2InstallTest.ReduxVersionModule("Ksp2Redux"));
+        harness.OperatingSystem.Setup(o => o.IsMacOS()).Returns(true);
+        harness.OperatingSystem.Setup(o => o.IsNativeMacOS()).Returns(true);
+        harness.GameProcesses.Setup(g => g.StartTracked(It.IsAny<System.Diagnostics.ProcessStartInfo>()))
+            .Returns(() => System.Diagnostics.Process.GetCurrentProcess());
+        harness.GameProcesses.Setup(g => g.WaitForStartAsync(GAME, It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+
+        var added = await new InstallsAddCommand().RunWithContextAsync(harness.Context,
+            new InstallsAddSettings { Path = exe, Name = "Source" });
+        Assert.That(added, Is.EqualTo(ExitCode.SUCCESS));
+        Assert.That(harness.Json.GetProperty("version").GetString(), Is.EqualTo("0.2.9.0.105289"));
+        Assert.That(harness.Installs.Ksp2?.HasManagedCatalog, Is.False);
+        harness.Results.GetStringBuilder().Clear();
+        var selected = await new InstallsSetCommand().RunWithContextAsync(harness.Context,
+            new InstallsSetSettings { Install = "Source", NativeLaunch = "on" });
+        Assert.That(selected, Is.EqualTo(ExitCode.SUCCESS));
+        harness.Results.GetStringBuilder().Clear();
+        var launched = await new LaunchCommand().RunWithContextAsync(harness.Context,
+            new LaunchSettings { Install = "Source", NoBanner = true });
+        Assert.That(launched, Is.EqualTo(ExitCode.SUCCESS));
+        harness.GameProcesses.Verify(g => g.StartTracked(It.Is<System.Diagnostics.ProcessStartInfo>(s =>
+            s.WorkingDirectory == GAME && s.ArgumentList.Contains(binary))), Times.Once);
+    }
+
+    [Test]
     public async Task Launch_OnNativeMac_UsesTheSelectedProfileAndKeepsGameOutputOutOfJson()
     {
         var (harness, _) = WithProfile();
