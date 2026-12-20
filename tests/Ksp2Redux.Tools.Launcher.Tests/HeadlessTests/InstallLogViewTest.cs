@@ -105,18 +105,24 @@ public class InstallLogViewTest
             Pump();
             var bar = window.GetVisualDescendants().OfType<ProgressBar>().Single(b => b.Name == "InstallPhaseBar");
             var fill = bar.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "PART_Indicator");
-            var positions = new List<double>();
-            var elapsed = Stopwatch.StartNew();
-            while (elapsed.Elapsed < TimeSpan.FromMilliseconds(550))
+            async Task ObserveSweep()
             {
-                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
-                Pump();
-                if (fill.OpacityMask is ILinearGradientBrush highlight)
-                    positions.Add(highlight.StartPoint.Point.X);
-                await Task.Delay(20);
+                // A busy runner can spend the entire sampling window rendering the first frame.
+                // Give the animation a full sweep of samples and stop as soon as it moves.
+                var positions = new HashSet<double>();
+                for (var frame = 0; frame < 80; frame++)
+                {
+                    AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                    Pump();
+                    if (fill.OpacityMask is ILinearGradientBrush highlight)
+                        positions.Add(highlight.StartPoint.Point.X);
+                    if (positions.Count > 1) break;
+                    await Task.Delay(20);
+                }
+                Assert.That(positions.Count, Is.GreaterThan(1), "The highlight should sweep across the fill.");
             }
 
-            Assert.That(positions.Distinct().Count(), Is.GreaterThan(1), "The highlight should sweep across the fill.");
+            await ObserveSweep();
             Assert.That(bar.Value, Is.EqualTo(4));
             window.Classes.Remove("motion");
             AvaloniaHeadlessPlatform.ForceRenderTimerTick();
@@ -124,6 +130,7 @@ public class InstallLogViewTest
             Assert.That(fill.OpacityMask, Is.Null);
 
             window.Classes.Add("motion");
+            await ObserveSweep();
             home.InstallPhase = new("Checking files (5/10)", 5, 10);
             AvaloniaHeadlessPlatform.ForceRenderTimerTick();
             Pump();
