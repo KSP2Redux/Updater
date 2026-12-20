@@ -23,6 +23,7 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 public partial class FullSourcePreparationServiceTest
 {
     private const string NATIVE_MAC_EXECUTABLE = "KSP2.app/Contents/MacOS/Kerbal Space Program 2";
+    private const string INIT_BANK = "KSP2_x64_Data/StreamingAssets/Audio/GeneratedSoundBanks/Windows/Init.bnk";
 
     private static async Task<Fixture> CreateLinuxPrepatchFixtureAsync(NativeLinuxFixture native, bool runnableMacPlayer = false)
     {
@@ -75,7 +76,7 @@ public partial class FullSourcePreparationServiceTest
             ["KSP2.app/Contents/Resources/Data/Managed/Ksp2Redux.dll"] = "native game"u8.ToArray(),
             ["KSP2.app/Contents/Resources/Data/StreamingAssets/aa/catalog.json"] = "{}"u8.ToArray(),
             ["KSP2.app/Contents/Resources/Data/StreamingAssets/aa/settings.json"] = "{}"u8.ToArray(),
-            ["KSP2_x64_Data/StreamingAssets/Audio/GeneratedSoundBanks/Windows/Init.bnk"] = "sound bank"u8.ToArray(),
+            [INIT_BANK] = "sound bank"u8.ToArray(),
             ["Redux/Addressables/StandaloneOSX/shaders.bundle"] = "mac shaders"u8.ToArray(),
             ["Redux/Addressables/StandaloneWindows64/common.bundle"] = "shared content"u8.ToArray()
         };
@@ -243,6 +244,7 @@ public partial class FullSourcePreparationServiceTest
         else
         {
             fs.File.Delete(At(fs, fixture.Install, WEM));
+            fs.File.Delete(At(fs, fixture.Install, INIT_BANK));
             fs.Directory.Delete(audioDirectory);
         }
         await Apply(consumer.GetFullSourcePlan(consumer.GetAllVersions().Single(), repair: true)!);
