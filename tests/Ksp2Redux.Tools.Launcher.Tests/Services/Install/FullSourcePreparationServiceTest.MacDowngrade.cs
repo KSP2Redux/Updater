@@ -40,7 +40,7 @@ public partial class FullSourcePreparationServiceTest
         var installs = new Ksp2InstallService(fixture.Configuration.Object, fs, modules, log, state, coordinator);
         string support = At(fs, fixture.Root, "Application Support");
         string wine = At(fs, fixture.Root, "wine");
-        string mac = At(fs, support, "unity.Intercept Games.Kerbal Space Program 2");
+        string mac = At(fs, support, "com.Intercept-Games.Kerbal-Space-Program-2");
         const string campaign = "Saves/SinglePlayer/Default/save.json";
         Put(fs, wine, campaign, "wine campaign"u8.ToArray());
         Put(fs, mac, campaign, "native campaign"u8.ToArray());

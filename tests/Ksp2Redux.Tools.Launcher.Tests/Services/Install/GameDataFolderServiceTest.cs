@@ -12,7 +12,8 @@ public class GameDataFolderServiceTest
 {
     private const string SUPPORT = "/Users/eivind/Library/Application Support";
     private const string EDITOR = SUPPORT + "/Intercept Games/Kerbal Space Program 2";
-    private const string PLAYER = SUPPORT + "/unity.Intercept Games.Kerbal Space Program 2";
+    private const string PLAYER = SUPPORT + "/com.Intercept-Games.Kerbal-Space-Program-2";
+    private const string OLD_PLAYER = SUPPORT + "/unity.Intercept Games.Kerbal Space Program 2";
 
     private static GameDataFolderService Build(bool isLinux, string userProfile = @"C:\Users\Eivind",
         bool isMacOS = false, string? macGameDataFolder = null, MockFileSystem? fs = null, string support = SUPPORT)
@@ -144,11 +145,16 @@ public class GameDataFolderServiceTest
     [TestCase(false, true, PLAYER)]
     [TestCase(true, false, EDITOR)]
     [TestCase(true, true, EDITOR)]
-    public void Resolve_OnMacOSWithNativeLaunch_IsTheUnityDataFolder(bool editor, bool player, string expected)
+    [TestCase(false, false, PLAYER, true)]
+    [TestCase(false, true, PLAYER, true)]
+    [TestCase(true, false, EDITOR, true)]
+    [TestCase(true, true, EDITOR, true)]
+    public void Resolve_OnMacOSWithNativeLaunch_IsTheUnityDataFolder(bool editor, bool player, string expected, bool oldPlayer = false)
     {
         var fs = new MockFileSystem(o => o.SimulatingOperatingSystem(SimulationMode.Linux));
         if (editor) fs.Directory.CreateDirectory(EDITOR);
         if (player) fs.Directory.CreateDirectory(PLAYER);
+        if (oldPlayer) fs.Directory.CreateDirectory(OLD_PLAYER);
         GameDataFolderService service = Build(isLinux: false, isMacOS: true, macGameDataFolder: "/wine/prefix/folder", fs: fs);
         Ksp2InstallEntry entry = Entry("/Users/eivind/Games/KSP2/KSP2_x64.exe");
         entry.LaunchNatively = true;
@@ -156,8 +162,21 @@ public class GameDataFolderServiceTest
         Assert.That(service.Resolve(entry), Is.EqualTo(expected));
         Assert.That(fs.Directory.Exists(EDITOR), Is.EqualTo(editor));
         Assert.That(fs.Directory.Exists(PLAYER), Is.EqualTo(player));
+        Assert.That(fs.Directory.Exists(OLD_PLAYER), Is.EqualTo(oldPlayer));
         entry.LaunchNatively = false;
         Assert.That(service.Resolve(entry), Is.EqualTo("/wine/prefix/folder"));
+    }
+
+    [Test]
+    public void MissingApplicationSupportUsesTheMacHomeWithoutCreatingFolders()
+    {
+        var fs = new MockFileSystem(o => o.SimulatingOperatingSystem(SimulationMode.Linux));
+        var service = Build(isLinux: false, isMacOS: true, userProfile: "/Users/eivind", support: "", fs: fs);
+        var entry = Entry("/games/KSP2/KSP2_x64.exe");
+        entry.LaunchNatively = true;
+
+        Assert.That(service.Resolve(entry), Is.EqualTo(PLAYER));
+        Assert.That(fs.Directory.Exists(SUPPORT), Is.False);
     }
 
     [Test]
@@ -182,8 +201,10 @@ public class GameDataFolderServiceTest
         var config = Mock.Of<ILauncherConfigService>(c => c.GetLocalStorageDirectory() == "/launcher");
         var backups = new SaveBackupService(fs, new ZipFileService(fs), folders, installs.Object, config);
         fs.Directory.CreateDirectory(PLAYER + "/Saves");
+        fs.Directory.CreateDirectory(OLD_PLAYER + "/Saves");
         fs.Directory.CreateDirectory(wine + "/Saves");
         fs.File.WriteAllText(PLAYER + "/Saves/game.json", "native");
+        fs.File.WriteAllText(OLD_PLAYER + "/Saves/game.json", "unrelated");
         fs.File.WriteAllText(wine + "/Saves/game.json", "wine");
 
         var wineBackup = backups.BackUp("/games/KSP2")!;
@@ -194,6 +215,7 @@ public class GameDataFolderServiceTest
         Assert.Throws<InvalidOperationException>(() => backups.Restore(wineBackup));
         backups.Restore(nativeBackup);
         Assert.That(fs.File.ReadAllText(PLAYER + "/Saves/game.json"), Is.EqualTo("native"));
+        Assert.That(fs.File.ReadAllText(OLD_PLAYER + "/Saves/game.json"), Is.EqualTo("unrelated"));
         Assert.That(fs.Directory.Exists(EDITOR), Is.False);
 
         entry.LaunchNatively = false;

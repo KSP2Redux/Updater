@@ -34,6 +34,7 @@ public class GameDataFolderService(
 {
     private const string PUBLISHER_FOLDER = "Intercept Games";
     private const string GAME_FOLDER = "Kerbal Space Program 2";
+    private const string MAC_BUNDLE_ID = "com.Intercept-Games.Kerbal-Space-Program-2";
     private const string STEAM_APPS_FOLDER = "steamapps";
 
     public string? Resolve(Ksp2InstallEntry? entry)
@@ -55,16 +56,22 @@ public class GameDataFolderService(
         return Resolve(entry) is { } data ? fileSystem.Path.Combine(data, "Player.log") : null;
     }
 
-    // Unity's Mac player uses the Editor folder only when it already exists. Creating it would move
-    // future saves away from the player's existing campaigns.
+    // Unity 6000.6 uses the bundle ID unless the Editor folder already exists.
+    // It ignores the older unity.Company.Product path even when that folder contains saves.
     private string? ResolveNativeMac()
     {
         var support = environmentProvider.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (!fileSystem.Path.IsPathFullyQualified(support))
-            return null;
+        if (string.IsNullOrEmpty(support))
+        {
+            // GetFolderPath can return an empty string before the first player launch.
+            var home = environmentProvider.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrEmpty(home) || !fileSystem.Path.IsPathFullyQualified(home))
+                return null;
+            support = fileSystem.Path.Combine(home, "Library", "Application Support");
+        }
+        else if (!fileSystem.Path.IsPathFullyQualified(support)) return null;
         var editor = fileSystem.Path.Combine(support, PUBLISHER_FOLDER, GAME_FOLDER);
-        return fileSystem.Directory.Exists(editor) ? editor
-            : fileSystem.Path.Combine(support, $"unity.{PUBLISHER_FOLDER}.{GAME_FOLDER}");
+        return fileSystem.Directory.Exists(editor) ? editor : fileSystem.Path.Combine(support, MAC_BUNDLE_ID);
     }
 
     private string ResolveOnWindows()

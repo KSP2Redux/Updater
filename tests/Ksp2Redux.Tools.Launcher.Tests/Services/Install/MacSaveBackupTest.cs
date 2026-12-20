@@ -16,7 +16,7 @@ public class MacSaveBackupTest
     private const string Home = "/Users/player";
     private const string Support = Home + "/Library/Application Support";
     private const string Editor = Support + "/Intercept Games/Kerbal Space Program 2";
-    private const string Native = Support + "/unity.Intercept Games.Kerbal Space Program 2";
+    private const string Native = Support + "/com.Intercept-Games.Kerbal-Space-Program-2";
     private const string MixedInstall = Home + "/Games/Omni";
     private const string WindowsInstall = Home + "/Games/Snapshot";
     private static readonly string[] PlayerFiles = ["Saves/SinglePlayer/Default/autosave_1.json", "Workspaces/rocket.json"];

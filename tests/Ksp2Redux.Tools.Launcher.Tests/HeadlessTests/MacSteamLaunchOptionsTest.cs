@@ -151,7 +151,7 @@ public class MacSteamLaunchOptionsTest
         entry.LaunchNatively = true;
         await settings.OpenGameDataFolder();
 
-        const string native = @"C:\AppDataLocal\unity.Intercept Games.Kerbal Space Program 2";
+        const string native = @"C:\AppDataLocal\com.Intercept-Games.Kerbal-Space-Program-2";
         foreach (var expected in new[] { @"C:\Wine\Prefix", native })
             TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(
                 It.IsAny<string>(), It.Is<string>(s => s.Contains(expected)), It.IsAny<ButtonEnum>(),

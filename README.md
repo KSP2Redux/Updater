@@ -29,11 +29,10 @@ snapshot still needs Wine. If you switch back to one, turn off **Launch natively
 to resume playing through Wine.
 
 The native player and Wine have separate saves and backups. Switching keeps both
-sets in place. **Open Game Data Folder** follows the selected mode. On a Mac,
-[Unity’s native player](https://docs.unity.com/en-us/engine/6000.6/script-reference/unityengine/application/persistentdatapath)
-normally saves under `~/Library/Application Support/unity.Intercept Games.Kerbal Space Program 2`.
-If the Unity Editor folder `~/Library/Application Support/Intercept Games/Kerbal Space Program 2`
-already exists, Unity uses that folder.
+sets in place. **Open Game Data Folder** and save backups follow the selected mode.
+The native game normally uses `~/Library/Application Support/com.Intercept-Games.Kerbal-Space-Program-2`.
+If `~/Library/Application Support/Intercept Games/Kerbal Space Program 2` already exists,
+Unity uses that Editor folder instead. The launcher leaves both folders in place.
 
 ## Command line
 
