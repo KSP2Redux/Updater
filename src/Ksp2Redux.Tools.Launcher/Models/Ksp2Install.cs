@@ -52,17 +52,8 @@ public class Ksp2Install
             ? plan.MatchesInstalledRelease(ManagedRelease)
             : ManagedRelease is null && version.Equals(GameVersion);
 
-    public bool IsDowngrade(GameVersion target)
-    {
-        if (Distribution != Distribution.Redux || GameVersion is null)
-            return false;
-
-        if (target.VersionNumber != GameVersion.VersionNumber)
-            return target.VersionNumber < GameVersion.VersionNumber;
-
-        return uint.TryParse(target.BuildNumber, out uint candidate) &&
-            uint.TryParse(GameVersion.BuildNumber, out uint installed) && candidate < installed;
-    }
+    public bool IsDowngrade(GameVersion target) =>
+        Distribution == Distribution.Redux && GameVersion?.IsNewerThan(target) == true;
 
     /// <summary>Keep the installed build on downgrades and when a public Omni feed falls back to legacy patches.</summary>
     /// <param name="version">The newest version visible on the selected channel.</param>

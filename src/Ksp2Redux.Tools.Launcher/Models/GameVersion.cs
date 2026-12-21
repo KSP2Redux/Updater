@@ -78,6 +78,15 @@ public class GameVersion : IEquatable<GameVersion>
         };
     }
 
+    public bool IsNewerThan(GameVersion other)
+    {
+        if (VersionNumber != other.VersionNumber)
+            return VersionNumber > other.VersionNumber;
+
+        return uint.TryParse(BuildNumber, out uint build) &&
+            uint.TryParse(other.BuildNumber, out uint otherBuild) && build > otherBuild;
+    }
+
     public bool Equals(GameVersion? other)
     {
         return other is not null
