@@ -18,6 +18,7 @@ using Ksp2Redux.Tools.Launcher.Services.Steam;
 using Ksp2Redux.Tools.Launcher.ViewModels.Home;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using MsBox.Avalonia.Enums;
 using Spectre.Console.Testing;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
@@ -365,11 +366,11 @@ public partial class FullSourcePreparationServiceTest
             await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
         var installs = Services(fixture).GetRequiredService<IKsp2InstallService>();
         installs.TryLoadKsp2Install();
-        installs.AutoSwitchToStableIfPending(stableHasReleases: true);
         Assert.That(installs.ActiveEntry!.ReleaseChannel, Is.EqualTo(CHANNEL));
     }
 
-    private static async Task<HomeTabViewModel> OpenHomeAsync(Fixture fixture, IServiceProvider? services = null)
+    private static async Task<HomeTabViewModel> OpenHomeAsync(Fixture fixture, IServiceProvider? services = null,
+        IMessageBoxService? messages = null)
     {
         services ??= Services(fixture);
         var installs = services.GetRequiredService<IKsp2InstallService>();
@@ -379,7 +380,7 @@ public partial class FullSourcePreparationServiceTest
         services.GetRequiredService<IReleasesFeedService>().Add(feed);
         return new HomeTabViewModel(installs, fixture.Configuration.Object, services.GetRequiredService<IReleasesFeedService>(),
             services.GetRequiredService<IInstallPlanService>(), Mock.Of<IUpdateService>(), fixture.Os.Object,
-            Mock.Of<IMessageBoxService>(), services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
+            messages ?? Mock.Of<IMessageBoxService>(), services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
             Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), services.GetRequiredService<IGameProcessService>(),
             services.GetRequiredService<IInstallationStateService>());
     }
@@ -429,7 +430,7 @@ public partial class FullSourcePreparationServiceTest
         var prepared = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
         await fixture.Coordinator().ApplyAsync(fixture.Entry.Id, prepared,
             await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
-        const string previous = "2.0.0.1.199";
+        string previous = staleRecipe ? "2.0.0.1.199" : "2.0.0.0.999";
         fixture.Patch = fixture.Patch with
         {
             Version = previous,
@@ -437,13 +438,22 @@ public partial class FullSourcePreparationServiceTest
             FullSource = staleRecipe ? fixture.Patch.FullSource! with { ReleaseId = "previous", Version = previous } : null
         };
 
-        var home = await OpenHomeAsync(fixture);
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(),
+            It.Is<string>(text => text.Contains(VERSION) && text.Contains(previous)),
+            ButtonEnum.YesNo, Icon.Warning, null, Avalonia.Controls.WindowStartupLocation.CenterOwner))
+            .ReturnsAsync(ButtonResult.No);
+        var home = await OpenHomeAsync(fixture, messages: messages.Object);
         home.RefreshMainButtonState();
         Assert.That(home.SelectedVersion?.Channel, Is.EqualTo("installed"));
         Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Launch));
         home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
         home.RefreshMainButtonState();
-        Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Update));
+        Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Downgrade));
+        await home.UpdateRedux();
+        messages.VerifyAll();
+        Assert.That(home.InstallLogEntries, Is.Empty);
+        Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.ReleaseId, Is.EqualTo(RELEASE_ID));
     }
 
     /// <summary>

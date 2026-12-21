@@ -131,7 +131,7 @@ public class VersionSelectionTest
             {
                 Channel = f.Filename.Split('-', '.')[1],
                 GeneratedAt = new DateTime(2020, 1, 4),
-                Patches = [],
+                Patches = [patch],
                 SchemaVersion = 1
             });
 
@@ -161,7 +161,9 @@ public class VersionSelectionTest
         // Simulate a settings-page change to the active install (e.g. toggling "disable graphics jobs"),
         // which fires ActiveInstallChanged - this used to silently reset the version dropdown.
         var ksp2InstallService = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>();
-        var activeEntryId = ksp2InstallService.ActiveEntry!.Id;
+        Assert.That(ksp2InstallService.ActiveEntry!.ReleaseChannel, Is.EqualTo(DefaultChannel),
+            "A stock installation should keep its selected channel when Stable is available.");
+        var activeEntryId = ksp2InstallService.ActiveEntry.Id;
         ksp2InstallService.UpdateInstallDisableGraphicsJobs(activeEntryId, true);
         Dispatcher.UIThread.RunJobs();
 

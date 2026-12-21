@@ -210,7 +210,6 @@ public partial class MainWindowViewModel : ViewModelBase
         await _mainWindowOpened.Task;
 
         await LoadReleaseFeedsAsync();
-        SwitchFirstInstallToStableIfDue();
         await HomeTab.UpdateVersionsList(false);
         _log.Info("MainWindow initialization complete.");
 
@@ -232,7 +231,6 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_ksp2InstallService.Entries.Count == 0)
         {
             await OfferFirstInstallAsync();
-            SwitchFirstInstallToStableIfDue();
         }
 
         await CheckActiveInstallWarnings();
@@ -240,13 +238,6 @@ public partial class MainWindowViewModel : ViewModelBase
 
     /// <summary>Unblocks the startup prompts. Call once the main window is shown.</summary>
     public void OnMainWindowOpened() => _mainWindowOpened.TrySetResult();
-
-    private void SwitchFirstInstallToStableIfDue()
-    {
-        var stableHasReleases = _releasesFeedService.ReleasesFeed.TryGetValue("stable", out var stableFeed)
-                                && stableFeed.GetLatestVersion() is not null;
-        _ksp2InstallService.AutoSwitchToStableIfPending(stableHasReleases);
-    }
 
     private async Task LoadReleaseFeedsAsync()
     {

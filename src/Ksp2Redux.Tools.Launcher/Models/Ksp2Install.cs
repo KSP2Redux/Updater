@@ -52,21 +52,27 @@ public class Ksp2Install
             ? plan.MatchesInstalledRelease(ManagedRelease)
             : ManagedRelease is null && version.Equals(GameVersion);
 
-    /// <summary>Keep a managed public release when the preferred channel or mirror only offers older builds.</summary>
+    public bool IsDowngrade(GameVersion target)
+    {
+        if (Distribution != Distribution.Redux || GameVersion is null)
+            return false;
+
+        if (target.VersionNumber != GameVersion.VersionNumber)
+            return target.VersionNumber < GameVersion.VersionNumber;
+
+        return uint.TryParse(target.BuildNumber, out uint candidate) &&
+            uint.TryParse(GameVersion.BuildNumber, out uint installed) && candidate < installed;
+    }
+
+    /// <summary>Keep the installed build on downgrades and when a public Omni feed falls back to legacy patches.</summary>
     /// <param name="version">The newest version visible on the selected channel.</param>
     /// <param name="plan">The full-source plan, or null for a legacy patch.</param>
     /// <returns>True if the player must select a specific version to leave the installed release.</returns>
     public bool RequiresExplicitSelection(GameVersion version, InstallPlan? plan)
     {
-        if (GameVersion is null || ManagedRelease?.Channel is not (ReleaseChannels.SNAPSHOT or ReleaseChannels.STABLE) ||
-            version.Channel is not (ReleaseChannels.SNAPSHOT or ReleaseChannels.STABLE))
-            return false;
-
-        if (plan?.IsFullSource != true || version.VersionNumber < GameVersion.VersionNumber)
-            return true;
-        return version.VersionNumber == GameVersion.VersionNumber &&
-            uint.TryParse(version.BuildNumber, out uint candidate) && uint.TryParse(GameVersion.BuildNumber, out uint installed) &&
-            candidate < installed;
+        return IsDowngrade(version) ||
+            (ManagedRelease?.Channel is ReleaseChannels.SNAPSHOT or ReleaseChannels.STABLE &&
+             version.Channel is ReleaseChannels.SNAPSHOT or ReleaseChannels.STABLE && plan?.IsFullSource != true);
     }
 
     public Exception? VersionDetectionException { get; private set; }
