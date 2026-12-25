@@ -195,7 +195,7 @@ public partial class FullSourceInstallationServiceTest
         var target3 = new FullSourcePreparedTarget(new FullSourceReleaseIdentity("release-three", "internal", "3.0.0.1.300",
             Digest(release3.ToJson()), "test independently pinned authentication receipt three"), release3, source3);
         var preparation = new FullSourceStockPreparation(stock, stockRoot, stock, [RETAINED], ["shared"]);
-        var entry = new Ksp2InstallEntry { ExePath = fs.Path.Combine(install, Ksp2Install.KSP2_EXE_NAME), Name = "Disposable", DisableGraphicsJobs = true };
+        var entry = new Ksp2InstallEntry { ExePath = fs.Path.Combine(install, Ksp2Install.KSP2_EXE_NAME), Name = "Disposable", KeepStockBackup = true, DisableGraphicsJobs = true };
         var config = new LauncherConfig(fs.Path.Combine(storage, "test-config.json")) { Ksp2Installs = [entry], ActiveKsp2InstallId = entry.Id };
         var configuration = new Mock<ILauncherConfigService>();
         configuration.SetupGet(service => service.Config).Returns(config);

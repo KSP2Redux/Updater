@@ -19,7 +19,7 @@ public class Ksp2InstallEntry
     /// </summary>
     public List<string> FullSourceUnownedDirectories { get; set; } = [];
 
-    public bool KeepStockBackup { get; set; } = true;
+    public bool KeepStockBackup { get; set; }
     public string? StockSourceFolder { get; set; }
 
     // Keep the picker result out of configuration saves until the operation verifies it and succeeds.

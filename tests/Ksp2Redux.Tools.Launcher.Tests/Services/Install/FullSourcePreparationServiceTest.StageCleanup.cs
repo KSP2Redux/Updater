@@ -12,6 +12,23 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    [Test]
+    public async Task FreshProfile_InstallsReleaseWithoutCreatingRecoveryZip()
+    {
+        Fixture fixture = Create();
+        fixture.Config.Ksp2Installs[0] = new Ksp2Redux.Tools.Launcher.Models.Ksp2InstallEntry
+        {
+            Id = fixture.Entry.Id,
+            ExePath = fixture.Entry.ExePath,
+            Name = fixture.Entry.Name
+        };
+        using var services = (ServiceProvider)Services(fixture);
+        await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(await SelectedPlan(fixture),
+            fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.False);
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public async Task FreshWindowsInstall_RejectsChangedUndoInputBeforeCreatingWork(bool keepBackup)

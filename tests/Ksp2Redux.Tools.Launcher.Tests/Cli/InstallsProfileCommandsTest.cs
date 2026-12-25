@@ -34,7 +34,7 @@ public class InstallsProfileCommandsTest
             Install = "Testing",
             Arguments = " -popupwindow -screen-width 1920 ",
             GraphicsJobs = "off",
-            KeepStockBackup = "off",
+            KeepStockBackup = "on",
             SteamLaunch = "on",
             SteamAppId = "123",
         });
@@ -44,7 +44,7 @@ public class InstallsProfileCommandsTest
         var saved = harness.Installs.Entries.Single(e => e.Id == id);
         Assert.That(saved.LaunchArguments, Is.EqualTo("-popupwindow -screen-width 1920"));
         Assert.That(saved.DisableGraphicsJobs, Is.True);
-        Assert.That(saved.KeepStockBackup, Is.False);
+        Assert.That(saved.KeepStockBackup, Is.True);
         Assert.That(saved.LaunchThroughSteam, Is.True);
         Assert.That(saved.SteamAppId, Is.EqualTo("123"));
         Assert.That(harness.FileSystem.File.ReadAllText(harness.Context.ConfigService.Config.StoragePath), Does.Contain("-screen-width 1920"));
@@ -71,12 +71,12 @@ public class InstallsProfileCommandsTest
     {
         var (harness, id) = WithProfile();
         var exit = await new InstallsSetCommand().RunWithContextAsync(harness.Context,
-            new InstallsSetSettings { Install = "Testing", StockSource = source, KeepStockBackup = "off" });
+            new InstallsSetSettings { Install = "Testing", StockSource = source, KeepStockBackup = "on" });
 
         Assert.That(exit, Is.EqualTo(ExitCode.USAGE_ERROR));
         var profile = harness.Installs.Entries.Single(e => e.Id == id);
         Assert.That(profile.StockSourceFolder, Is.Null);
-        Assert.That(profile.KeepStockBackup, Is.True);
+        Assert.That(profile.KeepStockBackup, Is.False);
     }
 
     [Test]

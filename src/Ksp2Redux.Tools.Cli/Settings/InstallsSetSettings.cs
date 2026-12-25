@@ -56,7 +56,7 @@ public sealed class InstallsSetSettings : InstallsTargetSettings
     public string? SteamAppId { get; init; }
 
     [CommandOption("--keep-stock-backup <ON_OR_OFF>")]
-    [Description("Keep a verified stock backup for offline restoration. Defaults to on.")]
+    [Description("Keep a verified stock backup for offline restoration. Defaults to off.")]
     public string? KeepStockBackup { get; init; }
 
     [CommandOption("--stock-source <FOLDER>")]

@@ -112,7 +112,7 @@ public partial class FullSourcePreparationServiceTest
                 fs.File.Copy(fullPlayer.ArchivePath, At(fs, Install, "uninstall.zip"), false);
             if (seedUserFile)
                 Put(fs, Install, "mods/user.txt", Encoding.UTF8.GetBytes("unknown user bytes retained"));
-            Entry = new Ksp2InstallEntry { ExePath = At(fs, Install, Ksp2Install.KSP2_EXE_NAME), Name = "Fixture" };
+            Entry = new Ksp2InstallEntry { ExePath = At(fs, Install, Ksp2Install.KSP2_EXE_NAME), Name = "Fixture", KeepStockBackup = true };
             var feed = new FeedInfo { Repository = "https://github.com/fixture/release-authority", Filename = "manifest-beta.json" };
             Config = new LauncherConfig { Ksp2Installs = [Entry], Feeds = [feed], ActiveKsp2InstallId = Entry.Id };
             Configuration.SetupGet(service => service.Config).Returns(Config);
