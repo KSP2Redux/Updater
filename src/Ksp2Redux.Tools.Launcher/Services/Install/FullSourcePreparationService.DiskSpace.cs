@@ -1,4 +1,5 @@
 using Ksp2Redux.Tools.Common.Models;
+using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
@@ -12,12 +13,32 @@ public partial class FullSourcePreparationService
 {
     private const long PREPARATION_RESERVE_BYTES = 512L * 1024 * 1024;
 
-    private static long PrepatchWorkingBytes(StockBaselineManifest prepatch, StockBaselineManifest? original)
+    // Budget both sides of each patch while the private input and its output coexist.
+    // A legacy install has not yet revealed its storefront, so allow the largest package.
+    internal long PrepatchWorkingBytes(FullSourceReleaseDescriptor descriptor, StockBaselineManifest prepatch,
+        IEnumerable<StockBaselineManifest> originals, string? distribution = null)
     {
-        long bytes = Math.Max(prepatch.TotalBytes, original?.TotalBytes ?? 0);
-        long entries = Math.Max(prepatch.Files.Count + prepatch.Directories.Count,
-            (original?.Files.Count ?? 0) + (original?.Directories.Count ?? 0));
-        return checked(bytes + 4096L * (entries + 1));
+        var lengths = originals.SelectMany(source => source.Files).GroupBy(file => file.Path, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Max(file => file.Length), StringComparer.OrdinalIgnoreCase);
+        var outputs = prepatch.Files.ToDictionary(file => file.Path, file => file.Length, StringComparer.OrdinalIgnoreCase);
+        var ignored = FileInformation.IgnoreFiles(_fs);
+        return distribution is null ? descriptor.PrepatchResources!.Keys.Max(Estimate) : Estimate(distribution);
+
+        long Estimate(string store)
+        {
+            long bytes = 0;
+            foreach (var operation in ReadPrepatch(descriptor, store).Operations)
+            {
+                string path = StockBaselineManifest.NormalizePath(operation.FileName.Replace('\\', '/'));
+                if (operation.Action == PatchOperation.PatchAction.Remove ||
+                    ignored.Contains(path.Replace('/', _fs.Path.DirectorySeparatorChar)))
+                    continue;
+                long output = outputs.GetValueOrDefault(path);
+                long input = operation.Action == PatchOperation.PatchAction.Patch ? lengths.GetValueOrDefault(path, output) : 0;
+                bytes = checked(bytes + input + output + 8192);
+            }
+            return bytes;
+        }
     }
 
     private long EstimateArchiveSpace(StockBaselineManifest stock) => _os.IsWindows()
@@ -39,9 +60,8 @@ public partial class FullSourcePreparationService
         long archive = entry.KeepStockBackup && !HasReleasedBackup(storage) ? baselines.Min(EstimateArchiveSpace) : 0;
         long transaction = baselines.Min(source => EstimateTransaction(install, storage, source, target, source));
         long packs = prepatch is null ? baselines.Min(RequiredPackBytes) : RequiredPackBytes(prepatch);
-        // The portable Linux path overlays only touched files. Other cold prepatches need a full tree.
-        long working = prepatch is not null && (_os.IsWindows() || prepatch.HasUnixMetadata) && !cached
-            ? PrepatchWorkingBytes(prepatch, baselines.MaxBy(source => source.TotalBytes)) : 0;
+        long working = prepatch is null || cached ? 0
+            : prepatch.HasUnixMetadata ? prepatch.TotalBytes : PrepatchWorkingBytes(descriptor, prepatch, baselines);
         bool shared = SameVolume(stages, install);
         if (!shared)
             DiskSpaceService.Check(_space, stages, checked(working + target.TotalBytes + packs + PREPARATION_RESERVE_BYTES),
@@ -73,9 +93,9 @@ public partial class FullSourcePreparationService
 
     internal long EstimateSharedPeak(string stages, string install, long staged, long archive, long cacheGrowth, long transaction)
     {
-        // Windows retains the packs during application. Unix releases them first. On APFS a
-        // different cache group also requires copying into the installation's own storage.
-        long applyGrowth = _os.IsWindows() ? cacheGrowth : 0;
+        // Release packs are retired after reconstruction. A different APFS group
+        // still requires a second stage in the installation's own storage.
+        long applyGrowth = 0;
         if (_fs is RealFileSystem && _os.IsNativeMacOS() &&
             !StockArchive.CanRenameOnLinux(stages, install, requireSameGroup: true))
             applyGrowth = staged;

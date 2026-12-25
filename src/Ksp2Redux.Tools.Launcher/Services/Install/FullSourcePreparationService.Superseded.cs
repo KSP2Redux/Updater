@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Common.Restoration;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -33,6 +34,43 @@ public partial class FullSourcePreparationService
         {
             // An unverifiable or busy cache remains available for inspection.
         }
+    }
+
+    // Previous launchers kept a full normalized tree. Retire only independently
+    // verified files, even if a damaged sibling made the tree unusable.
+    internal async Task RetireCachedInputsAsync(StockBaselineManifest contract,
+        Action<LogMessage>? log)
+    {
+        string root = BaselineRoot(contract);
+        if (!_fs.Directory.Exists(root))
+            return;
+        try
+        {
+            RequireCacheChild(root, "baselines");
+            foreach (var file in contract.Files)
+            {
+                string path = At(root, file.Path);
+                if (await MatchesAsync(path, file, CancellationToken.None))
+                    _fs.File.Delete(path);
+            }
+            foreach (string relative in contract.Directories.Reverse())
+            {
+                string path = At(root, relative);
+                _paths.ValidateControlledPath(path);
+                if (_fs.Directory.Exists(path) && !_fs.Directory.EnumerateFileSystemEntries(path).Any())
+                    _fs.Directory.Delete(path);
+            }
+            if (!_fs.Directory.EnumerateFileSystemEntries(root).Any())
+            {
+                _fs.Directory.Delete(root);
+                return;
+            }
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // Busy or unverifiable contents stay in place.
+        }
+        log?.Invoke(Loc.Message("Install.PrepatchPreserved", root));
     }
 
     private void DiscardUsedDownloads(string?[] paths, RecipeArtifact artifact)

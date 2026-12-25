@@ -95,13 +95,66 @@ public partial class FullSourcePreparationServiceTest
             prepatchManifest: common.ToJson(), prepatchResources: resources);
         var feed = new ReleaseManifest { SchemaVersion = 3, Channel = CHANNEL, GeneratedAt = DateTime.UtcNow, Patches = [release] };
         var fixture = new Fixture(fs, native.Root, stockRoot, stock, target, artifact, publication, suppliedFeed: feed, suppliedPatch: release);
-        fixture.Os.Setup(service => service.IsWindows()).Returns(false);
+        fixture.Os.Setup(service => service.IsWindows()).Returns(OperatingSystem.IsWindows());
         fixture.Os.Setup(service => service.IsLinux()).Returns(OperatingSystem.IsLinux());
         fixture.Os.Setup(service => service.IsMacOS()).Returns(OperatingSystem.IsMacOS());
         fixture.Os.Setup(service => service.IsNativeMacOS()).Returns(OperatingSystem.IsMacOS());
         fixture.Transport.Setup(service => service.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new TrustedReleaseManifest(fixture.Feed(), "online-https:https://fixture.test/manifest-beta.json"));
         return fixture;
+    }
+
+    [Test, Platform("Win")]
+    public async Task WindowsPrepatchBudgetIgnoresUnchangedBundlesAndCountsPrivatePatchInputs()
+    {
+        using var native = new NativeLinuxFixture("-space-estimate");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        var descriptor = fixture.Patch.FullSource!;
+        var common = ReleaseManifestValidator.GetPrepatchBaseline(descriptor)!;
+        long Budget(StockBaselineManifest source, StockBaselineManifest target) =>
+            fixture.Preparation.PrepatchWorkingBytes(descriptor, target, [source], "Steam");
+        var extra = new StockBaselineFile("StreamingAssets/untouched.bundle", 30L << 30, Digest([0]));
+        StockBaselineManifest Expand(StockBaselineManifest original) =>
+            new(original.BaselineIdentity, original.Provenance, original.Files.Append(extra), original.Directories);
+        long required = Budget(fixture.Stock, common);
+        Assert.That(Budget(Expand(fixture.Stock), Expand(common)), Is.EqualTo(required));
+        var resized = new StockBaselineManifest("resized", "larger executable",
+            fixture.Stock.Files.Select(file => file.Path == Ksp2Install.KSP2_EXE_NAME
+                ? file with { Length = file.Length + 1024 } : file), fixture.Stock.Directories);
+        Assert.That(Budget(resized, common), Is.EqualTo(required + 1024));
+    }
+
+    [TestCase(true), TestCase(false), Platform("Win")]
+    public async Task WindowsPrepatchOverlayUsesVerifiedStockAndReleasesDownloads(bool keepBackup)
+    {
+        using var native = new NativeLinuxFixture("-windows-overlay");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = keepBackup;
+        var fs = fixture.Fs;
+        using var services = (ServiceProvider)Services(fixture);
+        var plan = await SelectedPlan(fixture);
+        string cache = At(fs, fixture.Storage, "full-source-preparation-v1");
+        string downloads = At(fs, cache, "downloads/patches");
+        Put(fs, downloads, "unrelated.keep", [1]);
+        var messages = new ConcurrentQueue<string>();
+        await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(plan, fixture.Install,
+            message => messages.Enqueue(message.English), (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        AssertTree(fs, fixture.Install, fixture.Target);
+        Assert.That(messages, Does.Contain("Checked 1 prepared file. The remaining files can be used directly."));
+        if (keepBackup)
+            Assert.That(messages, Does.Contain("Checking and publishing the recovery ZIP prepared during reconstruction..."));
+        Assert.That(fs.File.Exists(BackupPath(fixture)), Is.EqualTo(keepBackup));
+        if (keepBackup)
+        {
+            fs.File.Delete(At(fs, fixture.Install, WEM));
+            await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(await SelectedPlan(fixture, repair: true),
+                fixture.Install, message => messages.Enqueue(message.English), (_, _) => { }, (_, _) => { }, CancellationToken.None);
+            AssertTree(fs, fixture.Install, fixture.Target);
+        }
+        Assert.That(fs.Directory.GetFiles(downloads), Is.EqualTo(new[] { At(fs, downloads, "unrelated.keep") }));
+        Assert.That(fs.Directory.GetDirectories(cache, "prepatch-*"), Is.Empty);
+        Assert.That(fs.Directory.Exists(At(fs, cache, "baselines")) &&
+            fs.Directory.EnumerateDirectories(At(fs, cache, "baselines")).Any(), Is.False);
     }
 
     [TestCase(true), TestCase(false), Platform("Linux,MacOsX")]

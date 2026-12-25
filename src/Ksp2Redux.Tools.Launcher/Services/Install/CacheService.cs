@@ -47,6 +47,9 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         (ignored.Contains(prefix, StringComparer.OrdinalIgnoreCase) &&
          PathComparer(fs, fs.Path.GetDirectoryName(directory) ?? directory) == StringComparer.OrdinalIgnoreCase);
 
+    internal static bool IsModFolder(IFileSystem fs, string root, string relative) =>
+        ModFolders.Contains(relative, PathComparer(fs, root));
+
     internal static bool IsPlayerSetting(IFileSystem fs, string directory, string relative)
     {
         string path = relative.Replace(fs.Path.DirectorySeparatorChar, '/');

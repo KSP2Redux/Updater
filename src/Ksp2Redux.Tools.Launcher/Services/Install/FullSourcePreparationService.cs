@@ -54,6 +54,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     {
         internal string? PublishedSourceSha256 { get; init; }
         internal ReleaseRecipeSourceOverlay? Overlay { get; init; }
+        internal StockBaselineManifest? CachedOriginal { get; init; }
     }
 
     /// <summary>
@@ -471,10 +472,19 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             }
             throw;
         }
-        if (_os.IsNativeUnix())
+        if (_os.IsNativeUnix() || _os.IsWindows() && ownStage)
         {
-            if (ReleaseManifestValidator.GetPrepatchBaseline(descriptor) is { } prepatch && source == BaselineRoot(prepatch))
-                TryDiscardPreparationTree(source, "baselines", prepatch);
+            if (installed is null && ReleaseManifestValidator.GetPrepatchBaseline(descriptor) is { } prepatch)
+            {
+                if (_os.IsWindows())
+                {
+                    await RetireCachedInputsAsync(prepatch, reportPreparation);
+                    if (selection.CachedOriginal is { } original)
+                        await RetireCachedInputsAsync(original, reportPreparation);
+                }
+                else if (source == BaselineRoot(prepatch))
+                    TryDiscardPreparationTree(source, "baselines", prepatch);
+            }
             DiscardUsedDownloads(downloadedPacks, artifact);
             if (separateBootArtifact && bootEvidencePacks is not null)
                 DiscardUsedDownloads(bootEvidencePacks, bootArtifact);
@@ -896,7 +906,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     private async Task<RecipeSource> SelectVerifiedBaselineAsync(IReadOnlyList<FullSourceBaselineDefinition> definitions,
-        CancellationToken ct, ReleaseRecipeManifest? recipe, IReadOnlySet<string>? retainedTargetPaths, Action<LogMessage>? reportPreparation, Guid? installationId)
+        CancellationToken ct, ReleaseRecipeManifest? recipe, IReadOnlySet<string>? retainedTargetPaths,
+        Action<LogMessage>? reportPreparation, Guid? installationId, IReadOnlySet<string>? prepatchInputs = null)
     {
         var profile = installationId is { } id ? Entry(id) : null;
         InvalidDataException? archiveCoverageFailure = null;
@@ -906,8 +917,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             StockBaselineManifest stock = StockBaselineManifest.FromJson(definition.Manifest);
             // Patch staging needs only the recipe inputs. Stock ownership and backup preparation still use the full tree.
-            var inputs = stockRecipe is null ? stock : ReleaseRecipePipeline.GetRecipeInputContract(stockRecipe, stock, retainedTargetPaths);
-            bool projected = stockRecipe is not null;
+            var inputs = prepatchInputs is not null
+                ? new StockBaselineManifest(stock.BaselineIdentity, stock.Provenance,
+                    stock.Files.Where(file => prepatchInputs.Contains(file.Path)), stock.Directories)
+                : stockRecipe is null ? stock : ReleaseRecipePipeline.GetRecipeInputContract(stockRecipe, stock, retainedTargetPaths);
+            bool projected = stockRecipe is not null || prepatchInputs is not null;
             if (profile?.SelectedStockSourceFolder is { } chosen)
             {
                 string install = InstallRoot(profile);

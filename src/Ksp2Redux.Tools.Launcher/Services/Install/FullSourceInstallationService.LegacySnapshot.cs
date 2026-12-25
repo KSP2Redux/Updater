@@ -9,7 +9,7 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 public partial class FullSourceInstallationService
 {
     // Keep an independent copy until the new transaction has published its ownership.
-    private async Task<(string Path, StockBaselineManifest Manifest)?> SaveLegacySnapshotAsync(
+    private async Task<(string Path, StockBaselineManifest Manifest, List<string> Mods)?> SaveLegacySnapshotAsync(
         Ksp2InstallEntry entry, Func<long, Task>? preflight, Action<LogMessage> log, CancellationToken ct)
     {
         string root = Root(entry);
@@ -26,6 +26,7 @@ public partial class FullSourceInstallationService
             throw new InvalidDataException("The rollback directory cannot be isolated from launcher data.");
         var directories = new List<string>();
         var files = new List<string>();
+        var mods = new List<string>();
         long bytes = 0;
         await Task.Run(() => Collect(root), ct);
         if (preflight is not null)
@@ -65,7 +66,7 @@ public partial class FullSourceInstallationService
                 throw;
             }
         }, ct);
-        return (snapshot, manifest);
+        return (snapshot, manifest, mods);
 
         void Collect(string directory)
         {
@@ -73,8 +74,14 @@ public partial class FullSourceInstallationService
             foreach (string path in _fs.Directory.EnumerateFileSystemEntries(directory))
             {
                 ct.ThrowIfCancellationRequested();
-                _engine.ValidateControlledPath(path);
                 string relative = _fs.Path.GetRelativePath(root, path).Replace(_fs.Path.DirectorySeparatorChar, '/');
+                // Legacy restore preserves these directories. On Linux both mods and Mods can exist.
+                if (CacheService.IsModFolder(_fs, root, relative) && _fs.Directory.Exists(path))
+                {
+                    mods.Add(relative);
+                    continue;
+                }
+                _engine.ValidateControlledPath(path);
                 if (_fs.Directory.Exists(path))
                 {
                     directories.Add(relative);
@@ -113,7 +120,7 @@ public partial class FullSourceInstallationService
     }
 
     private bool RestoreLegacySnapshot(Ksp2InstallEntry entry, string snapshot, StockBaselineManifest manifest,
-        Action<LogMessage> log)
+        IReadOnlyList<string> mods, Action<LogMessage> log)
     {
         try
         {
@@ -144,13 +151,25 @@ public partial class FullSourceInstallationService
             }
             try
             {
+                var moved = new Stack<string>();
                 _fs.Directory.Move(root, failed);
                 try
                 {
+                    foreach (string relative in mods)
+                    {
+                        string source = At(failed, relative);
+                        string destination = At(snapshot, relative);
+                        _engine.ValidateControlledPath(_fs.Path.GetDirectoryName(source)!);
+                        _engine.ValidateControlledPath(_fs.Path.GetDirectoryName(destination)!);
+                        _fs.Directory.Move(source, destination);
+                        moved.Push(relative);
+                    }
                     _fs.Directory.Move(snapshot, root);
                 }
                 catch
                 {
+                    while (moved.TryPop(out string? relative))
+                        _fs.Directory.Move(At(snapshot, relative), At(failed, relative));
                     _fs.Directory.Move(failed, root);
                     throw;
                 }

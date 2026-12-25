@@ -42,12 +42,22 @@ remain separate from production authentication evidence.
 Initial conversion requires verified pristine stock and independently known ownership.
 Legacy Redux upgrades keep one coordinator reservation through preflight, uninstall,
 stock verification, installation and rollback. Preflight checks the recipe's required
-cache files and budgets a cold rebuild if any are missing or damaged. A replacement
-is verified before publication. Unrecognized contents stay in a separate cache folder.
+cache files and budgets a cold rebuild if any are missing or damaged.
+
+On Windows, a cold prepatch copies only the files modified by the embedded patch.
+The recipe reads the verified results from a temporary overlay and reads unchanged
+files directly from stock. The backup can read the same stock tree concurrently.
+Preflight includes both patch inputs and outputs, release packs, the stage and
+the installation transaction. Separate volumes are checked independently.
+Repairs can extract only required inputs from the stock archive. Once a launcher-owned
+stage is reconstructed, the selected downloads and verified baseline cache files
+can be discarded. A subsequent retry may download them again. Unrecognized files,
+unrelated downloads and the configured recovery ZIP are preserved.
 
 Before uninstall, the coordinator copies the old installation to a unique sibling
 directory on the game volume and verifies its contents, including uninstall.zip and
-boot.config. This requires temporary free space for the whole installation. On a
+boot.config. Player mod and script directories stay in place through uninstall
+and move intact during rollback, so their contents need no extra space. On a
 handled failure it reconciles any pending transaction before restoring the copy.
 A committed release or unresolved transaction prevents automatic replacement.
 Files differing from the restored tree stay in a separate directory named in the log.

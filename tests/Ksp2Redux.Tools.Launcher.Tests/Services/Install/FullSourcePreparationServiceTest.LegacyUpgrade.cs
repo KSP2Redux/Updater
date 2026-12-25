@@ -114,7 +114,8 @@ public partial class FullSourcePreparationServiceTest
         var fixture = Create();
         PutLegacyBackup(fixture);
         string zip = BackupHash(fixture);
-        const string added = "mods/added-during-upgrade.txt";
+        const string added = "added-during-upgrade.txt";
+        const string mod = "mods/added-during-upgrade.txt";
         const string boot = "KSP2_x64_Data/boot.config";
         Put(fixture.Fs, fixture.Install, boot, "custom settings"u8.ToArray());
         Put(fixture.Fs, fixture.Install, BUNDLE, "converted bytes"u8.ToArray());
@@ -131,6 +132,7 @@ public partial class FullSourcePreparationServiceTest
             fixture.Fs.File.Delete(BackupPath(fixture));
             fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, boot));
             Put(fixture.Fs, fixture.Install, added, "new file"u8.ToArray());
+            Put(fixture.Fs, fixture.Install, mod, "new mod"u8.ToArray());
             if (fault == "uninstall")
                 throw new IOException("Interrupted uninstall");
             CopyTree(fixture.Fs, fixture.StockRoot, fixture.Install, fixture.Stock);
@@ -156,6 +158,7 @@ public partial class FullSourcePreparationServiceTest
         string saved = fixture.Fs.Directory.GetDirectories(fixture.Root, ".redux-rollback-*-failed").Single();
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, saved, added)), Is.EqualTo("new file"));
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, saved, "mods/user.txt")), Is.False);
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, mod)), Is.EqualTo("new mod"));
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, boot)), Is.EqualTo("custom settings"));
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo("converted bytes"));
     }

@@ -73,6 +73,22 @@ public partial class FullSourcePreparationServiceTest
     }
 
     [Test]
+    public async Task RetiringAnOlderCacheReclaimsVerifiedFilesBesideUnknownOrChangedFiles()
+    {
+        var fixture = Create();
+        var fs = fixture.Fs;
+        string cache = At(fs, fixture.Storage, $"full-source-preparation-v1/baselines/{Digest(fixture.Stock.ToJson())}");
+        CopyTree(fs, fixture.StockRoot, cache, fixture.Stock);
+        string changed = fixture.Stock.Files.First().Path;
+        Put(fs, cache, changed, [123]);
+        Put(fs, cache, "private.txt", [12]);
+        await fixture.Preparation.RetireCachedInputsAsync(fixture.Stock, null);
+        Assert.That(fs.File.ReadAllBytes(At(fs, cache, changed)), Is.EqualTo(new byte[] { 123 }));
+        Assert.That(fs.File.ReadAllBytes(At(fs, cache, "private.txt")), Is.EqualTo(new byte[] { 12 }));
+        Assert.That(fs.Directory.GetFiles(cache, "*", SearchOption.AllDirectories), Has.Length.EqualTo(2));
+    }
+
+    [Test]
     public void WindowsPrepatchSweepRetiresOnlyByteVerifiedOrphans()
     {
         Fixture fixture = Create();

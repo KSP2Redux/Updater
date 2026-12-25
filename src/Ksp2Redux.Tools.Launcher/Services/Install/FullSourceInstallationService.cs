@@ -357,7 +357,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         {
             if (snapshot is { } saved)
             {
-                if (await Task.Run(() => RestoreLegacySnapshot(entry, saved.Path, saved.Manifest, log)) &&
+                if (await Task.Run(() => RestoreLegacySnapshot(entry, saved.Path, saved.Manifest, saved.Mods, log)) &&
                     entry.LastInstalledVersion != previousVersion)
                 {
                     entry.LastInstalledVersion = previousVersion;
