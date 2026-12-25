@@ -19,7 +19,7 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 public class PrepatchOriginalContractTest
 {
     [Test]
-    public void EmbeddedSteamOriginalHashes_DeriveTheCompleteOriginalContractWithoutClaimingPrepatchedBytesAsStock()
+    public async Task EmbeddedSteamOriginalHashes_UseTheMatchingAdmittedSourceWithoutCreatingACache()
     {
         var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         var resources = new Dictionary<string, string>();
@@ -82,5 +82,16 @@ public class PrepatchOriginalContractTest
         Assert.That(derived.Files.Any(file => file.Path == "prepatched.nodelete"), Is.False);
         Assert.That(derived.Files.Single(file => file.Path == "KSP2_x64.exe").Sha256,
             Is.EqualTo(originals["KSP2_x64.exe"].Sha256));
+
+        // The stock-admission step already verified the tree against this contract.
+        // Source selection only needs the pinned metadata. The working-copy step checks the bytes.
+        const string admittedRoot = @"C:\game";
+        var admission = new FullSourceStockPreparation(stock, admittedRoot, stock, [], []);
+        var (selected, distribution) = await service.SelectPrepatchOriginalAsync(descriptor, prepatch, admission,
+            CancellationToken.None);
+        Assert.That(selected.Root, Is.EqualTo(admittedRoot));
+        Assert.That(selected.Contract, Is.SameAs(stock));
+        Assert.That(distribution, Is.EqualTo("Steam"));
+        config.Verify(value => value.GetLocalStorageDirectory(), Times.Never);
     }
 }

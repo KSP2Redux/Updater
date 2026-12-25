@@ -56,9 +56,7 @@ public sealed class InstallCommand : ReduxCommand<InstallSettings>
         var install = context.InstallService.Ksp2;
         if (install is not { IsValid: true })
         {
-            return context.Output.Fail(
-                ExitCode.INSTALL_NOT_FOUND,
-                $"'{entry.Name}' does not point at a valid KSP2 install: {entry.ExePath}");
+            return context.FailInvalidInstall(entry);
         }
 
         var outcome = hasPatchFile
@@ -154,7 +152,7 @@ public sealed class InstallCommand : ReduxCommand<InstallSettings>
         }
 
         context.Output.Heading($"Planning {CliContext.FormatVersion(install.GameVersion)} -> {CliContext.FormatVersion(target)} on channel {channel}.");
-        return new Planned(feed.GetPatchListToVersion(install.GameVersion, target), target);
+        return new Planned(feed.GetPatchListToVersion(install.GameVersion, target, install.HasManagedCatalog), target);
     }
 
     // Only reached on a terminal, where erroring out over a missing argument the user can simply be

@@ -12,6 +12,19 @@ public class BundleRecipeTest
     private const int BLOCK_SIZE = 128 * 1024;
 
     /// <summary>
+    /// Legacy literal blocks must decode exactly to the advertised length.
+    /// </summary>
+    [Test]
+    public void Lz4BlockRequiresExactDecodedLength()
+    {
+        byte[] expected = Enumerable.Range(0, 4096).Select(index => (byte)index).ToArray();
+        byte[] packed = LZ4Codec.Encode32HC(expected, 0, expected.Length);
+        Assert.That(UnityFsBundle.DecodeLz4(packed, expected.Length), Is.EqualTo(expected));
+        Assert.Throws<InvalidDataException>(() => UnityFsBundle.DecodeLz4(packed, expected.Length + 1));
+        Assert.Throws<InvalidDataException>(() => UnityFsBundle.DecodeLz4(packed[..^1], expected.Length));
+    }
+
+    /// <summary>
     /// Held release pins bind the exact native handle and digest while preserving exact output.
     /// </summary>
     /// <param name="fault">The pin fault, or none for successful reconstruction.</param>
@@ -26,7 +39,7 @@ public class BundleRecipeTest
         using var third = new MemoryStream(fixture.Sources[2]);
         using var differentHandle = new MemoryStream(fixture.Sources[0]);
         using var payload = new MemoryStream(fixture.Payload);
-        using var output = new MemoryStream();
+        using var output = new ProbeStream([]);
         var pins = new Dictionary<Stream, string>
         {
             [fault == "handle" ? differentHandle : first] = fault == "digest" ? new string('0', 64) : fixture.Recipe.Sources[0].Sha256,
@@ -35,12 +48,16 @@ public class BundleRecipeTest
         };
         if (fault != "none")
         {
-            Assert.Throws<InvalidDataException>(() => fixture.Recipe.ReconstructPinned([first, second, third], payload, output, pins));
+            Assert.Throws<InvalidDataException>(() => fixture.Recipe.ReconstructForStage([first, second, third], payload, output, pins));
             Assert.That(output.Length, Is.Zero);
             return;
         }
-        fixture.Recipe.ReconstructPinned([first, second, third], payload, output, pins);
-        Assert.That(output.ToArray(), Is.EqualTo(fixture.Expected));
+        fixture.Recipe.ReconstructForStage([first, second, third], payload, output, pins);
+        Assert.That(output.ReadCalls, Is.Zero, "The stage owner performs the readback after closing the output.");
+        output.Position = 0;
+        byte[] actual = new byte[output.Length];
+        output.ReadExactly(actual);
+        Assert.That(actual, Is.EqualTo(fixture.Expected));
     }
 
 

@@ -3,6 +3,7 @@ using System.IO.Abstractions;
 using System.Text.Json;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
+using Ksp2Redux.Tools.Launcher.Services.Game;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
@@ -47,6 +48,8 @@ internal sealed class CliCommandHarness
 
     public Mock<IWineRuntimeService> Wine { get; } = new();
 
+    public Mock<IGameProcessService> GameProcesses { get; } = new();
+
     public Mock<IDiskSpaceService> DiskSpace { get; } = new();
 
     public Mock<INewsProviderService> News { get; } = new();
@@ -54,6 +57,7 @@ internal sealed class CliCommandHarness
     public Mock<IGameDataFolderService> GameDataFolder { get; } = new();
 
     public Mock<IInstallPlanService> InstallPlan { get; } = new();
+    public IZipFileService? LegacyArchive { get; init; }
 
     public Mock<IModuleDefinitionService> Modules { get; } = new();
 
@@ -100,7 +104,17 @@ internal sealed class CliCommandHarness
         services.AddSingleton<IKsp2InstallService, Ksp2InstallService>();
         services.AddSingleton<IKsp2GameUninstallService, Ksp2GameUninstallService>();
         services.AddSingleton<IReleasesFeedService, ReleasesFeedService>();
-        services.AddSingleton(InstallPlan.Object);
+        if (LegacyArchive is null)
+        {
+            services.AddSingleton(InstallPlan.Object);
+        }
+        else
+        {
+            services.AddSingleton(LegacyArchive);
+            services.AddSingleton<ICacheService, CacheService>();
+            services.AddSingleton<IPatchDownloadService, PatchDownloadService>();
+            services.AddSingleton<IInstallPlanService, InstallPlanService>();
+        }
         services.AddSingleton(Mock.Of<IKsp2DetectorService>());
         services.AddSingleton(Mock.Of<IAssemblyService>());
         services.AddSingleton(GameDataFolder.Object);
@@ -109,6 +123,7 @@ internal sealed class CliCommandHarness
         services.AddSingleton(OperatingSystem.Object);
         services.AddSingleton(DiskSpace.Object);
         services.AddSingleton(Wine.Object);
+        services.AddSingleton(GameProcesses.Object);
         services.AddSingleton(Steam.Object);
         services.AddSingleton(Downloader.Object);
         if (_fullSource is not null)

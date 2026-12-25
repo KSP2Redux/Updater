@@ -36,4 +36,7 @@ public interface ILauncherConfigService
     /// </summary>
     /// <returns>The absolute storage path.</returns>
     string GetLocalStorageDirectory();
+
+    /// <summary>Get the pre-migration Steam path only while it still points at the same installation.</summary>
+    string? GetPreviousSteamExePath(Ksp2InstallEntry entry);
 }

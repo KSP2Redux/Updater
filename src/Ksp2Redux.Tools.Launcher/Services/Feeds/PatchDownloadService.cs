@@ -100,7 +100,8 @@ public sealed class PatchDownloadService(
         {
             string legacyUrl = request.Patch.Url!;
             var source = InferLegacySource(legacyUrl, selectedSource);
-            if (selectedSource == PatchDownloadSource.R2 &&
+            if (request.HasRecipeMirror is null &&
+                selectedSource == PatchDownloadSource.R2 &&
                 source == PatchDownloadSource.GitHub &&
                 !string.IsNullOrWhiteSpace(request.Feed.R2ManifestUrl))
             {
@@ -116,7 +117,7 @@ public sealed class PatchDownloadService(
                 patchHash,
                 $"patch:{patchHash}",
                 source,
-                false,
+                request.HasRecipeMirror == true,
                 transferLimit,
                 stagingSpace,
                 aggregate,
@@ -440,9 +441,7 @@ public sealed class PatchDownloadService(
                 // what stands in the way. Once the part would not fit even with none, waiting would never end.
                 if (available.Value < required)
                 {
-                    throw Loc.Message("Install.Disk.Download.NotEnough",
-                            InstallPlanService.FormatBytes(required), InstallPlanService.FormatBytes(available.Value))
-                        .ToException(message => new InsufficientDiskSpaceException(message, path, required, available.Value));
+                    throw DiskSpaceService.NotEnough(path, required, available.Value, "Install.Disk.Download");
                 }
                 await Task.Delay(500, ct);
             }

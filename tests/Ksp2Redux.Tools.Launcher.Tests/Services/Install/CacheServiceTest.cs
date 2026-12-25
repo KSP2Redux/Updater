@@ -1,7 +1,10 @@
 using System.IO.Compression;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Services.Install;
+using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Moq;
+using Testably.Abstractions;
 using Testably.Abstractions.Testing;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
@@ -107,6 +110,7 @@ public class CacheServiceTest
         damaged.Setup(s => s.Read(It.IsAny<byte[]>(), It.IsAny<int>(), It.IsAny<int>()))
             .Throws(new InvalidDataException("CRC mismatch"));
         var entry = new Mock<Ksp2Redux.Tools.Common.Wrappers.IZipArchiveEntry>();
+        entry.SetupGet(e => e.FullName).Returns("KSP2_x64.exe");
         entry.Setup(e => e.Open()).Returns(damaged.Object);
         var archive = new Mock<Ksp2Redux.Tools.Common.Wrappers.IZipArchive>();
         archive.SetupGet(a => a.Entries).Returns([entry.Object]);
@@ -147,6 +151,416 @@ public class CacheServiceTest
             Assert.That(fs.File.ReadAllText(liveConfig), Is.EqualTo("live"));
             Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.False);
         });
+    }
+
+    [TestCase(@"UninstallTemp\Redux\Config\settings.json")]
+    [TestCase(@"C:\Games\Ksp2\UninstallTemp\Redux\Config\settings.json")]
+    [TestCase("./UninstallTemp/Redux/Config/settings.json")]
+    [TestCase(@"Redux\..\uninstalltemp/Redux/Config/settings.json")]
+    [TestCase("UninstallTemp./Redux/Config/settings.json")]
+    [TestCase("GameData./Mods/KSP1/part.cfg")]
+    [TestCase(@"Redux\config.json\not-a-preference")]
+    [TestCase("disabled_plugins.cfg/")]
+    public void RecursivelyRestoreCache_ArchiveCannotOverwriteParkedSettings(string path)
+    {
+        var (service, fs, zip) = MakeService();
+        string config = fs.Path.Combine(InstallDir, "Redux", "Config");
+        string preference = fs.Path.Combine(config, "settings.json");
+        fs.Directory.CreateDirectory(config);
+        fs.File.WriteAllText(preference, "current");
+        fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
+        var entry = new Mock<IZipArchiveEntry>();
+        entry.SetupGet(item => item.FullName).Returns(path);
+        entry.Setup(item => item.Open()).Returns(Stream.Null);
+        var archive = new Mock<IZipArchive>();
+        archive.SetupGet(a => a.Entries).Returns(new[] { entry.Object });
+        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(archive.Object);
+
+        Assert.Throws<InvalidDataException>(() => service.RecursivelyRestoreCache(InstallDir, keepConfig: true));
+        Assert.That(fs.File.ReadAllText(preference), Is.EqualTo("current"));
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.False);
+    }
+
+    [Test]
+    public void RecursivelyRestoreCache_MigrationPreservesDeletedSettingsDirectory()
+    {
+        var (service, fs, zip) = MakeService();
+        string config = fs.Path.Combine(InstallDir, "Redux", "Config");
+        RestoreArchivedSettings(fs, zip);
+
+        service.RecursivelyRestoreCache(InstallDir, keepConfig: true);
+
+        Assert.That(fs.Directory.Exists(config), Is.False);
+        Assert.That(fs.File.Exists(fs.Path.Combine(InstallDir, "uninstall.zip")), Is.False);
+    }
+
+    [Test]
+    public void RecursivelyRestoreCache_InterruptedRestoreKeepsSettingsAcrossRetry(
+        [Values] bool repatch, [Values] bool reset, [Values] bool interruptRecovery)
+    {
+        var (service, fs, zip) = MakeService();
+        string config = fs.Path.Combine(InstallDir, "Redux", "Config");
+        string preference = fs.Path.Combine(config, "settings.json");
+        string[] settings = [@"Redux\config.json", "disabled_plugins.cfg", "feature_defaults.cfg"];
+        if (!reset)
+        {
+            fs.Directory.CreateDirectory(config);
+            fs.File.WriteAllText(preference, "current");
+            foreach (string setting in settings)
+                fs.File.WriteAllText(fs.Path.Combine(InstallDir, setting), "current " + setting);
+        }
+        RestoreArchivedSettings(fs, zip, interrupt: true);
+
+        // A second failure prevents the restore from replacing the settings extracted from the ZIP.
+        using (interruptRecovery ? fs.Intercept.Deleting(FileSystemTypes.Directory,
+                   _ => throw new IOException("Interrupted during recovery."), "Config") : null)
+        {
+            Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(InstallDir, repatch, keepConfig: !repatch));
+        }
+        if (interruptRecovery)
+            Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.True);
+        else
+            AssertCurrentSettings();
+
+        // A new launcher has only the on-disk state. A rollback uses the same repatch route.
+        var retry = new CacheService(fs, zip.Object, Mock.Of<IInstallationStateService>());
+        retry.RecursivelyRestoreCache(InstallDir, isForRepatch: true);
+
+        AssertCurrentSettings();
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.False);
+        Assert.That(fs.File.Exists(fs.Path.Combine(InstallDir, "uninstall.zip")), Is.True);
+
+        void AssertCurrentSettings()
+        {
+            Assert.That(fs.Directory.Exists(config), Is.EqualTo(!reset));
+            if (!reset)
+                Assert.That(fs.File.ReadAllText(preference), Is.EqualTo("current"));
+            Assert.That(fs.File.Exists(fs.Path.Combine(config, "deleted.json")), Is.False);
+            foreach (string setting in settings)
+            {
+                string path = fs.Path.Combine(InstallDir, setting);
+                Assert.That(fs.File.Exists(path), Is.EqualTo(!reset), setting);
+                if (!reset)
+                    Assert.That(fs.File.ReadAllText(path), Is.EqualTo("current " + setting));
+            }
+        }
+    }
+
+    private static void RestoreArchivedSettings(MockFileSystem fs, Mock<IZipFileService> zip, bool interrupt = false)
+    {
+        string config = fs.Path.Combine(InstallDir, "Redux", "Config");
+        fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
+        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+        zip.Setup(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), InstallDir, true)).Callback(() =>
+        {
+            fs.Directory.CreateDirectory(config);
+            fs.File.WriteAllText(fs.Path.Combine(config, "settings.json"), "archived");
+            fs.File.WriteAllText(fs.Path.Combine(config, "deleted.json"), "archived");
+            fs.File.WriteAllText(fs.Path.Combine(InstallDir, "Redux", "config.json"), "archived");
+            fs.File.WriteAllText(fs.Path.Combine(InstallDir, "disabled_plugins.cfg"), "archived");
+            fs.File.WriteAllText(fs.Path.Combine(InstallDir, "feature_defaults.cfg"), "archived");
+            if (interrupt)
+            {
+                interrupt = false;
+                throw new IOException("Interrupted after extracting settings.");
+            }
+        });
+    }
+
+    [Test]
+    public void LegacyRestore_PreservesRootPreferencesWithoutCreatingRedux()
+    {
+        var (service, fs, zip) = MakeService();
+        string disabled = fs.Path.Combine(InstallDir, "disabled_plugins.cfg");
+        string features = fs.Path.Combine(InstallDir, "feature_defaults.cfg");
+        fs.File.WriteAllText(disabled, "plugin");
+        fs.File.WriteAllText(features, "feature");
+        fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
+        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+
+        service.RecursivelyRestoreCache(InstallDir, keepConfig: true);
+
+        Assert.That(fs.File.ReadAllText(disabled), Is.EqualTo("plugin"));
+        Assert.That(fs.File.ReadAllText(features), Is.EqualTo("feature"));
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "Redux")), Is.False);
+    }
+
+    [Test]
+    public void InterruptedLegacyRestore_RecoversCorePreferencesAndDeletedFeatures()
+    {
+        var (service, fs, zip) = MakeService();
+        TestHelpers.InterruptLegacyRestore(fs, zip, InstallDir);
+        string temp = fs.Path.Combine(InstallDir, "UninstallTemp");
+        string config = fs.Path.Combine(InstallDir, "Redux", "config.json");
+        string disabled = fs.Path.Combine(InstallDir, "disabled_plugins.cfg");
+        string features = fs.Path.Combine(InstallDir, "feature_defaults.cfg");
+        fs.File.WriteAllText(fs.Path.Combine(temp, "Redux", "config.json"), "current");
+        fs.File.WriteAllText(fs.Path.Combine(temp, "disabled_plugins.cfg"), "plugin");
+        fs.Directory.CreateDirectory(fs.Path.Combine(temp, "Missing", "feature_defaults.cfg"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(InstallDir, "Redux"));
+        fs.File.WriteAllText(config, "stale");
+        fs.File.WriteAllText(disabled, "stale");
+        fs.File.WriteAllText(features, "stale");
+
+        CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir);
+        service.RecursivelyRestoreCache(InstallDir, keepConfig: true);
+
+        Assert.That(fs.File.ReadAllText(config), Is.EqualTo("current"));
+        Assert.That(fs.File.ReadAllText(disabled), Is.EqualTo("plugin"));
+        Assert.That(fs.File.Exists(features), Is.False);
+        Assert.That(fs.Directory.Exists(temp), Is.False);
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    [TestCase(false, false, "GameData/Mods")]
+    [TestCase(true, false, "GameData/Mods")]
+    [TestCase(true, true, "KSP2_x64_Data/Mods")]
+    [TestCase(true, false, "KSP2_x64_Data/Mods")]
+    [TestCase(false, false, "scripts")]
+    [TestCase(true, false, "scripts")]
+    [TestCase(true, true, "scripts")]
+    [TestCase(true, false, "Scripts", IncludePlatform = "Win")]
+    [Platform("Win,Linux,MacOsX")]
+    public void LegacyRestore_PreservesCurrentMods(bool staleArchive, bool removed, string relative = "Mods")
+    {
+        var fs = new RealFileSystem();
+        var zip = new ZipFileService(fs);
+        var cache = new CacheService(fs, zip, new InstallationStateService(fs, zip));
+        string root = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-mods-{Guid.NewGuid():N}");
+        string archive = fs.Path.Combine(root, "uninstall.zip");
+        string mods = fs.Path.Combine(root, relative);
+        string current = fs.Path.Combine(mods, "current.txt");
+        string added = fs.Path.Combine(mods, "new.txt");
+        string deleted = fs.Path.Combine(mods, "removed.txt");
+        fs.Directory.CreateDirectory(root);
+        try
+        {
+            fs.File.WriteAllText(fs.Path.Combine(root, "game.txt"), "stock");
+            cache.RecursivelyCreateCache(root);
+            if (staleArchive)
+            {
+                // Older launchers included KSP1 imports and Lua scripts in uninstall.zip.
+                using var stream = fs.File.Open(archive, FileMode.Open, FileAccess.ReadWrite);
+                using var update = zip.NewArchive(stream, ZipArchiveMode.Update, true);
+                using (var writer = new StreamWriter(update.CreateEntry(fs.Path.Combine(relative, "current.txt")).Open()))
+                    writer.Write("old");
+                using (var writer = new StreamWriter(update.CreateEntry(relative + "/removed.txt").Open()))
+                    writer.Write("deleted");
+            }
+            if (!removed)
+            {
+                fs.Directory.CreateDirectory(mods);
+                fs.File.WriteAllText(current, "current");
+                fs.File.WriteAllText(added, "new");
+            }
+            cache.RecursivelyRestoreCache(root, isForRepatch: true);
+            CheckMods();
+            cache.RecursivelyRestoreCache(root, keepConfig: true);
+            CheckMods();
+
+            cache.RecursivelyCreateCache(root);
+            using var fresh = zip.OpenRead(archive);
+            Assert.That(fresh.Entries.Select(e => e.FullName), Is.EquivalentTo(new[] { "game.txt" }));
+
+            void CheckMods()
+            {
+                Assert.That(fs.Directory.Exists(mods), Is.EqualTo(!removed));
+                if (!removed)
+                {
+                    Assert.That(fs.DirectoryInfo.New(fs.Path.GetDirectoryName(mods)!).EnumerateDirectories().Select(item => item.Name),
+                        Does.Contain(fs.Path.GetFileName(relative)));
+                    Assert.That(fs.File.ReadAllText(current), Is.EqualTo("current"));
+                    Assert.That(fs.File.ReadAllText(added), Is.EqualTo("new"));
+                }
+                Assert.That(fs.File.Exists(deleted), Is.False);
+                Assert.That(fs.Directory.Exists(fs.Path.Combine(root, "UninstallTemp")), Is.False);
+            }
+        }
+        finally
+        {
+            fs.Directory.Delete(root, true);
+        }
+    }
+
+    [TestCase("mods", false)]
+    [TestCase("Mods", true)]
+    [TestCase("GameData/Mods", false)]
+    [TestCase("KSP2_x64_Data/Mods", true)]
+    [Platform("MacOsX")]
+    public void MacInterruptedLegacyRestore_RespectsTheVolumeAndPreservesThePlayersModFolder(string folder, bool removed)
+    {
+        using var native = new NativeLinuxFixture("-interrupted-mods");
+        var fs = native.FileSystem;
+        string root = native.Root;
+        var zip = new ZipFileService(fs);
+        var cache = new CacheService(fs, zip, new InstallationStateService(fs, zip));
+        string archive = fs.Path.Combine(root, "uninstall.zip");
+        string temp = fs.Path.Combine(root, "UninstallTemp");
+        string missing = fs.Path.Combine(temp, "Missing");
+        fs.File.WriteAllText(fs.Path.Combine(root, "KSP2_x64.exe"), "stock");
+        fs.Directory.CreateDirectory(fs.Path.Combine(root, "KSP2_x64_Data/Managed"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(root, "KSP2_x64_Data/StreamingAssets"));
+        fs.File.WriteAllText(fs.Path.Combine(root, "KSP2_x64_Data/Managed/Assembly-CSharp.dll"), "assembly");
+        cache.RecursivelyCreateCache(root);
+        bool insensitive = fs.File.Exists(fs.Path.Combine(root, "UNINSTALL.ZIP"));
+        string actual = insensitive ? folder.Replace("Mods", "MODS", StringComparison.Ordinal) : folder;
+        string archived = insensitive && folder == "mods" ? "Mods" : folder;
+        using (var stream = fs.File.Open(archive, FileMode.Open, FileAccess.ReadWrite))
+        using (var update = zip.NewArchive(stream, ZipArchiveMode.Update, true))
+        using (var writer = new StreamWriter(update.CreateEntry(archived + "/old.cfg").Open()))
+            writer.Write("stale");
+
+        fs.File.Delete(fs.Path.Combine(root, "KSP2_x64.exe"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(missing, "Redux/Config"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(root, archived));
+        fs.File.WriteAllText(fs.Path.Combine(root, archived, "old.cfg"), "partly extracted");
+        fs.Directory.CreateDirectory(fs.Path.Combine(removed ? missing : temp, actual));
+        if (!removed)
+            fs.File.WriteAllText(fs.Path.Combine(temp, actual, "current.cfg"), "keep");
+
+        CacheService.PrepareInterruptedRestore(fs, zip, root);
+        cache.RecursivelyRestoreCache(root, keepConfig: true);
+
+        Assert.That(fs.Directory.Exists(temp), Is.False);
+        Assert.That(fs.File.Exists(fs.Path.Combine(root, archived, "old.cfg")), Is.False);
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(root, actual)), Is.EqualTo(!removed));
+        if (removed)
+            return;
+        Assert.That(fs.File.ReadAllText(fs.Path.Combine(root, actual, "current.cfg")), Is.EqualTo("keep"));
+        string parent = fs.Path.GetDirectoryName(fs.Path.Combine(root, actual))!;
+        Assert.That(fs.DirectoryInfo.New(parent).GetDirectories().Select(item => item.Name), Does.Contain(fs.Path.GetFileName(actual)));
+        cache.RecursivelyCreateCache(root);
+        using var fresh = zip.OpenRead(archive);
+        Assert.That(fresh.Entries.Any(entry => entry.FullName.EndsWith(".cfg", StringComparison.Ordinal)), Is.False);
+    }
+
+    [TestCase(false, "Mods")]
+    [TestCase(true, "Mods")]
+    [TestCase(false, "GameData/Mods")]
+    [TestCase(true, "KSP2_x64_Data/Mods")]
+    [TestCase(false, "scripts")]
+    [TestCase(true, "scripts")]
+    public void InterruptedLegacyRestore_RecoversOnlyExpectedModStaging(bool removed, string relative)
+    {
+        var (cache, fs, zip) = MakeService();
+        TestHelpers.InterruptLegacyRestore(fs, zip, InstallDir);
+        string missing = fs.Path.Combine(InstallDir, "UninstallTemp", "Missing");
+        string parked = fs.Path.Combine(InstallDir, "UninstallTemp", relative);
+        string live = fs.Path.Combine(InstallDir, relative);
+        fs.Directory.CreateDirectory(missing);
+        fs.Directory.CreateDirectory(live);
+        fs.File.WriteAllText(fs.Path.Combine(live, "current.txt"), "old");
+        if (removed)
+            fs.Directory.CreateDirectory(fs.Path.Combine(missing, relative.ToLowerInvariant()));
+        else
+        {
+            fs.Directory.CreateDirectory(parked);
+            fs.File.WriteAllText(fs.Path.Combine(parked, "current.txt"), "current");
+        }
+
+        // A staged mod folder has no purpose if the ZIP lacks mods. Never discard unrelated files.
+        Assert.Throws<InvalidDataException>(() => CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir));
+        using (var stream = fs.File.Open(fs.Path.Combine(InstallDir, "uninstall.zip"), FileMode.Open, FileAccess.ReadWrite))
+        using (var update = new ZipFileService(fs).NewArchive(stream, ZipArchiveMode.Update, true))
+        using (var writer = new StreamWriter(update.CreateEntry(relative + "/current.txt").Open()))
+            writer.Write("old");
+
+        if (relative == "scripts")
+        {
+            string other = fs.Path.Combine(InstallDir, "UninstallTemp", "Redux", "scripts");
+            fs.Directory.CreateDirectory(other);
+            Assert.Throws<InvalidDataException>(() => CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir));
+            fs.Directory.Delete(other);
+        }
+        CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir);
+        using (fs.Intercept.Deleting(FileSystemTypes.Directory, _ => throw new IOException("Locked mods."), fs.Path.GetFileName(relative)))
+            Assert.Throws<IOException>(() => cache.RecursivelyRestoreCache(InstallDir, keepConfig: true));
+        Assert.That(CacheService.InterruptedRestoreRoot(fs, fs.Path.Combine(InstallDir, "KSP2_x64.exe")), Is.EqualTo(InstallDir));
+        CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir);
+        cache.RecursivelyRestoreCache(InstallDir, keepConfig: true);
+        Assert.That(fs.Directory.Exists(live), Is.EqualTo(!removed));
+        if (!removed)
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(live, "current.txt")), Is.EqualTo("current"));
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.False);
+    }
+
+    [TestCase("Redux/linked", true)]
+    [TestCase("Redux/linked", false)]
+    [TestCase("Redux/user.txt", true)]
+    [TestCase("Redux/user.txt", false)]
+    [TestCase("uninstall.zip", true)]
+    [TestCase("uninstall.zip", false)]
+    [TestCase("UninstallTemp", false)]
+    [TestCase("KSP2_x64_Data/StreamingAssets", false)]
+    [TestCase("KSP2_x64_Data/StreamingAssets/ReduxSDK", false)]
+    [TestCase("mods", false)]
+    [TestCase("Mods", false)]
+    [TestCase("GameData/Mods", false)]
+    [TestCase("KSP2_x64_Data/Mods", false)]
+    [TestCase("scripts", false)]
+    [TestCase("Redux/scripts", false)]
+    [TestCase("KSP2_x64_Data/StreamingAssets/user", false)]
+    [Platform("Win,Linux,MacOsX")]
+    public void LegacyCache_RejectsLinksBeforeChangingFiles(string path, bool create)
+    {
+        var fs = new RealFileSystem();
+        var zip = new ZipFileService(fs);
+        var service = new CacheService(fs, zip, new InstallationStateService(fs, zip));
+        string root = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-legacy-links-{Guid.NewGuid():N}");
+        string install = fs.Path.Combine(root, "game");
+        string outside = fs.Path.Combine(root, "outside");
+        string user = fs.Path.Combine(outside, "user.txt");
+        string game = fs.Path.Combine(install, "game.txt");
+        string archive = fs.Path.Combine(install, "uninstall.zip");
+        try
+        {
+            fs.Directory.CreateDirectory(install);
+            fs.Directory.CreateDirectory(outside);
+            fs.File.WriteAllText(user, "user");
+            fs.File.WriteAllText(game, "stock");
+            service.RecursivelyCreateCache(install);
+            byte[] backup = fs.File.ReadAllBytes(archive);
+            fs.File.WriteAllText(game, "patched");
+            string link = fs.Path.Combine(install, path);
+            fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(link)!);
+            if (path == "uninstall.zip")
+            {
+                string target = fs.Path.Combine(outside, "backup.zip");
+                fs.File.Move(archive, target);
+                fs.File.CreateSymbolicLink(archive, target);
+            }
+            else if (path == "Redux/user.txt")
+                fs.File.CreateSymbolicLink(link, user);
+            else
+                fs.Directory.CreateSymbolicLink(link, outside);
+
+            if (path is "mods" or "Mods" or "GameData/Mods" or "KSP2_x64_Data/Mods" or "scripts" or "KSP2_x64_Data/StreamingAssets/user")
+            {
+                // An ordinary snapshot skips these links. Only a ZIP targeting one must be blocked.
+                service.RecursivelyCreateCache(install);
+                service.RecursivelyRestoreCache(install, true);
+                using (var stream = fs.File.Open(archive, FileMode.Open, FileAccess.ReadWrite))
+                using (var update = zip.NewArchive(stream, ZipArchiveMode.Update, true))
+                using (var writer = new StreamWriter(update.CreateEntry(path + "/user.txt").Open()))
+                    writer.Write("archived");
+                backup = fs.File.ReadAllBytes(archive);
+            }
+            if (create)
+                Assert.Throws<IOException>(() => service.RecursivelyCreateCache(install));
+            else
+                Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(install, true));
+
+            Assert.That(fs.File.ReadAllText(game), Is.EqualTo("patched"));
+            Assert.That(fs.File.ReadAllText(user), Is.EqualTo("user"));
+            Assert.That(fs.File.ReadAllBytes(archive), Is.EqualTo(backup));
+            Assert.That(fs.File.GetAttributes(link).HasFlag(FileAttributes.ReparsePoint), Is.True);
+        }
+        finally
+        {
+            fs.Directory.Delete(root, true);
+        }
     }
 
     [Test]

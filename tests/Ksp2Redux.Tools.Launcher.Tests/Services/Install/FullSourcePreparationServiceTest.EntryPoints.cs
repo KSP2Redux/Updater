@@ -18,6 +18,7 @@ using Ksp2Redux.Tools.Launcher.Services.Steam;
 using Ksp2Redux.Tools.Launcher.ViewModels.Home;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using Spectre.Console.Testing;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
@@ -153,12 +154,15 @@ public partial class FullSourcePreparationServiceTest
         Fixture fixture = Create();
         AddUnavailableFeed(fixture);
         using var output = new StringWriter();
-        var context = new CliContext(Services(fixture), new CliOutput(output, isJson: true));
+        var progress = new TestConsole();
+        var context = new CliContext(Services(fixture),
+            new CliOutput(output, true, CliCapabilities.Detect(ColorMode.Always, isJson: true, isVerbose: false), null, progress));
         Assert.That(await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
         {
             Operation = "apply", Release = RELEASE_ID, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
         }), Is.Zero, output.ToString());
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+        Assert.That(progress.Output, Does.Contain("Preparing local game files").And.Contain("packs are ready"));
     }
 
     /// <summary>
@@ -247,7 +251,10 @@ public partial class FullSourcePreparationServiceTest
         services.AddSingleton<IInstallationStateService, InstallationStateService>();
         services.AddSingleton<IKsp2InstallService, Ksp2InstallService>();
         services.AddSingleton<IInstallPlanService, InstallPlanService>();
-        services.AddSingleton<ICacheService>(new Mock<ICacheService>(MockBehavior.Strict).Object);
+        var cache = new Mock<ICacheService>(MockBehavior.Strict);
+        cache.SetupGet(service => service.IgnoredDirectories).Returns(new CacheService(fixture.Fs,
+            new ZipFileService(fixture.Fs), Mock.Of<IInstallationStateService>()).IgnoredDirectories);
+        services.AddSingleton(cache.Object);
         services.AddSingleton<IPatchDownloadService>(fixture.Downloads);
         services.AddSingleton<IGameProcessService>(Mock.Of<IGameProcessService>());
         var modules = new Mock<IModuleDefinitionService>();
@@ -287,6 +294,14 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
         var descriptor = fixture.Patch.FullSource! with { ReleaseId = "fixture-release-three", Version = "2.0.0.1.201" };
         fixture.Patch = fixture.Patch with { Version = descriptor.Version, FullSource = descriptor };
+        fixture.Requests.Clear();
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
+            {
+                Operation = "repair", Release = descriptor.ReleaseId, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
+            }));
+        Assert.That(failure!.Message, Does.Contain("exact installed release"));
+        Assert.That(fixture.Requests, Is.Empty);
         Assert.That(await new UpdateCommand().RunWithContextAsync(context, new UpdateSettings
         {
             Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
@@ -341,8 +356,98 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fixture.Fs.File.ReadAllBytes(At(fixture.Fs, fixture.Install, "uninstall.zip")), Is.EqualTo(archive));
     }
 
+    [Test]
+    public async Task PublicChannel_StartingTheGuiAfterCliInstallPreservesTheChosenSnapshot()
+    {
+        Fixture fixture = Create();
+        var prepared = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+        await fixture.Coordinator().ApplyAsync(fixture.Entry.Id, prepared,
+            await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
+        var installs = Services(fixture).GetRequiredService<IKsp2InstallService>();
+        installs.TryLoadKsp2Install();
+        installs.AutoSwitchToStableIfPending(stableHasReleases: true);
+        Assert.That(installs.ActiveEntry!.ReleaseChannel, Is.EqualTo(CHANNEL));
+    }
+
+    private static async Task<HomeTabViewModel> OpenHomeAsync(Fixture fixture, IServiceProvider? services = null)
+    {
+        services ??= Services(fixture);
+        var installs = services.GetRequiredService<IKsp2InstallService>();
+        installs.TryLoadKsp2Install();
+        var feed = new ManifestReleasesFeed(fixture.Transport.Object, Mock.Of<ILogService>(), fixture.Storage, fixture.Config.Feeds[0]);
+        await feed.UpdateManifest();
+        services.GetRequiredService<IReleasesFeedService>().Add(feed);
+        return new HomeTabViewModel(installs, fixture.Configuration.Object, services.GetRequiredService<IReleasesFeedService>(),
+            services.GetRequiredService<IInstallPlanService>(), Mock.Of<IUpdateService>(), fixture.Os.Object,
+            Mock.Of<IMessageBoxService>(), services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
+            Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), services.GetRequiredService<IGameProcessService>(),
+            services.GetRequiredService<IInstallationStateService>());
+    }
+
+    [AvaloniaTest]
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task PublicChannel_OfflineStartOrChangingProfilesKeepsTheInstalledBuild(bool offline)
+    {
+        Fixture fixture = Create();
+        var prepared = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+        await fixture.Coordinator().ApplyAsync(fixture.Entry.Id, prepared,
+            await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
+        var services = Services(fixture);
+        var installs = services.GetRequiredService<IKsp2InstallService>();
+        if (offline)
+        {
+            fixture.Transport.Setup(provider => provider.GetManifest(It.IsAny<FeedInfo>()))
+                .ThrowsAsync(new HttpRequestException("No route to the mirror."));
+        }
+        else
+        {
+            var other = installs.AddInstall(At(fixture.Fs, fixture.StockRoot, Ksp2Install.KSP2_EXE_NAME), "Other");
+            installs.SetActiveInstall(other.Id);
+            fixture.Patch = fixture.Patch with { Version = "2.0.0.1.199", FullSource = null, Url = "https://fixture.test/old.patch" };
+        }
+
+        var home = await OpenHomeAsync(fixture, services);
+        if (!offline)
+        {
+            home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+            installs.SetActiveInstall(fixture.Entry.Id);
+            Dispatcher.UIThread.RunJobs();
+        }
+        home.RefreshMainButtonState();
+        Assert.That(home.SelectedVersion?.Channel, Is.EqualTo("installed"));
+        Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Launch));
+        Assert.That(home.MainButtonEnabled, Is.True);
+    }
+
+    [AvaloniaTest]
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task PublicChannel_HomeKeepsTheInstalledSnapshotUntilDowngradeIsSelected(bool staleRecipe)
+    {
+        Fixture fixture = Create();
+        var prepared = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+        await fixture.Coordinator().ApplyAsync(fixture.Entry.Id, prepared,
+            await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
+        const string previous = "2.0.0.1.199";
+        fixture.Patch = fixture.Patch with
+        {
+            Version = previous,
+            Url = staleRecipe ? null : "https://fixture.test/previous.patch",
+            FullSource = staleRecipe ? fixture.Patch.FullSource! with { ReleaseId = "previous", Version = previous } : null
+        };
+
+        var home = await OpenHomeAsync(fixture);
+        home.RefreshMainButtonState();
+        Assert.That(home.SelectedVersion?.Channel, Is.EqualTo("installed"));
+        Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Launch));
+        home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+        home.RefreshMainButtonState();
+        Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Update));
+    }
+
     /// <summary>
-    /// Home offers Update rather than Launch for another full-source identity sharing the installed version.
+    /// Home offers Update for another full-source identity sharing the installed version.
     /// </summary>
     /// <returns>The verification task.</returns>
     [AvaloniaTest]
@@ -353,18 +458,8 @@ public partial class FullSourcePreparationServiceTest
         await fixture.Coordinator().ApplyAsync(fixture.Entry.Id, prepared,
             await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
         fixture.Patch = fixture.Patch with { FullSource = fixture.Patch.FullSource! with { ReleaseId = "fixture-same-version-transition" } };
-        IServiceProvider services = Services(fixture);
-        var installs = services.GetRequiredService<IKsp2InstallService>();
-        installs.TryLoadKsp2Install();
-        var feed = new ManifestReleasesFeed(fixture.Transport.Object, Mock.Of<ILogService>(), fixture.Storage, fixture.Config.Feeds[0]);
-        await feed.UpdateManifest();
-        services.GetRequiredService<IReleasesFeedService>().Add(feed);
-        var home = new HomeTabViewModel(installs, fixture.Configuration.Object, services.GetRequiredService<IReleasesFeedService>(),
-            services.GetRequiredService<IInstallPlanService>(), Mock.Of<IUpdateService>(), fixture.Os.Object,
-            Mock.Of<IMessageBoxService>(), services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
-            Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), services.GetRequiredService<IGameProcessService>(),
-            services.GetRequiredService<IInstallationStateService>());
-        home.SelectedVersion = new GameVersionViewModel(feed.GetAllVersions().Single());
+        var home = await OpenHomeAsync(fixture);
+        Assert.That(home.SelectedVersion?.Channel, Is.EqualTo(CHANNEL));
         home.RefreshMainButtonState();
         Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Update));
         Assert.That(home.MainButtonEnabled, Is.True);
@@ -397,9 +492,19 @@ public partial class FullSourcePreparationServiceTest
             Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), services.GetRequiredService<IGameProcessService>(),
             services.GetRequiredService<IInstallationStateService>());
         home.SelectedVersion = new GameVersionViewModel(feed.GetAllVersions().Single());
+        var phases = new List<InstallPhaseProgress>();
+        home.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(home.InstallPhase) && home.InstallPhase is { } phase)
+                phases.Add(phase);
+        };
         await home.InstallRedux();
         Dispatcher.UIThread.RunJobs();
         Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.Version, Is.EqualTo(VERSION), string.Join("\n", home.InstallLogEntries.Select(entry => entry.Text)));
+        int targetFiles = fixture.Target.Files.Count;
+        Assert.That(phases.Any(phase => phase.Caption.StartsWith("Building game files", StringComparison.Ordinal) &&
+            phase.Completed == targetFiles && phase.Total == targetFiles), Is.True);
+        Assert.That(home.HasInstallPhase, Is.False);
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
     }
 

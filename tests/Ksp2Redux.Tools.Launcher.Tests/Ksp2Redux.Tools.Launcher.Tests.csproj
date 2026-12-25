@@ -56,4 +56,13 @@
                         Visible="false" />
     </ItemGroup>
 
+    <ItemGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+      <EmbeddedResource Include="..\Ksp2Redux.Tools.Launcher.Tests.MockGame\bin\$(Configuration)\net11.0\MockGame"
+                        LogicalName="Ksp2Redux.Tools.Launcher.Tests.MockGame.AppHost" />
+      <EmbeddedResource Include="..\Ksp2Redux.Tools.Launcher.Tests.MockGame\bin\$(Configuration)\net11.0\MockGame.runtimeconfig.json"
+                        LogicalName="Ksp2Redux.Tools.Launcher.Tests.MockGame.RuntimeConfig" />
+      <EmbeddedResource Include="..\Ksp2Redux.Tools.Launcher.Tests.MockGame\bin\$(Configuration)\net11.0\MockGame.deps.json"
+                        LogicalName="Ksp2Redux.Tools.Launcher.Tests.MockGame.Dependencies" />
+    </ItemGroup>
+
 </Project>

@@ -3,6 +3,7 @@ using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Install;
 using Moq;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Cli;
@@ -67,6 +68,45 @@ public class UpdateCommandTest
         Assert.That(exit, Is.EqualTo(ExitCode.SUCCESS));
         Assert.That(harness.Json.GetProperty("updated").GetBoolean(), Is.False);
         harness.InstallPlan.Verify(InstallCommandTest.Apply, Times.Never);
+    }
+
+    [TestCase(false, false, "beta")]
+    [TestCase(true, false, "beta")]
+    [TestCase(false, true, "beta")]
+    [TestCase(false, false, "stable")]
+    [TestCase(true, false, "stable")]
+    [TestCase(false, true, "stable")]
+    public async Task ManagedSnapshot_OnlyExplicitInstallCanSelectAnOlderRelease(bool staleRecipe, bool explicitInstall, string preferred)
+    {
+        var coordinator = new Mock<IFullSourceInstallationService>();
+        coordinator.Setup(c => c.HasCatalog(GAME)).Returns(true);
+        coordinator.Setup(c => c.GetPublishedIdentity(It.IsAny<Guid>())).Returns(
+            new FullSourceReleaseIdentity("current", "beta", "0.2.9.0.110201", new string('A', 64), "fixture"));
+        var harness = new CliCommandHarness(coordinator.Object);
+        var entry = harness.Installs.AddInstall(harness.CreateGame(GAME), "Managed");
+        entry.ReleaseChannel = preferred;
+        var older = Patch("0.2.9.0.109473", null);
+        if (staleRecipe)
+            older = older with { FullSource = new FullSourceReleaseDescriptor("previous", preferred, older.Version,
+                [], new string('B', 64), "https://fixture.test/release.json", "https://mirror.test/release.json", [], 1) };
+        harness.FeedProvider.Setup(p => p.GetManifest(It.IsAny<FeedInfo>())).ReturnsAsync(new ReleaseManifest
+        {
+            Channel = entry.ReleaseChannel, SchemaVersion = staleRecipe ? 3 : 2,
+            GeneratedAt = DateTime.UtcNow, Patches = [older]
+        });
+
+        if (explicitInstall)
+        {
+            var settings = new InstallSettings { Version = older.Version, IsDryRun = true };
+            Assert.That(await new InstallCommand().RunWithContextAsync(harness.Context, settings), Is.Zero);
+            Assert.That(harness.Json.GetProperty("to").GetString(), Is.EqualTo(older.Version));
+        }
+        else
+        {
+            int result = await new UpdateCommand().RunWithContextAsync(harness.Context, new UpdateSettings());
+            Assert.That(result, Is.EqualTo(ExitCode.FEED_UNAVAILABLE));
+            harness.InstallPlan.Verify(InstallCommandTest.Apply, Times.Never);
+        }
     }
 
     [Test]

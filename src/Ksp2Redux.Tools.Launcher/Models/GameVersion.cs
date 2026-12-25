@@ -12,7 +12,7 @@ public class GameVersion : IEquatable<GameVersion>
     public string? Label { get; set; }
 
     /// <summary>
-    /// Read version data VersionID class constants in Assembly-CSharp.dll
+    /// Read version data from the game assembly's VersionID constants.
     /// </summary>
     public static GameVersion FromVersionIDType(TypeDefinition versionType, bool isRedux)
     {
@@ -23,11 +23,10 @@ public class GameVersion : IEquatable<GameVersion>
 
         string GetRequiredFieldValueAsString(string fieldName)
         {
-            var field = versionType.Fields.FirstOrDefault(f => f.Name == fieldName);
-            if (field?.Constant is not { } value)
-                throw new InvalidOperationException($"VersionID field '{fieldName}' is missing or null.");
+            var field = versionType.Fields.SingleOrDefault(f => f.Name == fieldName);
+            if (field?.Constant is not string text)
+                throw new InvalidOperationException($"VersionID field '{fieldName}' is missing or not a string constant.");
 
-            var text = value.ToString();
             if (string.IsNullOrWhiteSpace(text))
                 throw new InvalidOperationException($"VersionID field '{fieldName}' is empty.");
 

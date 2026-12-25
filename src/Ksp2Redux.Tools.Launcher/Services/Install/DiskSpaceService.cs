@@ -1,4 +1,6 @@
 using System.IO.Abstractions;
+using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
@@ -13,6 +15,32 @@ public interface IDiskSpaceService
 
 public class DiskSpaceService(IFileSystem fileSystem) : IDiskSpaceService
 {
+    internal static void Check(IDiskSpaceService space, string path, long requiredBytes, string purpose,
+        Action<LogMessage>? log = null, bool requireKnown = true)
+    {
+        var loc = LocalizationService.Default;
+        string required = DiskCapacity.Format(requiredBytes);
+        long? availableBytes = space.GetAvailableFreeSpace(path);
+        if (availableBytes is null)
+        {
+            if (requireKnown)
+                throw loc.Message("Install.Disk.RequiredUnknown", path, required)
+                    .ToException(message => new IOException(message));
+            log?.Invoke(loc.Message("Install.Disk.EstimateUnknown", path, required));
+            return;
+        }
+
+        string available = DiskCapacity.Format(availableBytes.Value);
+        log?.Invoke(loc.Message("Install.Disk.Estimate", path, required, available));
+        if (availableBytes.Value < requiredBytes)
+            throw NotEnough(path, requiredBytes, availableBytes.Value, purpose);
+    }
+
+    internal static InsufficientDiskSpaceException NotEnough(string path, long required, long available, string purpose) =>
+        LocalizationService.Default.Message($"{purpose}.NotEnough", DiskCapacity.Format(required), DiskCapacity.Format(available),
+                DiskCapacity.Format(required - available))
+            .ToException(message => new InsufficientDiskSpaceException(message, path, required, available));
+
     public long? GetAvailableFreeSpace(string path)
     {
         try

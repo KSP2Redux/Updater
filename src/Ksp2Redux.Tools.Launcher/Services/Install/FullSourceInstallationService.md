@@ -1,10 +1,12 @@
 # Full-source launcher coordination, version 1
 
-`FullSourceInstallationService` is the production Windows coordinator shared by the
+`FullSourceInstallationService` is the production coordinator shared by the
 GUI install-plan service, Settings uninstall, CLI `full-source`, startup inspection
 and launch guards. Both normal containers register it. Legacy mutation remains guarded.
 This moves installation coordination forward. It does not complete Omnipatching or
 enable unauthenticated local release installation.
+
+Each installation defaults to keeping its verified stock ZIP. Turning retention off takes effect on the next successful Omni install or update. The launcher records the archive policy in the operation, keeps the old ZIP through rollback, and removes only the previously verified ZIP after commit. Repair and updates can use a verified stock folder selected by the user or a separate Steam download when their inputs are missing. Re-enabling retention on an installation without a ZIP requires verified originals to build a new one.
 
 New operations use the canonical engine's version-two changed-file staging policy.
 The complete prepared target is still verified. New Windows operations copy only
@@ -28,18 +30,50 @@ ownership. Source file hashes and a local catalog checksum are not authenticatio
 The production `FullSourcePreparationService` now uses configured HTTPS/GitHub authority metadata
 and reconstructs exact packs against publisher-curated stock definitions. Details and authentication
 limitations are in `Documentation/Omnipatching/LAUNCHER-PREPARATION.md` in the game checkout.
+Windows game recipes with embedded prepatches use the same packages and byte contracts on Windows
+and Linux. On Linux the coordinator records existing POSIX permissions in the stock and installation
+contracts after verifying the publisher's bytes. Retained directories such as a player's Redux folder
+keep their validated modes. Repair recreates missing files and directories with their last published
+modes. New files and directories get owner-only permissions.
+The publisher's target digest still identifies the release in the feed and launcher.
 Local JSON, arbitrary ZIPs and catalog digests never supply release authority. Coordinator fixtures
 remain separate from production authentication evidence.
 
 Initial conversion requires verified pristine stock and independently known ownership.
-Legacy Redux upgrades run the existing uninstall followed by stock verification and
-a fresh install under one coordinator reservation. Complete canonical archives remain
+Legacy Redux upgrades keep one coordinator reservation through preflight, uninstall,
+stock verification, installation and rollback. Preflight checks the recipe's required
+cache files and budgets a cold rebuild if any are missing or damaged.
+
+On Windows, a cold prepatch copies only the files modified by the embedded patch.
+The recipe reads the verified results from a temporary overlay and reads unchanged
+files directly from stock. The backup can read the same stock tree concurrently.
+Preflight includes both patch inputs and outputs, release packs, the stage and
+the installation transaction. Separate volumes are checked independently.
+Repairs can extract only required inputs from the stock archive. Once a launcher-owned
+stage is reconstructed, the selected downloads and verified baseline cache files
+can be discarded. A subsequent retry may download them again. Unrecognized files,
+unrelated downloads and the configured recovery ZIP are preserved.
+
+Before uninstall, the coordinator copies the old installation to a unique sibling
+directory on the game volume and verifies its contents, including uninstall.zip and
+boot.config. Player mod and script directories stay in place through uninstall
+and move intact during rollback, so their contents need no extra space. On a
+handled failure it reconciles any pending transaction before restoring the copy.
+A committed release or unresolved transaction prevents automatic replacement.
+Files differing from the restored tree stay in a separate directory named in the log.
+A process or power loss may leave the sibling copy for manual recovery.
+
+Complete canonical archives remain
 eligible for adoption. See [the backup contract](FullSourceInstallationService.Backup.md).
 The trusted stock contract includes StreamingAssets and empty directories. boot.config is in no contract.
 
 ## Authority, storage and bounds
 
 The only recovery identities are entries already configured in `LauncherConfig`.
+Linux Steam detection and legacy profile migration resolve Steam's own `~/.steam/steam` and
+`~/.steam/root` links when the app manifest and executable agree. This preserves the profile
+identity and leaves links inside the library subject to the usual path checks. Profiles with
+existing coordinator storage or an active transaction retain their configured paths.
 Roots must be canonical local paths and match their configured executable. Duplicate or
 overlapping configured roots fail. Serialized roots never redirect recovery. No active
 marker, journal or engine `plan.json` is consulted to discover installation authority.
@@ -79,13 +113,12 @@ before publication. A conflicting head or operation file is not overwritten.
 A nontruncating exclusive coordinator lease covers preparation, engine calls, recovery,
 publication and launcher-managed startup. It excludes other coordinator instances for
 the same configured ID and launcher storage. The engine additionally takes its installation
-lease. GUI and CLI launch acquire the coordinator lease before the actual native or Steam
+lease. On Windows and Linux, GUI and CLI launch acquire the coordinator lease before the native or Steam
 handoff, including before a catalog exists, and hold it until the intended game is detected,
 the handoff fails, waiting is cancelled or the existing startup timeout expires. Native
 Windows direct startup uses 30 seconds, Steam and legacy Wine use 120 seconds. A game-session
 exit wait does not retain the lease. Unrelated configured roots have independent leases.
-Catalog-free legacy POSIX launch returns no full-source lease and retains its old path.
-Cataloged POSIX full-source launch and installation remain unsupported.
+Hosts without a full-source adapter can still launch legacy installations without a catalog.
 
 Owned-file verification is synchronous and accepts the caller's cancellation token.
 GUI launch performs lease acquisition on a worker task, keeps its existing Cancel action
@@ -202,6 +235,8 @@ Uninstall restores and verifies the original stock generation. The coordinator m
 the pinned stock ZIP beside the game and retires its active catalog last, so the folder
 can launch stock or accept a legacy patch. The same profile, root and stock contract
 reuse that ZIP and the verified directory exclusions on the next full-source install.
+Selecting a legacy stable or snapshot release downloads its stock-based patch chain first, restores stock, then runs the legacy installer. When the Omni ZIP is absent, the launcher verifies a matching stock folder or offers to download one through Steam. The launcher checks space for the legacy uninstall snapshot before removing Omni. The legacy prepatch then creates that snapshot. If the switch stops after stock restoration, select the same release again to finish.
+
 If the process stops after moving the ZIP, `full-source recover` can complete the handoff.
 
 Ordinary update rejects changed or absent owned files. Explicit repair observes bytes
@@ -356,7 +391,7 @@ Configured online release preparation and recipe/pack fetching are now implement
 Independent storefront/offline authentication, whole-game publication, POSIX native transaction, durable directory flush,
 mount/metadata policy and genuine Linux/macOS launcher-host validation remain required.
 New full-source operations explicitly reject unsupported hosts. Catalog-free legacy
-Linux/macOS paths keep their existing behavior, including Wine support on macOS.
+launch on macOS keeps its existing Wine support.
 
 New Windows operations use changed-only source/engine staging and retire verified
 terminal payloads. Preparation-cache retention, peak stock-restoration staging,

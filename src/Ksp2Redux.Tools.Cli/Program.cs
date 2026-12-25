@@ -1,3 +1,4 @@
+using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.Reflection;
 using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
@@ -64,7 +65,7 @@ public static class Program
                     installs.AddCommand<InstallsShowCommand>("show")
                         .WithDescription("Show every setting of a KSP2 install profile.");
                     installs.AddCommand<InstallsSetCommand>("set")
-                        .WithDescription("Change a KSP2 install's path, launch arguments, graphics jobs or Steam launch.")
+                        .WithDescription("Change a KSP2 install's path, launch settings, stock backup or recovery folder.")
                         .WithExample("installs", "set", "Testing", "--args=\"-popupwindow\"", "--graphics-jobs", "off");
                     installs.AddCommand<InstallsDeleteCommand>("delete")
                         .WithDescription("Delete a KSP2 install's game files from disk and remove its profile.");
@@ -213,7 +214,11 @@ public static class Program
             return ExitCode.USAGE_ERROR;
         }
 
-        return await app.RunAsync(normalized);
+        int result = await app.RunAsync(normalized);
+        var profile = RecipePerformance.Snapshot();
+        if (profile.Count != 0)
+            Console.Error.WriteLine($"Install I/O profile {System.Text.Json.JsonSerializer.Serialize(profile)}");
+        return result;
     }
 
     // CommandLineParser answered to a help verb, so it keeps working here rather than turning into

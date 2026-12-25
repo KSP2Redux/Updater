@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using System.IO.Abstractions;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Ksp2Redux.Tools.Launcher.Localization;
@@ -50,7 +51,7 @@ public interface IWineRuntimeService
     /// <summary>
     /// Builds the process that starts KSP2 inside the runtime.
     /// </summary>
-    /// <param name="arguments">Game arguments, split on spaces. Quoting is not supported.</param>
+    /// <param name="arguments">The profile's game arguments, using the same quoting as a direct launch.</param>
     ProcessStartInfo CreateLaunchInfo(WineRuntime runtime, string exePath, string workingDirectory, string? arguments);
 
     /// <summary>
@@ -184,29 +185,36 @@ public class WineRuntimeService(
             UseShellExecute = false
         };
 
+        // Let .NET parse the profile exactly as it does for direct launches. Only the paths
+        // supplied by the launcher need escaping. No user text becomes part of a shell script.
         if (runtime.Kind == WineRuntimeKind.CrossOver)
-        {
-            startInfo.ArgumentList.Add("--bottle");
-            startInfo.ArgumentList.Add(CROSSOVER_BOTTLE);
-            startInfo.ArgumentList.Add("--workdir");
-            startInfo.ArgumentList.Add(workingDirectory);
-            startInfo.ArgumentList.Add("--");
-        }
+            startInfo.Arguments = $"--bottle {CROSSOVER_BOTTLE} --workdir {QuotePath(workingDirectory)} -- ";
         else
-        {
             ApplyBundledEnvironment(startInfo, runtime);
-        }
 
-        startInfo.ArgumentList.Add(exePath);
+        startInfo.Arguments += QuotePath(exePath);
         if (!string.IsNullOrWhiteSpace(arguments))
-        {
-            foreach (var argument in arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                startInfo.ArgumentList.Add(argument);
-            }
-        }
-
+            startInfo.Arguments += " " + arguments;
         return startInfo;
+    }
+
+    // ProcessStartInfo.Arguments treats backslashes literally except before a double quote.
+    // Double those runs, including the one before the closing quote, and escape embedded quotes.
+    private static string QuotePath(string path)
+    {
+        var quoted = new StringBuilder(path.Length + 2).Append('"');
+        int slashes = 0;
+        foreach (char c in path)
+        {
+            if (c == '\\')
+            {
+                slashes++;
+                continue;
+            }
+            quoted.Append('\\', c == '"' ? slashes * 2 + 1 : slashes).Append(c);
+            slashes = 0;
+        }
+        return quoted.Append('\\', slashes * 2).Append('"').ToString();
     }
 
     public bool IsRosettaInstalled() => fileSystem.File.Exists(ROSETTA_MARKER);

@@ -8,6 +8,7 @@ using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -327,6 +328,47 @@ public class LegacyInstallationBoundaryTest
         AssertUnchanged(fileSystem, before);
     }
 
+    [TestCase("KSP2 Redux.app", true)]
+    [TestCase("KSP2 Redux.app", false)]
+    [TestCase("Renamed.APP", false)]
+    public async Task BundledMacCliCannotChangeMembersOfTheSignedLauncher(string app, bool update)
+    {
+        var harness = new CliCommandHarness();
+        harness.OperatingSystem.Setup(os => os.IsMacOS()).Returns(true);
+        string folder = $@"C:\Applications\{app}\Contents\MacOS";
+        harness.FileSystem.Directory.CreateDirectory(folder);
+        string executable = harness.FileSystem.Path.Combine(folder, "redux-launcher-cli");
+        string previous = executable + SelfUpdateCommand.SUPERSEDED_SUFFIX;
+        harness.Environment.ProcessPath = executable;
+        harness.FileSystem.File.WriteAllText(executable, "bundled CLI");
+        harness.FileSystem.File.WriteAllText(previous, "unrelated sibling");
+        // A refusal must happen before trying to construct a network release client.
+        harness.Context.ConfigService.Config.LauncherRepo = "invalid";
+
+        int exit = update
+            ? await new SelfUpdateCommand().RunWithContextAsync(harness.Context, new SelfUpdateSettings { AssumeYes = true })
+            : await new SelfUninstallCommand().RunWithContextAsync(harness.Context, new SelfUninstallSettings { AssumeYes = true });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.SELF_UPDATE_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("KSP2 Redux.app"));
+        Assert.That(harness.FileSystem.File.ReadAllText(executable), Is.EqualTo("bundled CLI"));
+        Assert.That(harness.FileSystem.File.ReadAllText(previous), Is.EqualTo("unrelated sibling"));
+    }
+
+    [Test]
+    public async Task StandaloneMacCliCanRemoveItsOwnBinary()
+    {
+        var harness = new CliCommandHarness();
+        harness.OperatingSystem.Setup(os => os.IsMacOS()).Returns(true);
+        string executable = @"C:\Tools\redux-launcher-cli";
+        harness.Environment.ProcessPath = executable;
+        harness.FileSystem.Directory.CreateDirectory(@"C:\Tools");
+        harness.FileSystem.File.WriteAllText(executable, "CLI");
+        int exit = await new SelfUninstallCommand().RunWithContextAsync(harness.Context, new SelfUninstallSettings { AssumeYes = true });
+        Assert.That(exit, Is.EqualTo(ExitCode.SUCCESS));
+        Assert.That(harness.FileSystem.File.Exists(executable), Is.False);
+    }
+
     /// <summary>
     /// Self-update checks every configured identity while preserving superseded binaries.
     /// </summary>
@@ -351,6 +393,69 @@ public class LegacyInstallationBoundaryTest
         Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("unfinished"));
         Assert.That(harness.FileSystem.File.ReadAllText(superseded), Is.EqualTo("previous executable"));
         Assert.That(harness.FileSystem.File.ReadAllText(marker), Is.Empty);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CliSelfUpdateRechecksAfterStagingAndLeavesExistingFilesAlone(bool pending)
+    {
+        var service = new Mock<IFullSourceInstallationService>();
+        var harness = new CliCommandHarness(service.Object);
+        harness.OperatingSystem.Setup(os => os.IsWindows()).Returns(true);
+        harness.Installs.AddInstall(harness.CreateGame(INSTALL_ROOT));
+        var fs = harness.FileSystem;
+        const string folder = @"C:\Tools";
+        const string executable = folder + @"\redux-cli-x64.exe";
+        const string previous = executable + SelfUpdateCommand.SUPERSEDED_SUFFIX;
+        const string other = executable + ".new";
+        fs.Directory.CreateDirectory(folder);
+        fs.File.WriteAllText(executable, "current");
+        fs.File.WriteAllText(previous, "earlier");
+        fs.File.WriteAllText(other, "unrelated");
+        string marker = fs.Path.Combine(INSTALL_ROOT, MARKER);
+        service.Setup(s => s.EnsureReady(INSTALL_ROOT)).Callback(() =>
+        {
+            if (pending && fs.Directory.GetFiles(folder).Length > 3)
+                fs.File.WriteAllText(marker, "interrupted game update");
+        });
+
+        Task ReplaceAsync() => SelfUpdateCommand.ReplaceAsync(harness.Context, executable, "updated"u8.ToArray());
+        if (pending)
+        {
+            await Assert.ThrowsAsync<IOException>(ReplaceAsync);
+            Assert.That(fs.File.ReadAllText(marker), Is.EqualTo("interrupted game update"));
+        }
+        else
+        {
+            await ReplaceAsync();
+        }
+        Assert.That(fs.File.ReadAllText(executable), Is.EqualTo(pending ? "current" : "updated"));
+        Assert.That(fs.File.ReadAllText(previous), Is.EqualTo(pending ? "earlier" : "current"));
+        Assert.That(fs.File.ReadAllText(other), Is.EqualTo("unrelated"));
+        Assert.That(fs.Directory.GetFiles(folder), Has.Length.EqualTo(3));
+    }
+
+    [TestCase("dotnet", false)]
+    [TestCase("dotnet.exe", false)]
+    [TestCase("DOTNET.EXE", true)]
+    public async Task CliSelfManagementLeavesTheSharedDotnetHostIntact(string name, bool update)
+    {
+        var harness = new CliCommandHarness();
+        harness.OperatingSystem.Setup(os => os.IsLinux()).Returns(true);
+        var fs = harness.FileSystem;
+        fs.Directory.CreateDirectory(@"C:\Tools");
+        string host = fs.Path.Combine(@"C:\Tools", name);
+        fs.File.WriteAllText(host, "shared runtime");
+        harness.Environment.ProcessPath = host;
+        int exit = update
+            ? await new SelfUpdateCommand().RunWithContextAsync(harness.Context,
+                new SelfUpdateSettings { AssumeYes = true }, new CancellationToken(true))
+            : await new SelfUninstallCommand().RunWithContextAsync(harness.Context,
+                new SelfUninstallSettings { AssumeYes = true });
+
+        Assert.That(fs.File.ReadAllText(host), Is.EqualTo("shared runtime"));
+        Assert.That(exit, Is.EqualTo(ExitCode.SELF_UPDATE_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("dotnet"));
     }
 
     /// <summary>
@@ -640,6 +745,90 @@ public class LegacyInstallationBoundaryTest
 
         Assert.That(error!.Message, Does.Contain(inconsistent ? "disagree" : "claims a full stock backup"));
         AssertUnchanged(fileSystem, before);
+    }
+
+    [Test]
+    [Platform("Win,Linux")]
+    public async Task InterruptedLegacyRestore_NativeSnapshotRestoresTheGameOnlyAtItsConfiguredRoot()
+    {
+        var fs = new RealFileSystem();
+        var zip = new ZipFileService(fs);
+        var state = new InstallationStateService(fs, zip);
+        var cache = new CacheService(fs, zip, state);
+        string temp = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-interrupted-{Guid.NewGuid():N}");
+        string root = fs.Path.Combine(temp, "game");
+        string storage = fs.Path.Combine(temp, "storage");
+        var entry = new Ksp2InstallEntry { ExePath = fs.Path.Combine(root, Ksp2Install.KSP2_EXE_NAME) };
+        var config = new LauncherConfig { Ksp2Installs = [entry], ActiveKsp2InstallId = entry.Id };
+        var configuration = Mock.Of<ILauncherConfigService>(s => s.Config == config && s.GetLocalStorageDirectory() == storage);
+        var environment = new MockEnvironmentProvider { ProcessPath = fs.Path.Combine(temp, "launcher.exe") };
+        var disk = Mock.Of<IDiskSpaceService>(s => s.GetAvailableFreeSpace(It.IsAny<string>()) == long.MaxValue);
+        var downloads = new PatchDownloadService(fs, Mock.Of<IManifestReleasesFeedProviderService>(), Mock.Of<ILogService>(), disk);
+        var service = new InstallPlanService(fs, cache, environment, Mock.Of<IAssemblyService>(),
+            Mock.Of<IModuleDefinitionService>(), zip, disk, downloads, configuration, state);
+        fs.Directory.CreateDirectory(storage);
+        try
+        {
+            string managed = fs.Path.Combine(root, "KSP2_x64_Data", "Managed");
+            string streaming = fs.Path.Combine(root, "KSP2_x64_Data", "StreamingAssets");
+            fs.Directory.CreateDirectory(managed);
+            fs.Directory.CreateDirectory(streaming);
+            fs.File.WriteAllText(entry.ExePath, "original");
+            fs.File.WriteAllText(fs.Path.Combine(managed, "Assembly-CSharp.dll"), "original code");
+            cache.RecursivelyCreateCache(root);
+            string parked = fs.Path.Combine(root, "UninstallTemp", "Redux", "Config");
+            fs.Directory.CreateDirectory(parked);
+            fs.File.WriteAllText(fs.Path.Combine(parked, "settings.json"), "current");
+            fs.File.Delete(entry.ExePath);
+            fs.Directory.Delete(managed, true);
+
+            var plan = new InstallPlan();
+            plan.Uninstall(interruptedInstallationId: entry.Id);
+            Task Restore(string target) => service.ApplyToFolder(plan, target, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+            await Assert.ThrowsAsync<InvalidDataException>(() => Restore(storage));
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
+                string library = fs.Path.Combine(temp, "linked");
+                fs.Directory.CreateSymbolicLink(library, temp);
+                var sibling = new Ksp2InstallEntry { ExePath = fs.Path.Combine(library, "game", Ksp2Install.KSP2_EXE_NAME) };
+                config.Ksp2Installs.Add(sibling);
+                await Assert.ThrowsAsync<InvalidDataException>(() => Restore(root));
+                sibling.ExePath = fs.Path.Combine(library, "moved", Ksp2Install.KSP2_EXE_NAME);
+            }
+            await Restore(root);
+
+            Assert.That(fs.File.ReadAllText(entry.ExePath), Is.EqualTo("original"));
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(managed, "Assembly-CSharp.dll")), Is.EqualTo("original code"));
+            Assert.That(fs.File.ReadAllText(fs.Path.Combine(root, "Redux", "Config", "settings.json")), Is.EqualTo("current"));
+            Assert.That(fs.File.Exists(fs.Path.Combine(root, "uninstall.zip")), Is.False);
+        }
+        finally
+        {
+            fs.Directory.Delete(temp, true);
+        }
+    }
+
+    [Test, Platform("Linux,MacOsX")]
+    public void SteamRecovery_AllowsASeparateDownloadButReservesTheMovedGamesDirectory()
+    {
+        using var fixture = new Transactions.NativeLinuxFixture("-stock-download");
+        var fs = fixture.FileSystem;
+        string library = fs.Path.Combine(fixture.Root, "library");
+        string link = fs.Path.Combine(fixture.Root, "alias");
+        fs.Directory.CreateDirectory(library);
+        fs.Directory.CreateSymbolicLink(link, library);
+        var profile = new Ksp2InstallEntry { ExePath = fs.Path.Combine(link, "moved", Ksp2Install.KSP2_EXE_NAME) };
+        var installs = new Mock<IKsp2InstallService>();
+        installs.SetupGet(service => service.Entries).Returns([profile]);
+        var dialog = new SteamDialogService(Mock.Of<ISteamSessionService>(), Mock.Of<ISteamDepotDownloader>(),
+            installs.Object, fs, new MockEnvironmentProvider(), Mock.Of<ILogService>(), LocalizationService.Default);
+        string target = fs.Path.Combine(library, "separate");
+        fs.Directory.CreateDirectory(target);
+        dialog.ValidateStockDownloadTarget(target);
+        Assert.Throws<IOException>(() => dialog.ValidateStockDownloadTarget(fs.Path.Combine(library, "moved")));
+        Assert.Throws<InvalidDataException>(() => dialog.ValidateStockDownloadTarget(fs.Path.Combine(link, "separate")));
+        fs.File.WriteAllText(fs.Path.Combine(target, "keep"), "unrelated");
+        Assert.Throws<IOException>(() => dialog.ValidateStockDownloadTarget(target));
     }
 
     /// <summary>

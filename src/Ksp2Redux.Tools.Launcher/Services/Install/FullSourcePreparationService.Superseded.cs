@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Common.Restoration;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -7,12 +8,102 @@ public partial class FullSourcePreparationService
 {
     private const string TRASH_FOLDER = "trash";
 
+    internal async Task DiscardPreparedStageAsync(string root, StockBaselineManifest manifest, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            using var lease = Lease();
+            TryDiscardPreparationTree(root, "stages", manifest);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private void TryDiscardPreparationTree(string root, string folder, StockBaselineManifest manifest)
+    {
+        try
+        {
+            RequireCacheChild(root, folder);
+            if (_fs.Directory.Exists(root) && FullSourceInstallationService.HasExactSourceLayout(_fs, root, manifest, CancellationToken.None))
+                Discard(root, folder);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // An unverifiable or busy cache remains available for inspection.
+        }
+    }
+
+    // Previous launchers kept a full normalized tree. Retire only independently
+    // verified files, even if a damaged sibling made the tree unusable.
+    internal async Task RetireCachedInputsAsync(StockBaselineManifest contract,
+        Action<LogMessage>? log)
+    {
+        string root = BaselineRoot(contract);
+        if (!_fs.Directory.Exists(root))
+            return;
+        try
+        {
+            RequireCacheChild(root, "baselines");
+            foreach (var file in contract.Files)
+            {
+                string path = At(root, file.Path);
+                if (await MatchesAsync(path, file, CancellationToken.None))
+                    _fs.File.Delete(path);
+            }
+            foreach (string relative in contract.Directories.Reverse())
+            {
+                string path = At(root, relative);
+                _paths.ValidateControlledPath(path);
+                if (_fs.Directory.Exists(path) && !_fs.Directory.EnumerateFileSystemEntries(path).Any())
+                    _fs.Directory.Delete(path);
+            }
+            if (!_fs.Directory.EnumerateFileSystemEntries(root).Any())
+            {
+                _fs.Directory.Delete(root);
+                return;
+            }
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // Busy or unverifiable contents stay in place.
+        }
+        log?.Invoke(Loc.Message("Install.PrepatchPreserved", root));
+    }
+
+    private void DiscardUsedDownloads(string?[] paths, RecipeArtifact artifact)
+    {
+        void DiscardDownload(string? path, string digest)
+        {
+            string parent = At(CacheRoot(), "downloads/patches");
+            if (path != At(parent, digest.ToUpperInvariant() + ".patch"))
+                return;
+            try
+            {
+                _paths.ValidateControlledPath(path);
+                _fs.File.Delete(path);
+            }
+            catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                // A busy verified download may remain cached.
+            }
+        }
+
+        DiscardDownload(artifact.Marker, artifact.Sha256);
+        for (int index = 0; index < paths.Length; index++)
+        {
+            if (paths[index] is { } path)
+                DiscardDownload(path, artifact.Manifest.Packs[index].Sha256);
+        }
+    }
+
     // Caches written before boot.config left every contract are named by the digest of a contract that listed it.
     // Such a twin that holds exactly the current contract's bytes is renamed to the current name instead of being built
     // again, which needs no free space. A twin whose bytes are verified elsewhere is renamed into the trash folder and
     // deleted from there. A rename is atomic, so an interrupted delete leaves only trash, and the next run finishes it.
-    // Only direct entries of baselines, prepatch-backups and the trash folder are touched. Anything that fails a check
-    // stays where it is.
+    // Only independently identified preparation-cache entries are transferred to trash.
 
     // Finish deletions that an earlier run started.
     internal void SweepTrash()

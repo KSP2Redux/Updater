@@ -66,19 +66,26 @@ public class InstallFileLockService(IFileSystem fileSystem, IOperatingSystemServ
 
     private IEnumerable<string> EnumerateGameFiles(string install, bool includeSkippedFolders)
     {
-        foreach (var file in fileSystem.Directory.EnumerateFiles(install))
+        // A linked mod folder can point outside the game or back to an ancestor. Ownership
+        // and restore checks reject links on paths the installation actually needs to change.
+        var local = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+        var nested = new EnumerationOptions
+        {
+            AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false, RecurseSubdirectories = true
+        };
+        foreach (var file in fileSystem.Directory.EnumerateFiles(install, "*", local))
         {
             yield return file;
         }
 
-        foreach (var folder in fileSystem.Directory.EnumerateDirectories(install))
+        foreach (var folder in fileSystem.Directory.EnumerateDirectories(install, "*", local))
         {
             if (!includeSkippedFolders && SkippedFolders.Contains(fileSystem.Path.GetFileName(folder), StringComparer.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            foreach (var file in fileSystem.Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            foreach (var file in fileSystem.Directory.EnumerateFiles(folder, "*", nested))
             {
                 yield return file;
             }

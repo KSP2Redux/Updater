@@ -1,9 +1,12 @@
 using System.ComponentModel;
+using System.IO.Abstractions;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+
+using Ksp2Redux.Tools.Common.Services;
 
 namespace Ksp2Redux.Tools.Common.Transactions;
 
@@ -23,9 +26,9 @@ public partial class InstallTransactionEngine
     // These BCL calls are confined to the guarded real Windows filesystem bridge.
 #pragma warning disable RS0030
     [SupportedOSPlatform("windows")]
-    private byte[] ReadWindowsFileSecurity(string path)
+    private byte[] ReadWindowsFileSecurity(string path, StablePathListings? listings = null)
     {
-        Safe(path);
+        Safe(path, listings);
         return FileSystemAclExtensions.GetAccessControl(new FileInfo(path), WINDOWS_SECURITY_SECTIONS)
             .GetSecurityDescriptorBinaryForm();
     }
@@ -183,14 +186,16 @@ public partial class InstallTransactionEngine
         IEnumerable<string> candidates = WindowsPublicationIndices(plan).Select(index => WindowsPublicationCandidate(plan, index));
         if (requireAbsent || Exists(Work(plan, WINDOWS_SIBLING_AUTHORITY)))
             candidates = candidates.Concat(WindowsSecurityIndices(plan).Select(index => WindowsSecurityCandidate(plan, index)));
+        var listings = new StablePathListings();
         foreach (string candidate in candidates)
         {
             DiskPath(candidate);
             if (managed.Contains(candidate))
                 throw new InvalidDataException("Windows publication candidate conflicts with managed content.");
-            Safe(candidate);
             if (requireAbsent)
-                RequireAbsent(candidate);
+                RequireAbsent(candidate, listings);
+            else
+                Safe(candidate, listings, useListedAbsence: true);
         }
     }
 
@@ -199,9 +204,17 @@ public partial class InstallTransactionEngine
         if (!IsNativeWindows || (!Exists(Work(plan, WINDOWS_PUBLICATION_AUTHORITY)) && !Exists(Work(plan, WINDOWS_SIBLING_AUTHORITY))))
             return;
         _ = HasWindowsPublicationAuthority(plan, allowPartial);
-        foreach (int index in WindowsPublicationIndices(plan))
+        int[] indices = WindowsPublicationIndices(plan).ToArray();
+        var listings = new StablePathListings();
+        using (var paths = new FileWorkProgress(InstallProgressMessages.CheckingPublicationCandidates,
+            indices.Length, InstallProgressMessages.Paths))
         {
-            RequireAbsent(WindowsPublicationCandidate(plan, index));
+            foreach (int index in indices)
+            {
+                using var item = paths.BeginFile();
+                RequireAbsent(WindowsPublicationCandidate(plan, index), listings);
+                item.Complete();
+            }
         }
         if (!allowPartial)
             RequireWindowsSecurityCandidatesAbsent(plan);
@@ -212,8 +225,16 @@ public partial class InstallTransactionEngine
         if (!IsNativeWindows || !Exists(Work(plan, WINDOWS_SIBLING_AUTHORITY)))
             return;
         _ = HasWindowsSiblingAuthority(plan, true);
-        foreach (int index in WindowsSecurityIndices(plan))
-            RequireAbsent(WindowsSecurityCandidate(plan, index));
+        int[] indices = WindowsSecurityIndices(plan).ToArray();
+        var listings = new StablePathListings();
+        using var paths = new FileWorkProgress(InstallProgressMessages.CheckingRollbackCandidates,
+            indices.Length, InstallProgressMessages.Paths);
+        foreach (int index in indices)
+        {
+            using var item = paths.BeginFile();
+            RequireAbsent(WindowsSecurityCandidate(plan, index), listings);
+            item.Complete();
+        }
     }
 
     private void ValidateWindowsSecurityCandidates(InstallTransactionPlan plan, bool preparing,
@@ -307,26 +328,52 @@ public partial class InstallTransactionEngine
     }
 
     [SupportedOSPlatform("windows")]
+    private byte[] ProbeWindowsDestinationSecurity(string probe, int index, StablePathListings listings)
+    {
+        Mutate($"windows-candidate-{index}:inherit", () =>
+        {
+            RequireAbsent(probe, listings);
+            using FileSystemStream empty = _fileSystem.FileStream.New(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        });
+        byte[] inherited = ReadWindowsFileSecurity(probe);
+        Mutate($"windows-candidate-{index}:release-probe", () =>
+        {
+            RequireWindowsFileSecurity(probe, inherited);
+            if (_fileSystem.FileInfo.New(probe).Length != 0)
+                throw new InvalidDataException("The Windows inheritance probe contains unexpected bytes. Evidence retained.");
+            _fileSystem.File.Delete(probe);
+            FlushParent(probe);
+        });
+        return inherited;
+    }
+
+    [SupportedOSPlatform("windows")]
     private void PublishWindowsManagedFile(InstallTransactionPlan plan, string staged, string active,
-        Restoration.StockBaselineFile target, Restoration.StockBaselineFile? old, string? undo, int index, CancellationToken ct)
+        Restoration.StockBaselineFile target, Restoration.StockBaselineFile? old, string? undo, int index, CancellationToken ct,
+        StablePathListings listings)
     {
         if (!HasWindowsPublicationAuthority(plan))
             throw new InvalidDataException("Windows publication requires qualified candidate ownership.");
         byte[]? expected = undo is null ? null : ReadWindowsFileSecurity(undo);
         if (old is null)
-            RequireAbsent(active);
-        else
-        {
-            RequireMatch(active, old);
-            RequireWindowsFileSecurity(active, expected!);
-        }
+            RequireAbsent(active, listings);
         string candidate = staged;
         if (old is null)
         {
-            candidate = WindowsPublicationCandidate(plan, index);
-            RequireAbsent(candidate);
-            // A fresh file in the destination parent receives that parent's normal inheritance.
-            CopyVerified(staged, candidate, target, ct, $"windows-candidate-{index}");
+            string sibling = WindowsPublicationCandidate(plan, index);
+            if (plan.MovesSourceFile(target))
+            {
+                byte[] inherited = ProbeWindowsDestinationSecurity(sibling, index, listings);
+                if (WindowsFileSecurityMatches(staged, inherited))
+                    expected = inherited;
+            }
+            if (expected is null)
+            {
+                candidate = sibling;
+                RequireAbsent(candidate);
+                // Files whose staged descriptor differs receive normal inheritance through a real sibling copy.
+                CopyVerified(staged, candidate, target, ct, $"windows-candidate-{index}");
+            }
         }
         expected ??= ReadWindowsFileSecurity(candidate);
         Mutate($"install-{index}:publish", () =>
@@ -334,7 +381,7 @@ public partial class InstallTransactionEngine
             RequireMatch(candidate, target);
             RequireWindowsFileSecurity(candidate, expected);
             if (old is null)
-                RequireAbsent(active);
+                RequireAbsent(active, listings);
             else
             {
                 RequireMatch(active, old);
@@ -343,7 +390,7 @@ public partial class InstallTransactionEngine
             Restoration.StockArchive.PublishFile(_fileSystem, candidate, active, old is not null);
             RequireWindowsFileSecurity(active, expected);
         });
-        if (old is null)
+        if (old is null && candidate != staged)
             Mutate($"install-{index}:release-stage", () =>
             {
                 // An unpublished candidate needs the stage for prefix validation. Once the rename
@@ -395,13 +442,14 @@ public partial class InstallTransactionEngine
         if (handle.IsInvalid)
             throw new IOException($"Unable to validate native path identity at '{path}'.", new Win32Exception(Marshal.GetLastWin32Error()));
         string expected = WindowsPhysicalPathIdentity(path);
-        var finalPath = new StringBuilder(32768);
+        // A longer result cannot match the expected path. Leave room for the terminator.
+        var finalPath = new StringBuilder(expected.Length + 1);
         // DOS-name conversion can fail for an accessible local volume. Compare normalized GUID paths instead.
         // The separately queried volume root binds the expected drive mapping without accepting opened aliases.
         uint length = GetFinalPath(handle, finalPath, (uint)finalPath.Capacity, 1);
-        if (length == 0 || length >= finalPath.Capacity)
+        if (length == 0)
             throw new IOException($"Unable to resolve native path identity at '{path}'.", new Win32Exception(Marshal.GetLastWin32Error()));
-        if (!finalPath.ToString().Equals(expected, StringComparison.OrdinalIgnoreCase))
+        if (length != expected.Length || !finalPath.ToString().Equals(expected, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Native path alias is outside the transaction contract: '{path}'.");
     }
 

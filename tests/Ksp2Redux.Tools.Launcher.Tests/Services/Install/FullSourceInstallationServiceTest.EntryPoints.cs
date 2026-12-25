@@ -1,7 +1,9 @@
+using System.Text.Json;
 using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -71,7 +73,51 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "uninstall.zip")), Is.False);
     }
 
-    private static CliContext Context(Fixture fixture, StringWriter output, bool bootSettings = false)
+    [TestCase("apply")]
+    [TestCase("repair")]
+    [TestCase("uninstall")]
+    [TestCase("standalone-uninstall")]
+    public async Task CliMissingStock_ReportsTheProfileRecoveryCommandAndKeepsTheCurrentRelease(string operation)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        var target = operation == "repair" ? fixture.Target2 : fixture.Target3;
+        ConfigureCliRelease(fixture, target);
+        // Request a backup on the next apply or repair. Uninstall already needs the original.
+        fixture.Entry.KeepStockBackup = operation is "apply" or "repair";
+        using var output = new StringWriter();
+        var context = Context(fixture, output);
+        string install = fixture.Entry.Id.ToString();
+
+        int result = operation == "standalone-uninstall"
+            ? await new UninstallCommand().RunWithContextAsync(context, new UninstallSettings { Install = install, AssumeYes = true })
+            : await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
+            {
+                Operation = operation, Release = target.Identity.ReleaseId, Channel = target.Identity.Channel,
+                Install = install, AssumeYes = true
+            });
+
+        Assert.That(result, Is.EqualTo(ExitCode.INSTALL_FAILED), output.ToString());
+        using var json = JsonDocument.Parse(output.ToString());
+        Assert.That(json.RootElement.GetProperty("ok").GetBoolean(), Is.False);
+        Assert.That(json.RootElement.GetProperty("exitCode").GetInt32(), Is.EqualTo(result));
+        Assert.That(json.RootElement.GetProperty("error").GetString(), Does.Contain($"installs set {install} --stock-source <FOLDER>"));
+        Assert.That(fixture.Service().GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target2.Identity));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Preserved(fixture);
+    }
+
+    private static ISaveBackupService ObserveBackups(Fixture fixture, List<string> backedUpBefore)
+    {
+        var saves = new Mock<ISaveBackupService>();
+        saves.Setup(service => service.BackUp(fixture.Install, It.IsAny<CancellationToken>()))
+            .Callback(() => backedUpBefore.Add(fixture.Fs.File.ReadAllText(fixture.Entry.ExePath)));
+        return saves.Object;
+    }
+
+    private static CliContext Context(Fixture fixture, StringWriter output, bool bootSettings = false,
+        ISaveBackupService? saves = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(fixture.Configuration);
@@ -87,6 +133,8 @@ public partial class FullSourceInstallationServiceTest
         services.AddSingleton<IKsp2InstallService, Ksp2InstallService>();
         if (bootSettings)
             services.AddSingleton<IBootConfigSettingsService, BootConfigSettingsService>();
+        if (saves is not null)
+            services.AddSingleton(saves);
         services.AddSingleton<IInstallPlanService, InstallPlanService>();
         services.AddSingleton(new Mock<IBundleConversionService>(MockBehavior.Strict).Object);
         services.AddSingleton(Mock.Of<ILogService>());
@@ -116,17 +164,11 @@ public partial class FullSourceInstallationServiceTest
     public async Task ProductionCliAndSharedPlan_ApplyRepairChannelSwitchAndLegacyUninstallEntry()
     {
         Fixture fixture = Create();
-        fixture.Preparation.Setup(service => service.FetchInitialInstallAsync("release-two", "beta", null, fixture.Entry.Id,
-                It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync((fixture.Target2, fixture.Stock));
-        fixture.Preparation.Setup(service => service.FetchTargetForInstalledReleaseAsync("release-three", "internal", null,
-                fixture.Entry.Id, fixture.Target2.Identity, It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync(fixture.Target3);
-        fixture.Preparation.Setup(service => service.FetchRepairTargetAsync("release-three", "internal", null,
-                fixture.Entry.Id, It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync(fixture.Target3);
+        ConfigureCliRelease(fixture, fixture.Target2, fixture.Stock);
+        ConfigureCliRelease(fixture, fixture.Target3);
         using var output = new StringWriter();
-        CliContext context = Context(fixture, output, bootSettings: true);
+        List<string> backedUpBefore = [];
+        CliContext context = Context(fixture, output, bootSettings: true, saves: ObserveBackups(fixture, backedUpBefore));
         Assert.That(await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
         {
             Operation = "apply", Release = "release-two", Channel = "beta", Install = fixture.Entry.Id.ToString()
@@ -153,6 +195,31 @@ public partial class FullSourceInstallationServiceTest
         Preserved(fixture);
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BOOT)), Is.EqualTo(STOCK_BOOT));
         Assert.That(fixture.Entry.BootConfigOriginals, Is.Empty);
+        Assert.That(backedUpBefore, Is.EqualTo(new[]
+        {
+            "original stock executable", "full source generation two", "full source generation three", "full source generation three"
+        }));
+    }
+
+    private static void ConfigureCliRelease(Fixture fixture, FullSourcePreparedTarget target,
+        FullSourceStockPreparation? stock = null)
+    {
+        var identity = target.Identity;
+        fixture.Preparation.Setup(service => service.ResolveInstallPlanAsync(identity.ReleaseId, identity.Channel,
+                It.IsAny<CancellationToken>(), It.IsAny<bool>()))
+            .ReturnsAsync((string _, string _, CancellationToken _, bool repair) => new InstallPlan
+            {
+                FullSourceReleaseId = identity.ReleaseId,
+                FullSourceChannel = identity.Channel,
+                FullSourceVersion = identity.Version,
+                FullSourceManifestSha256 = identity.ManifestSha256,
+                IsFullSourceRepair = repair
+            });
+        fixture.Preparation.Setup(service => service.FetchSelectedPlanAsync(
+                It.Is<InstallPlan>(plan => plan.FullSourceReleaseId == identity.ReleaseId), fixture.Entry.Id,
+                stock == null, It.IsAny<FullSourceReleaseIdentity?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<Action<long, long>?>(), It.IsAny<Action<LogMessage>?>()))
+            .ReturnsAsync((target, stock));
     }
 
     /// <summary>

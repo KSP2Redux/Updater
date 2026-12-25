@@ -1,6 +1,5 @@
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
-using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 
 namespace Ksp2Redux.Tools.Cli.Commands;
@@ -17,6 +16,18 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
     /// <inheritdoc />
     protected override async Task<int> RunAsync(CliContext context, FullSourceSettings settings, CancellationToken cancellationToken)
     {
+        try
+        {
+            return await RunOperationAsync(context, settings, cancellationToken);
+        }
+        catch (Exception e) when (InstallWorkflow.RecoveryMessage(e) is { } message)
+        {
+            return context.Output.Fail(ExitCode.INSTALL_FAILED, message);
+        }
+    }
+
+    private static async Task<int> RunOperationAsync(CliContext context, FullSourceSettings settings, CancellationToken cancellationToken)
+    {
         var entry = context.ResolveInstallEntry(settings.Install);
         if (entry is null)
             return context.FailInstallNotFound(settings.Install);
@@ -27,7 +38,8 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
         switch (settings.Operation)
         {
             case "recover":
-                status = await Task.Run(() => coordinator.Reconcile(entry.Id, installRoot), cancellationToken);
+                using (InstallQualityOfService.Acquire(context.LogService))
+                    status = await Task.Run(() => coordinator.Reconcile(entry.Id, installRoot), cancellationToken);
                 break;
             case "uninstall":
                 if (!coordinator.HasCatalog(installRoot))
@@ -35,57 +47,26 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
                 if (CliConfirm.Ask(context.Output, settings.AssumeYes,
                         $"Return '{entry.Name}' to its original stock generation?", requireAnswer: false) == ConfirmAnswer.Declined)
                     return context.Output.Fail(ExitCode.CANCELLED, "Nothing was removed.");
-                status = await Task.Run(() => coordinator.UninstallToStockAsync(entry.Id,
-                    context.Output.Progress, cancellationToken, installRoot), cancellationToken);
+                status = await Task.Run(() => context.InstallPlanService.UninstallToStockAsync(entry.Id,
+                    installRoot, line => context.Output.Progress(line.English), cancellationToken), cancellationToken);
                 break;
             case "apply":
             case "repair":
+            {
                 if (string.IsNullOrWhiteSpace(settings.Release))
                     return context.Output.Fail(ExitCode.USAGE_ERROR, "An independently authenticated release identity is required.");
+                using var qos = InstallQualityOfService.Acquire(context.LogService);
                 string channel = settings.Channel ?? entry.ReleaseChannel;
                 bool repair = settings.Operation == "repair";
-                bool hasCatalog = coordinator.HasCatalog(installRoot);
-                if (!hasCatalog && !repair && context.FileSystem.File.Exists(context.FileSystem.Path.Combine(installRoot, "uninstall.zip")))
-                {
-                    var selected = await context.FullSourcePreparationService.ResolveInstallPlanAsync(settings.Release, channel, cancellationToken);
-                    await context.InstallPlanService.ApplyToFolder(selected, installRoot,
-                        line => context.Output.Progress(line.English), (_, _) => { }, (_, _) => { }, cancellationToken);
-                    status = coordinator.Reconcile(entry.Id, installRoot);
-                    break;
-                }
-                FullSourcePreparedTarget target;
-                FullSourceStockPreparation? stock = null;
-                if (!hasCatalog)
-                {
-                    if (repair)
-                        throw new InvalidDataException("Initial full-source conversion requires independently verified stock and ownership.");
-                    (target, stock) = await context.FullSourcePreparationService.FetchInitialInstallAsync(settings.Release,
-                        channel, null, entry.Id, cancellationToken);
-                }
-                else if (repair)
-                {
-                    target = await context.FullSourcePreparationService.FetchRepairTargetAsync(settings.Release, channel, null,
-                        entry.Id, cancellationToken);
-                }
-                else if (coordinator.GetPublishedIdentity(entry.Id) is { } installed)
-                {
-                    target = await context.FullSourcePreparationService.FetchTargetForInstalledReleaseAsync(settings.Release,
-                        channel, null, entry.Id, installed, cancellationToken);
-                }
-                else
-                {
-                    target = await context.FullSourcePreparationService.FetchTargetAsync(settings.Release, channel, cancellationToken);
-                }
-                var plan = new InstallPlan
-                {
-                    FullSourceInstallationId = entry.Id, FullSourceTarget = target,
-                    FullSourceStock = stock,
-                    IsFullSourceRepair = repair
-                };
+                if (repair && !coordinator.HasCatalog(installRoot))
+                    throw new InvalidDataException("Initial full-source conversion requires independently verified stock and ownership.");
+                var plan = await context.FullSourcePreparationService.ResolveInstallPlanAsync(settings.Release, channel,
+                    cancellationToken, repair);
                 await context.InstallPlanService.ApplyToFolder(plan, installRoot,
                     line => context.Output.Progress(line.English), (_, _) => { }, (_, _) => { }, cancellationToken);
                 status = coordinator.Reconcile(entry.Id, installRoot);
                 break;
+            }
             default:
                 return context.Output.Fail(ExitCode.USAGE_ERROR, "Choose apply, repair, uninstall or recover.");
         }

@@ -84,6 +84,10 @@ public class VersionSelectionTest
             .Single(version => version.Channel == "installed");
         var installService = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>();
 
+        if (publishedChannel == OtherChannel)
+            Assert.That(installService.ActiveEntry!.ReleaseChannel, Is.EqualTo(DefaultChannel),
+                "Discovering stable builds should not move an existing snapshot installation to another channel.");
+
         Assert.Multiple(() =>
         {
             Assert.That(installedVersion.VersionString, Is.EqualTo(expectedDisplay));

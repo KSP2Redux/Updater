@@ -3,6 +3,7 @@ using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Common.Transactions;
 using System.Diagnostics;
+using System.Text.Json;
 using Avalonia.Headless.NUnit;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Localization;
@@ -76,19 +77,19 @@ public partial class FullSourceInstallationServiceTest
         {
             await Apply(fixture);
         }
-        fixture.Preparation.Setup(service => service.FetchTargetForInstalledReleaseAsync("release-three", "internal", null,
-                fixture.Entry.Id, fixture.Target2.Identity, It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync(fixture.Target3);
-        fixture.Preparation.Setup(service => service.FetchRepairTargetAsync("release-three", "internal", null,
-                fixture.Entry.Id, It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync(fixture.Target3);
+        var target = operation == "repair" ? fixture.Target2 : fixture.Target3;
+        ConfigureCliRelease(fixture, target);
         fixture.GameProcesses.Setup(service => service.IsRunning(fixture.Install)).Returns(true);
         Dictionary<string, string> before = LiveUseSnapshot(fixture);
         using var output = new StringWriter();
-        await Assert.ThrowsAsync<IOException>(async () => await new FullSourceCommand().RunWithContextAsync(Context(fixture, output), new FullSourceSettings
+        int result = await new FullSourceCommand().RunWithContextAsync(Context(fixture, output), new FullSourceSettings
         {
-            Operation = operation, Release = "release-three", Channel = "internal", AssumeYes = true
-        }));
+            Operation = operation, Release = target.Identity.ReleaseId, Channel = target.Identity.Channel, AssumeYes = true
+        });
+        Assert.That(result, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        using var json = JsonDocument.Parse(output.ToString());
+        Assert.That(json.RootElement.GetProperty("error").GetString(),
+            Is.EqualTo(LocalizationService.Default.Message("Install.Error.GameRunningOrUnknown").English));
         LiveUseUnchanged(fixture, before);
     }
 
@@ -128,6 +129,28 @@ public partial class FullSourceInstallationServiceTest
         Type failure = running ? typeof(IOException) : typeof(FilesInUseException);
         await Assert.ThrowsAsync(failure, async () => await Context(fixture, output).InstallPlanService.ApplyToFolder(
             plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+        LiveUseUnchanged(fixture, before);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task LiveUse_CliAsksToCloseGameWithoutSuggestingAReinstall(bool alreadyRunning)
+    {
+        Fixture fixture = Create();
+        fixture.GameProcesses.SetupSequence(service => service.IsRunning(fixture.Install))
+            .Returns(alreadyRunning).Returns(true);
+        var before = LiveUseSnapshot(fixture);
+        using var output = new StringWriter();
+        var context = Context(fixture, output);
+        var plan = new InstallPlan
+        {
+            FullSourceInstallationId = fixture.Entry.Id, FullSourceTarget = fixture.Target2, FullSourceStock = fixture.Stock
+        };
+        var install = new Ksp2Install(fixture.Fs, Mock.Of<IModuleDefinitionService>(), fixture.Entry.ExePath);
+        int result = await InstallWorkflow.ApplyAsync(context, plan, install, null, CancellationToken.None);
+
+        Assert.That(result, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        Assert.That(output.ToString(), Does.Contain("KSP2").And.Contain("Close").And.Not.Contain("reinstall"));
         LiveUseUnchanged(fixture, before);
     }
 

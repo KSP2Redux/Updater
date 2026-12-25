@@ -480,6 +480,45 @@ public partial class FullSourceInstallationServiceTest
     }
 
     [Test]
+    public async Task EarlySelfUpdate_AllowsCompletedBackupOptOutButBlocksUnfinishedRemoval()
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        var state = new InstallationStateService(fixture.Fs, new ZipFileService(fixture.Fs));
+        string config = fixture.Fs.Path.Combine(fixture.Storage, "early-update.json");
+        fixture.Entry.KeepStockBackup = false;
+        fixture.Fs.File.WriteAllText(config, JsonSerializer.Serialize(fixture.Configuration.Config));
+
+        var interrupted = fixture.Service((step, after) =>
+        {
+            if (step == "catalog-ownership:publish" && after)
+                throw new IOException("Interrupted after publishing the new generation.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted, fixture.Target3, initial: false));
+        Assert.That(Decode(fixture.Fs.File.ReadAllBytes(fixture.Head))["BackupToRemove"], Is.Not.Null);
+        Assert.Throws<IOException>(() => state.EnsureSelfUpdateAllowedFromFile(config));
+
+        fixture.Service().Reconcile(fixture.Entry.Id);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Assert.DoesNotThrow(() => state.EnsureSelfUpdateAllowedFromFile(config));
+
+        Rewrite(fixture, fixture.Head, catalog => catalog["BackupOmitted"] = "true");
+        Assert.Throws<IOException>(() => state.EnsureSelfUpdateAllowedFromFile(config));
+    }
+
+    [Test]
+    public async Task EarlySelfUpdate_RejectsConflictingBackupPolicies()
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        string config = fixture.Fs.Path.Combine(fixture.Storage, "early-update.json");
+        fixture.Fs.File.WriteAllText(config, JsonSerializer.Serialize(fixture.Configuration.Config));
+        Rewrite(fixture, fixture.Head, catalog => catalog["BackupOmitted"] = true);
+        var state = new InstallationStateService(fixture.Fs, new ZipFileService(fixture.Fs));
+        Assert.Throws<IOException>(() => state.EnsureSelfUpdateAllowedFromFile(config));
+    }
+
+    [Test]
     public async Task EarlySelfUpdate_AcceptsACompletedCatalogWithBackupRecoveryPins()
     {
         Fixture fixture = Create();

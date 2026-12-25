@@ -77,7 +77,7 @@ public class DiagnosticInfoTest
             Assert.That(diagnosticInfo, Does.Contain("Feeds:"));
             Assert.That(diagnosticInfo, Does.Contain("Wine runtime: Bundled (Wine 10)"));
             Assert.That(diagnosticInfo, Does.Contain("Rosetta: missing"));
-            Assert.That(diagnosticInfo, Does.Contain("* Main [beta] launch=direct, graphicsJobs=on, launchArguments=set, free="));
+            Assert.That(diagnosticInfo, Does.Contain("* Main [beta] launch=wine, graphicsJobs=on, launchArguments=set, free="));
             Assert.That(diagnosticInfo, Does.Not.Contain("abc123"), "Launch arguments can hold anything, so only whether they are set is reported.");
         });
     }

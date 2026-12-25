@@ -1,7 +1,9 @@
 using Avalonia.Controls;
 using Avalonia.Headless.NUnit;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using CodeHollow.FeedReader;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.ViewModels;
 using Ksp2Redux.Tools.Launcher.ViewModels.Settings;
@@ -93,6 +95,40 @@ public class SettingsInputHardeningTest
         // Assert
         Assert.That(ksp2InstallService.Entries, Is.Empty);
         Assert.That(ksp2InstallService.ActiveEntry, Is.Null);
+    }
+
+    [AvaloniaTest]
+    public async Task AddInstall_DuringCleanup_ShowsTheBusyMessageAndAllowsRetry()
+    {
+        await BootstrapAsync();
+        var services = TestAppBuilder.ServiceProvider;
+        var queue = ActivatorUtilities.CreateInstance<InstallCleanupQueue>(services);
+        var installs = ActivatorUtilities.CreateInstance<Ksp2InstallService>(services, queue);
+        var settings = ActivatorUtilities.CreateInstance<SettingsTabViewModel>(services, installs);
+        int count = installs.Entries.Count;
+        var selected = Mock.Of<IStorageFile>(file => file.Path == new Uri("file:///C:/Other/KSP2_x64.exe"));
+        Task<IStorageFile?> Pick() => Task.FromResult<IStorageFile?>(selected);
+
+        using var release = new ManualResetEventSlim();
+        queue.Enqueue(Guid.NewGuid(), () => release.Wait(TimeSpan.FromSeconds(15)));
+        try
+        {
+            await settings.AddInstallFromPickerAsync(Pick);
+            Assert.That(settings.IsAddingInstall, Is.False);
+            Assert.That(installs.Entries.Count, Is.EqualTo(count));
+            TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(
+                It.IsAny<string>(), LocalizationService.Default["Install.Cleanup.ProfileBusy"],
+                It.IsAny<ButtonEnum>(), It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Once);
+        }
+        finally
+        {
+            release.Set();
+            await queue.DrainAsync();
+        }
+
+        await settings.AddInstallFromPickerAsync(Pick);
+        Assert.That(installs.Entries.Count, Is.EqualTo(count + 1));
+        Assert.That(installs.Entries.Last().ExePath, Is.EqualTo(selected.Path.LocalPath));
     }
 
     [AvaloniaTest]

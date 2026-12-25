@@ -32,7 +32,7 @@ https://ksp2redux.org</value>
     <value>未知</value>
   </data>
   <data name="App.AlreadyRunning" xml:space="preserve">
-    <value>KSP2 Redux已在运行。请切换到其窗口，或在重新启动前先关闭它。</value>
+    <value>KSP2 Redux已在运行。请切换到已打开的启动器，或等待命令行操作完成后重试。</value>
   </data>
   <data name="Tab.Home" xml:space="preserve">
     <value>首页</value>
@@ -215,11 +215,17 @@ https://ksp2redux.org</value>
   <data name="Settings.SteamAppId.Tooltip" xml:space="preserve">
     <value>覆盖此项以启动KSP2的Steam“添加非Steam游戏”快捷方式。正常Steam发行版请保留为954850。</value>
   </data>
+  <data name="Settings.LaunchNatively.Label" xml:space="preserve">
+    <value>启动原生版</value>
+  </data>
+  <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
+    <value>在这台Mac上启动KSP2.app。关闭此选项可使用Wine。原生版与Wine分别保存存档和备份，切换时两个文件夹都会保留。</value>
+  </data>
   <data name="Settings.LaunchArguments.Label" xml:space="preserve">
     <value>启动参数</value>
   </data>
   <data name="Settings.LaunchArguments.Tooltip" xml:space="preserve">
-    <value>启动时传递给KSP2_x64.exe的参数。启用“通过Steam启动”时忽略此项。</value>
+    <value>启动时传递给游戏的参数。启用“通过Steam启动”时忽略此项。</value>
   </data>
   <data name="Settings.DisableGfxJobs.Label" xml:space="preserve">
     <value>禁用图形作业</value>
@@ -276,7 +282,7 @@ https://ksp2redux.org</value>
     <value>打开Game Data文件夹</value>
   </data>
   <data name="Settings.OpenGameDataFolder.Tooltip" xml:space="preserve">
-    <value>打开KSP2存放存档、设置以及Player.log文件的文件夹。</value>
+    <value>打开所选游戏存放存档和设置的文件夹。</value>
   </data>
   <data name="Settings.CopyDiagnosticInfo" xml:space="preserve">
     <value>复制诊断信息</value>
@@ -748,6 +754,9 @@ https://ksp2redux.org</value>
   <data name="Home.Tooltip.Stop" xml:space="preserve">
     <value>停止KSP2。未保存的内容将丢失。</value>
   </data>
+  <data name="Home.Tooltip.InterruptedRestore" xml:space="preserve">
+    <value>恢复原版游戏时操作中断。请在“设置”中选择“卸载Redux”，以保留你的设置并恢复游戏，然后重新安装。</value>
+  </data>
   <data name="Home.Tooltip.NotDetected" xml:space="preserve">
     <value>未检测到KSP2主程序。  请在“设置”标签页中选择包含KSP2的目录。</value>
   </data>
@@ -780,9 +789,16 @@ https://ksp2redux.org</value>
     <value>无法启动游戏：{0}
 它可能已被移动、删除，或被杀毒软件拦截。</value>
   </data>
+  <data name="Home.LaunchFailed.NativeExit" xml:space="preserve">
+    <value>KSP2.app 在启动时退出（退出代码 {0}）。请修复安装并检查 macOS 是否阻止了该应用。也可以在设置中关闭“启动原生版”，改用 Wine 及其单独的存档。</value>
+  </data>
+  <data name="Home.LaunchFailed.NoNativeApp" xml:space="preserve">
+    <value>此安装中没有可用的Mac原生应用（KSP2.app）。
+请修复安装，或在设置中关闭“启动原生版”以通过Wine启动游戏。Wine使用单独的存档文件夹。</value>
+  </data>
   <data name="Home.LaunchFailed.NoRuntime" xml:space="preserve">
-    <value>KSP2在Mac上运行需要Windows兼容层，但未找到。
-请使用包含该兼容层的macOS版启动器，或安装CrossOver。</value>
+    <value>若要运行Windows版，请使用随附Wine的macOS版启动器，或安装CrossOver。
+如果此安装包含KSP2.app，可以在设置中开启“启动原生版”。原生版使用单独的存档文件夹。</value>
   </data>
   <data name="Home.LaunchFailed.Wine" xml:space="preserve">
     <value>无法通过{0}启动游戏：{1}</value>
@@ -962,16 +978,16 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>安装/更新计划已生成，共包含{0}个步骤。</value>
   </data>
   <data name="Install.Step.Uninstall" xml:space="preserve">
-    <value>步骤{0}：正在卸载KSP2 Redux</value>
+    <value>第 {0} 步，共 {1} 步 — 卸载 KSP2 Redux。</value>
   </data>
   <data name="Install.Step.RevertToStock" xml:space="preserve">
-    <value>步骤{0}：恢复为原版安装</value>
+    <value>第 {0} 步，共 {1} 步 — 根据需要还原原版游戏文件。</value>
   </data>
   <data name="Install.Step.Prepatch" xml:space="preserve">
-    <value>步骤{0}：从原版准备打补丁</value>
+    <value>第 {0} 步，共 {1} 步 — 准备为原版游戏应用 Redux 补丁。</value>
   </data>
   <data name="Install.Step.ApplyPatchFile" xml:space="preserve">
-    <value>步骤{0}：{1}</value>
+    <value>第 {0} 步，共 {2} 步 — {1}</value>
   </data>
   <data name="Plan.ApplyingPatchFile" xml:space="preserve">
     <value>正在应用补丁，位于：{0}</value>
@@ -990,6 +1006,42 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Install.SavesBackupFailed" xml:space="preserve">
     <value>无法备份你的存档，将在没有备份的情况下继续：{0}</value>
+  </data>
+  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
+    <value>启动器无法验证原版游戏文件夹及其备份。请确认选中了正确的游戏副本，并保留uninstall.zip和UninstallTemp以便恢复。</value>
+  </data>
+  <data name="Install.LegacyStillInstalled" xml:space="preserve">
+    <value>升级在卸载Redux前已停止。当前安装的游戏未被更改。</value>
+  </data>
+  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
+    <value>已卸载Redux以恢复原版游戏。请解决提示的问题后重新安装。</value>
+  </data>
+  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
+    <value>启动器已恢复原版游戏。请重新选择快照后重试。</value>
+  </data>
+  <data name="Install.Downgrade.Retry" xml:space="preserve">
+    <value>无法安装旧版本，启动器已恢复原版游戏。请解决以下问题后重试。{0}</value>
+  </data>
+  <data name="Install.StockSource.Epic" xml:space="preserve">
+    <value>请选择另一个文件夹，其中应包含此次安装所用的未经修改的Epic Games版KSP2。</value>
+  </data>
+  <data name="Install.StockSource.Portable" xml:space="preserve">
+    <value>请选择另一个文件夹，其中应包含此次安装所用的未经修改的便携版KSP2。</value>
+  </data>
+  <data name="Install.StockSource.Original" xml:space="preserve">
+    <value>请选择另一个文件夹，其中应包含从原商店或安装程序获取的同一版本的KSP2，且游戏文件未经修改。</value>
+  </data>
+  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
+    <value>请选择现有的本地文件夹，并确保它与要修改的游戏目录分开。不能使用驱动器根目录、网络共享或链接文件夹。</value>
+  </data>
+  <data name="Install.Error.MacStorageGroup" xml:space="preserve">
+    <value>游戏与恢复文件夹必须位于同一APFS宗卷且属于同一群组。请选择继承了上级文件夹群组的游戏文件夹。</value>
+  </data>
+  <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
+    <value>KSP2正在运行，或启动器无法确认游戏是否已退出。请关闭游戏后重试。游戏文件和恢复文件均已保留。</value>
+  </data>
+  <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
+    <value>启动器检查游戏文件时，KSP2启动了。请关闭游戏后重试。游戏文件和恢复文件均已保留。</value>
   </data>
   <data name="Install.Uninstalling" xml:space="preserve">
     <value>正在卸载KSP2 Redux</value>
@@ -1019,7 +1071,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>无法向Redux安装应用预补丁</value>
   </data>
   <data name="Install.CleaningPatch" xml:space="preserve">
-    <value>正在清理已下载的补丁{0}</value>
+    <value>补丁已应用。正在删除下载的补丁文件...</value>
   </data>
   <data name="Install.PatchDeleteFailed" xml:space="preserve">
     <value>无法删除补丁{0}：{1}</value>
@@ -1046,19 +1098,19 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>无法确定可用的下载和重建存储空间，已跳过该预检。</value>
   </data>
   <data name="Install.Disk.Download.NotEnough" xml:space="preserve">
-    <value>下载和重建存储所需的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请腾出一些空间然后重试。</value>
+    <value>下载和重建存储所需的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请再腾出至少{2}的空间，然后重试。</value>
   </data>
   <data name="Install.Disk.Temporary.Unknown" xml:space="preserve">
     <value>无法确定可用的系统临时存储空间，已跳过该预检。</value>
   </data>
   <data name="Install.Disk.Temporary.NotEnough" xml:space="preserve">
-    <value>系统临时存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请腾出一些空间然后重试。</value>
+    <value>系统临时存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请再腾出至少{2}的空间，然后重试。</value>
   </data>
   <data name="Install.Disk.Install.Unknown" xml:space="preserve">
     <value>无法确定可用的安装存储空间，已跳过该预检。</value>
   </data>
   <data name="Install.Disk.Install.NotEnough" xml:space="preserve">
-    <value>安装存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请腾出一些空间然后重试。</value>
+    <value>安装存储的可用磁盘空间不足：需要大约{0}，但仅有{1}可用。请再腾出至少{2}的空间，然后重试。</value>
   </data>
   <data name="Download.UsingCached" xml:space="preserve">
     <value>正在使用{0}的已验证缓存补丁。</value>
@@ -1070,10 +1122,10 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>正在下载{0}的旧版补丁。</value>
   </data>
   <data name="Download.Parts" xml:space="preserve">
-    <value>正在从{2}下载补丁{1}的{0}个部分。</value>
+    <value>正在分 {0} 部分下载补丁...</value>
   </data>
   <data name="Download.Reconstructed" xml:space="preserve">
-    <value>补丁{0}已重建并校验完毕。</value>
+    <value>补丁已下载并验证。</value>
   </data>
   <data name="Download.CouldNotDownload" xml:space="preserve">
     <value>无法从{0}下载已验证的补丁部分。</value>
@@ -1099,8 +1151,68 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Bundles.StillUnreverted" xml:space="preserve">
     <value>即使在恢复Steam的副本后，仍有{0}个已转换的着色器引用无法还原，第一个位于{1}。</value>
   </data>
-  <data name="Bundles.ApplySummary" xml:space="preserve">
-    <value>包体转换：写入{0}项修改，{1}项已应用，写入{2}个包体副本，{3}个已是最新，{4}个已移除，写入{5}个纹理覆盖，{6}个已是最新，{7}个已移除。</value>
+  <data name="Bundles.UpToDate" xml:space="preserve">
+    <value>游戏图形已是最新状态。</value>
+  </data>
+  <data name="Bundles.Updated" xml:space="preserve">
+    <value>已更新游戏图形，包括{0}。</value>
+  </data>
+  <data name="Bundles.Pair" xml:space="preserve">
+    <value>{0}和{1}</value>
+  </data>
+  <data name="Bundles.Last" xml:space="preserve">
+    <value>{0}和{1}</value>
+  </data>
+  <data name="Bundles.List" xml:space="preserve">
+    <value>{0}、{1}</value>
+  </data>
+  <data name="Bundles.Count.EditsWritten" xml:space="preserve">
+    <value>{0:N0} 处修改</value>
+  </data>
+  <data name="Bundles.Count.EditsWrittenOne" xml:space="preserve">
+    <value>{0:N0} 处修改</value>
+  </data>
+  <data name="Bundles.Count.CopiesWritten" xml:space="preserve">
+    <value>{0:N0} 个已转换的资源包</value>
+  </data>
+  <data name="Bundles.Count.CopiesWrittenOne" xml:space="preserve">
+    <value>{0:N0} 个已转换的资源包</value>
+  </data>
+  <data name="Bundles.Count.OverlaysWritten" xml:space="preserve">
+    <value>{0:N0} 个纹理覆盖层</value>
+  </data>
+  <data name="Bundles.Count.OverlaysWrittenOne" xml:space="preserve">
+    <value>{0:N0} 个纹理覆盖层</value>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyApplied" xml:space="preserve">
+    <value>{0:N0} 处已应用的修改</value>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyAppliedOne" xml:space="preserve">
+    <value>{0:N0} 处已应用的修改</value>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDate" xml:space="preserve">
+    <value>{0:N0} 个无需更改的资源包</value>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDateOne" xml:space="preserve">
+    <value>{0:N0} 个无需更改的资源包</value>
+  </data>
+  <data name="Bundles.Count.CopiesDeleted" xml:space="preserve">
+    <value>{0:N0} 个已删除的资源包</value>
+  </data>
+  <data name="Bundles.Count.CopiesDeletedOne" xml:space="preserve">
+    <value>{0:N0} 个已删除的资源包</value>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDate" xml:space="preserve">
+    <value>{0:N0} 个无需更改的覆盖层</value>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDateOne" xml:space="preserve">
+    <value>{0:N0} 个无需更改的覆盖层</value>
+  </data>
+  <data name="Bundles.Count.OverlaysDeleted" xml:space="preserve">
+    <value>{0:N0} 个已删除的覆盖层</value>
+  </data>
+  <data name="Bundles.Count.OverlaysDeletedOne" xml:space="preserve">
+    <value>{0:N0} 个已删除的覆盖层</value>
   </data>
   <data name="Bundles.LeftAlone" xml:space="preserve">
     <value>若不作处理，{0}在偏移量{1}处包含意外的字节。</value>
@@ -1153,13 +1265,13 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Bundles.PutBack" xml:space="preserve">
     <value>已放回{0}个原版资产包的Steam副本。</value>
   </data>
-  <data name="Sidebar.RepairButton" xml:space="preserve">
-    <value>修复至所选版本</value>
-  </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <value>Redux已卸载，但游戏文件与原版文件不一致。请运行Steam的“验证游戏文件的完整性”或Epic的“验证”，然后重试。未下载任何原版文件。</value>
   </data>
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
     <value>在旧版升级开始之前，安装内容发生了变化。请刷新发布列表，然后重试。</value>
+  </data>
+  <data name="Install.Progress.ManifestRetry" xml:space="preserve">
+    <value>清单下载中断。将在 {2} 秒后重试（第 {0}/{1} 次）</value>
   </data>
 </root>

@@ -27,14 +27,8 @@ public abstract class ReduxCommand<TSettings> : AsyncCommand<TSettings>
 
         var capabilities = CliCapabilities.Detect(settings.Color, settings.IsJson, settings.IsVerbose, settings.IsQuiet);
         var output = new CliOutput(results, settings.IsJson, capabilities);
-        if (ChangesConfig && LauncherInstance.IsRunning())
-        {
-            return output.Fail(
-                ExitCode.CONFIG_WRITE_FAILED,
-                "Close the KSP2 Redux launcher first. It keeps its own copy of the config and would overwrite this change when it saves.");
-        }
 
-        try
+        async Task<int> RunCommandAsync()
         {
             var services = CliServiceProvider.Build(output);
 
@@ -68,6 +62,11 @@ public abstract class ReduxCommand<TSettings> : AsyncCommand<TSettings>
 
             return exitCode;
         }
+
+        try
+        {
+            return await RunGuardedAsync(settings, output, () => LauncherInstance.TryReserve(), RunCommandAsync);
+        }
         catch (OperationCanceledException)
         {
             return output.Fail(ExitCode.CANCELLED, "cancelled.");
@@ -85,6 +84,18 @@ public abstract class ReduxCommand<TSettings> : AsyncCommand<TSettings>
         }
     }
 
+    // Reserve before loading the config. A downgrade can retire its Omni catalog and still be writing legacy files.
+    internal async Task<int> RunGuardedAsync(TSettings settings, CliOutput output, Func<IDisposable?> tryReserve, Func<Task<int>> run)
+    {
+        if (!RequiresReservation(settings)) return await run();
+
+        using var reservation = tryReserve();
+        if (reservation is null)
+            return output.Fail(ExitCode.CONFIG_WRITE_FAILED,
+                "Close the KSP2 Redux launcher or wait for the other command to finish, then try again.");
+        return await run();
+    }
+
     /// <summary>
     /// Gets a value indicating whether this command tells the user about a newer CLI when it finishes.
     /// </summary>
@@ -93,6 +104,11 @@ public abstract class ReduxCommand<TSettings> : AsyncCommand<TSettings>
     protected virtual bool NoticeApplies => true;
 
     protected virtual bool ChangesConfig => false;
+
+    /// <summary>Whether this command writes shared launcher state or installation files.</summary>
+    /// <param name="settings">The parsed command settings.</param>
+    /// <returns>True when the command needs exclusive access.</returns>
+    protected virtual bool RequiresReservation(TSettings settings) => ChangesConfig;
 
     /// <summary>
     /// Runs the command against a prepared context.
