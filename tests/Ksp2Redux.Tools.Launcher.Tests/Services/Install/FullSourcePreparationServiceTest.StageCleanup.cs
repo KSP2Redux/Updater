@@ -12,6 +12,64 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task FreshWindowsInstall_RejectsChangedUndoInputBeforeCreatingWork(bool keepBackup)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = keepBackup;
+        var target = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+        var stock = await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, CancellationToken.None);
+        string path = At(fixture.Fs, fixture.Install, BUNDLE);
+        byte[] original = fixture.Fs.File.ReadAllBytes(path);
+        byte[] changed = (byte[])original.Clone();
+        changed[0] ^= 1;
+        var coordinator = fixture.Coordinator((name, after) =>
+        {
+            if (name == "engine-apply" && !after)
+                fixture.Fs.File.WriteAllBytes(path, changed);
+        });
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await coordinator.ApplyAsync(fixture.Entry.Id, target, stock, false, _ => { }, CancellationToken.None));
+        Assert.That(fixture.Fs.File.ReadAllBytes(path), Is.EqualTo(changed));
+        Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, ".redux-transaction.active")), Is.False);
+
+        fixture.Fs.File.WriteAllBytes(path, original);
+        fixture.Coordinator().Reconcile(fixture.Entry.Id);
+        using var services = (ServiceProvider)Services(fixture);
+        await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(await SelectedPlan(fixture),
+            fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task FreshWindowsInstall_ReusesStockScanButDetectsChangesBeforePublication(bool keepBackup)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = keepBackup;
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        var plan = await SelectedPlan(fixture);
+        var messages = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        string path = At(fixture.Fs, fixture.Install, SHARED);
+        byte[] changed = fixture.Fs.File.ReadAllBytes(path);
+        changed[0] ^= 1;
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await service.ApplyToFolder(plan, fixture.Install, message =>
+            {
+                messages.Enqueue(message.English);
+                if (message.English == "Transaction staging complete. Rechecking the current game files...")
+                    fixture.Fs.File.WriteAllBytes(path, changed);
+            }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+
+        Assert.That(fixture.Fs.File.ReadAllBytes(path), Is.EqualTo(changed));
+        Assert.That(messages.Count(message => message == "Verifying the current installation..."), Is.EqualTo(1));
+        Assert.That(messages, Does.Contain("Checking installed file paths and sizes..."));
+        Assert.That(messages, Does.Not.Contain("Writing game files..."));
+    }
+
     [Test]
     public async Task WindowsCrossDriveInstall_RemovesItsPreparedRelease()
     {

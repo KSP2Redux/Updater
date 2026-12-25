@@ -132,10 +132,10 @@ public partial class InstallTransactionEngine
     public InstallTransactionResult Apply(InstallTransactionPlan plan, CancellationToken ct = default,
         Action<string>? progress = null) => Apply(plan, ct, progress, null);
 
-    // Only a live Omni switch can supply the ownership manifest it hashed under its installation lease.
+    // Only a live Omni install can supply the ownership manifest it hashed under its installation lease.
     // Recovery and standalone transactions always verify their own starting bytes.
     internal InstallTransactionResult Apply(InstallTransactionPlan plan, CancellationToken ct,
-        Action<string>? progress, StockBaselineManifest? verifiedCurrent)
+        Action<string>? progress, StockBaselineManifest? verifiedCurrent, bool verifyStockUndo = false)
     {
         ValidateRoots(plan, true);
         using FileSystemStream installationLock = AcquireLock(plan);
@@ -149,7 +149,7 @@ public partial class InstallTransactionEngine
         using StockArchive.PinnedEntries? stockSource = plan.UsesStockArchiveSource ? OpenStockEntries(plan, archive!, ct) : null;
         progress?.Invoke(InstallProgressMessages.CheckingInstallationBeforeStaging.English);
         using (RecipePerformance.Measure("install-transaction-current-check"))
-            VerifyInitial(plan, ct, verifiedCurrent);
+            VerifyInitial(plan, ct, verifiedCurrent, verifyStockUndo);
         long required = EstimateRequiredSpace(plan);
         string storage = _fileSystem.Path.GetDirectoryName(plan.TransactionRoot)!;
         long? available = _availableSpace(storage);
@@ -442,6 +442,8 @@ public partial class InstallTransactionEngine
             plan.Target.Files.Count(file => !plan.RetainedUnownedFiles.Contains(file.Path) &&
                 plan.CurrentFile(file.Path) != file);
         using var publication = new FileWorkProgress(InstallProgressMessages.WritingGameFiles, filesToPublish);
+        // This pass only removes case-unique originals. Discard its view before adding new names.
+        var removalListings = IsNativeWindows ? new StablePathListings() : null;
         Dictionary<string, int>? windowsUndoIndices = IsNativeWindows
             ? plan.Current.Files.Select((file, index) => (file.Path, Index: index))
                 .ToDictionary(file => file.Path, file => file.Index, StringComparer.Ordinal)
@@ -459,7 +461,7 @@ public partial class InstallTransactionEngine
             {
                 if (plan.IsMovedUndo(old))
                 {
-                    MoveVerifiedFile(active, removed, old);
+                    MoveVerifiedFile(active, removed, old, removalListings);
                     return;
                 }
                 RequireMatch(active, old);
@@ -468,6 +470,9 @@ public partial class InstallTransactionEngine
             });
             item.Complete();
         }
+        // Each new file and probe has a unique slot. Use this snapshot only for absence
+        // checks, which still query the live path. Inspect created files afresh.
+        var publicationListings = IsNativeWindows ? new StablePathListings() : null;
         for (int index = 0; index < plan.Target.Files.Count; index++)
         {
             ct.ThrowIfCancellationRequested();
@@ -484,9 +489,10 @@ public partial class InstallTransactionEngine
             {
                 if (IsNativeWindows)
                 {
-                    Safe(active);
+                    if (old is not null)
+                        Safe(active);
                     string? undo = old is null ? null : Blob(plan, "undo", windowsUndoIndices![old.Path]);
-                    PublishWindowsManagedFile(plan, staged, active, target, old, undo, index, ct);
+                    PublishWindowsManagedFile(plan, staged, active, target, old, undo, index, ct, publicationListings!);
                     return;
                 }
                 RequireMatch(staged, target);
@@ -515,14 +521,16 @@ public partial class InstallTransactionEngine
             RequireWindowsFileSecurity(destination, security);
     }
 
-    private void VerifyInitial(InstallTransactionPlan plan, CancellationToken ct, StockBaselineManifest? verifiedCurrent = null)
+    private void VerifyInitial(InstallTransactionPlan plan, CancellationToken ct, StockBaselineManifest? verifiedCurrent = null,
+        bool verifyStockUndo = false)
     {
         var listings = IsNativeWindows || IsNativeLinux ? new StablePathListings() : null;
         if (verifiedCurrent is not null && verifiedCurrent.ToJson().AsSpan().SequenceEqual(plan.Current.ToJson()))
         {
-            // Staging only reads the live tree. Recheck its paths now and hash it afresh before publication.
+            // A changed undo input could leave an invalid partial copy that blocks recovery.
+            // Hash copied originals before creating work. Recheck the entire tree before publication.
             VerifyFiles(plan.InstallRoot, plan.Current.Files, ct, InstallProgressMessages.CheckingInstalledFilePathsAndSizes,
-                listings, metadataOnly: true);
+                listings, metadataOnly: file => !verifyStockUndo || !plan.RequiresUndoBlob(file));
             VerifyGenerationLayout(plan, false, ct, listings);
         }
         else
@@ -575,7 +583,7 @@ public partial class InstallTransactionEngine
     }
 
     private void VerifyFiles(string root, IReadOnlyList<StockBaselineFile> files, CancellationToken ct,
-        InstallProgressMessage phase, StablePathListings? listings = null, bool metadataOnly = false)
+        InstallProgressMessage phase, StablePathListings? listings = null, Func<StockBaselineFile, bool>? metadataOnly = null)
     {
         using var verified = new FileWorkProgress(phase, files.Count);
         if ((IsNativeWindows || IsNativeLinux) && files.Count >= 64)
@@ -603,7 +611,7 @@ public partial class InstallTransactionEngine
         {
             using var item = verified.BeginFile();
             string path = At(root, file.Path);
-            if (metadataOnly)
+            if (metadataOnly?.Invoke(file) == true)
             {
                 Safe(path, listings);
                 var info = _fileSystem.FileInfo.New(path);

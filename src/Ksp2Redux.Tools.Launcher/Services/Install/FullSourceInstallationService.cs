@@ -502,7 +502,15 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         StockBaselineManifest owned = Manifest(catalog.Ownership);
         StockBaselineManifest current = repair ? ObserveOwned(catalog.InstallRoot, owned, ct) : owned;
         StockBaselineManifest? verifiedCurrent = null;
-        if (!isInitialConversion)
+        if (isInitialConversion && _os.IsWindows() && _preparation is FullSourcePreparationService &&
+            stock is { ExistingArchive: null } && stock.InstallationId == entry.Id &&
+            stock.SourceRoot == Root(entry) && catalog.Ownership.AsSpan().SequenceEqual(catalog.Stock))
+        {
+            // VerifyStockAsync just hashed this exact live tree. The engine still checks paths
+            // and sizes on admission and hashes every original again before publication.
+            verifiedCurrent = current;
+        }
+        else if (!isInitialConversion)
         {
             VerifyTree(Root(entry), current, ct,
                 new InstallProgressMessage("Checking the existing installation", "Install.Progress.VerifyExistingInstallation"),
@@ -725,7 +733,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         DiskSpaceService.Check(_diskSpace, operation.WorkRoot, _engine.EstimateRequiredSpace(plan), "Install.Disk.Install");
         using (RecipePerformance.Measure("install-transaction-total"))
             Boundary("engine-apply", () => result = _engine.Apply(plan, ct,
-                text => log(InstallProgressLocalization.KnownMessage(text)), verifiedCurrent));
+                text => log(InstallProgressLocalization.KnownMessage(text)), verifiedCurrent,
+                verifyStockUndo: catalog.Release is null));
         Operation ready = operation;
         operation = operation with { Phase = "terminal", Result = result };
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-result", ready);
