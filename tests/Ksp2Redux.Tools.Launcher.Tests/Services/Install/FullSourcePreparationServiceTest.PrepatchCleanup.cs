@@ -24,6 +24,54 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fs.File.ReadAllBytes(At(fs, fixture.StockRoot, first.Path)), Is.EqualTo(original));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task InvalidPrepatchIsReplacedOnlyAfterRebuildingAndUnknownFilesSurvive(bool corrupt)
+    {
+        var fixture = Create();
+        var fs = fixture.Fs;
+        string cache = At(fs, fixture.Storage, "full-source-preparation-v1");
+        string published = At(fs, cache, $"baselines/{Digest(fixture.Stock.ToJson())}");
+        string staging = At(fs, cache, $"prepatch-{Guid.NewGuid():N}");
+        CopyTree(fs, fixture.StockRoot, published, fixture.Stock);
+        var file = fixture.Stock.Files.First(f => f.Length > 0);
+        string path = At(fs, published, file.Path);
+        var log = new List<string>();
+        Task<bool> Reusable() => fixture.Preparation.CanReusePrepatchAsync(fixture.Stock, fixture.Stock,
+            message => log.Add(message.English), CancellationToken.None);
+
+        Assert.That(await Reusable(), Is.True);
+        if (corrupt)
+        {
+            var bytes = fs.File.ReadAllBytes(path);
+            bytes[0] ^= 1;
+            fs.File.WriteAllBytes(path, bytes);
+            Put(fs, published, "unknown.bin", [42]);
+        }
+        else
+            fs.File.Delete(path);
+        Assert.That(await Reusable(), Is.False);
+        Assert.That(log, Has.Some.Contains(file.Path));
+        Assert.That(fs.Directory.Exists(published), Is.True);
+
+        CopyTree(fs, fixture.StockRoot, staging, fixture.Stock);
+        Task Publish() => fixture.Preparation.PublishPrepatchAsync(staging, fixture.Stock,
+            message => log.Add(message.English), CancellationToken.None);
+        fs.File.Delete(At(fs, staging, file.Path));
+        await Assert.ThrowsAsync<InvalidDataException>(Publish);
+        Assert.That(fs.Directory.Exists(published), Is.True);
+        Assert.That(fs.File.Exists(path), Is.EqualTo(corrupt));
+        fs.File.Copy(At(fs, fixture.StockRoot, file.Path), At(fs, staging, file.Path));
+        await Publish();
+        Assert.That(await Reusable(), Is.True);
+        AssertTree(fs, published, fixture.Stock);
+        var leftovers = fs.Directory.GetDirectories(cache, "prepatch-*");
+        if (corrupt)
+            Assert.That(fs.File.ReadAllBytes(At(fs, leftovers.Single(), "unknown.bin")), Is.EqualTo(new byte[] { 42 }));
+        else
+            Assert.That(leftovers, Is.Empty);
+    }
+
     [Test]
     public void WindowsPrepatchSweepRetiresOnlyByteVerifiedOrphans()
     {

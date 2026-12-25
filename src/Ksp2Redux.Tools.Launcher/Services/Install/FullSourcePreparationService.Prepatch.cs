@@ -193,29 +193,89 @@ public partial class FullSourcePreparationService
         }
     }
 
+    internal async Task<bool> CanReusePrepatchAsync(StockBaselineManifest prepatch, StockBaselineManifest inputs,
+        Action<LogMessage>? log, CancellationToken ct)
+    {
+        string final = BaselineRoot(prepatch);
+        if (await AdoptSupersededBaselineAsync(prepatch, prepatch, final, ct))
+        {
+            PruneSupersededBaselines(prepatch);
+            return true;
+        }
+        string? mismatch = null;
+        if (await TreeMatchesAsync(final, inputs, ct, mismatchPath: path => mismatch = path))
+        {
+            if (SupersededBaselines(prepatch).Count != 0 && await TreeMatchesAsync(final, prepatch, ct))
+                PruneSupersededBaselines(prepatch);
+            return true;
+        }
+        if (mismatch is not null)
+            log?.Invoke(Loc.Message("Install.PrepatchMismatch", mismatch));
+        return false;
+    }
+
+    // Only displace an invalid baseline after its replacement has passed full verification.
+    internal async Task PublishPrepatchAsync(string staging, StockBaselineManifest prepatch, Action<LogMessage>? log,
+        CancellationToken ct)
+    {
+        bool verified;
+        using (RecipePerformance.Measure("install-prepatch-verify"))
+            verified = await TreeMatchesAsync(staging, prepatch, ct);
+        if (!verified)
+            throw new InvalidDataException("The applied prepatch does not match the release's pinned common baseline.");
+        ct.ThrowIfCancellationRequested();
+        string final = BaselineRoot(prepatch);
+        CreateDirectory(_fs.Path.GetDirectoryName(final)!);
+        RequireCacheChild(final, "baselines");
+        _paths.ValidateControlledPath(staging);
+        if (!_fs.Directory.Exists(final))
+        {
+            _fs.Directory.Move(staging, final);
+            return;
+        }
+
+        string cache = CacheRoot();
+        string previous = At(cache, $"{PREPATCH_STAGE_PREFIX}{Guid.NewGuid():N}");
+        _paths.ValidateControlledPath(previous);
+        _fs.Directory.Move(final, previous);
+        try
+        {
+            _fs.Directory.Move(staging, final);
+        }
+        catch
+        {
+            _fs.Directory.Move(previous, final);
+            throw;
+        }
+        if (!TryDiscardPrepatchCopy(cache, previous, prepatch, CancellationToken.None))
+            log?.Invoke(Loc.Message("Install.PrepatchPreserved", previous));
+    }
+
     private async Task<RecipeSource> PreparePrepatchSourceAsync(FullSourceReleaseDescriptor descriptor,
-        StockBaselineManifest prepatch, StockBaselineManifest inputs, FullSourceStockPreparation? stockPreparation,
-        CancellationToken ct, Action<LogMessage>? reportPreparation, Guid? installationId = null)
+        StockBaselineManifest prepatch, ReleaseRecipeManifest recipe, FullSourceTargetRetention? retention,
+        FullSourceStockPreparation? stockPreparation, CancellationToken ct, Action<LogMessage>? reportPreparation,
+        Guid? installationId = null)
     {
         using var timing = RecipePerformance.Measure("install-prepatch-total");
         if (_os.IsWindows())
             await Task.Run(() => DiscardVerifiedPrepatchCopies(prepatch, ct), ct);
         string final = BaselineRoot(prepatch);
-        if (await AdoptSupersededBaselineAsync(prepatch, prepatch, final, ct))
-        {
-            PruneSupersededBaselines(prepatch);
+        var inputs = ReleaseRecipePipeline.GetRecipeInputContract(recipe, prepatch, retention?.Paths);
+        if (await CanReusePrepatchAsync(prepatch, inputs, reportPreparation, ct))
             return new RecipeSource(prepatch, final, Projected: true);
-        }
-        if (await TreeMatchesAsync(final, inputs, ct))
-        {
-            // Only retire a superseded full cache when its replacement still verifies in full.
-            if (SupersededBaselines(prepatch).Count != 0 && await TreeMatchesAsync(final, prepatch, ct))
-                PruneSupersededBaselines(prepatch);
-            return new RecipeSource(prepatch, final, Projected: true);
-        }
-        if (_fs.Directory.Exists(final))
-            throw new InvalidDataException("The prepatch cache differs from its pinned contract and has been preserved.");
         string cache = CacheRoot();
+        if (_os.IsWindows())
+        {
+            // The copy stays on disk while packs and the release stage are materialized.
+            var target = StockBaselineManifest.FromJson(descriptor.TargetManifest);
+            var staged = retention is null ? target : ReleaseRecipePipeline.RetainedStageContract(target, retention.Paths);
+            var packs = ReleaseRecipePipeline.GetRequiredPackIndices(recipe, prepatch, retention?.Paths);
+            long growth = EstimatePackCacheGrowth(packs.Select(index => recipe.Packs[index]), ct);
+            string stages = At(cache, "stages");
+            CreateDirectory(stages);
+            CheckPreparationSpace(stages, staged, target, checked(growth + PrepatchWorkingBytes(prepatch, stockPreparation?.Stock)),
+                stockPreparation, null, reportPreparation, ct);
+        }
         string staging = At(cache, $"{PREPATCH_STAGE_PREFIX}{Guid.NewGuid():N}");
         string? distribution = _os.IsNativeUnix() && stockPreparation is null
             ? await RestorePrepatchArchiveAsync(descriptor, prepatch, staging, installationId, ct, reportPreparation)
@@ -236,15 +296,7 @@ public partial class FullSourcePreparationService
         {
             await ApplyVerifiedPrepatchAsync(descriptor, distribution, staging, reportPreparation);
             reportPreparation?.Invoke(Loc.Message("Install.Preparation.VerifyingPrepatch"));
-            bool verified;
-            using (RecipePerformance.Measure("install-prepatch-verify"))
-                verified = await TreeMatchesAsync(staging, prepatch, ct);
-            if (!verified)
-                throw new InvalidDataException("The applied prepatch does not match the release's pinned common baseline.");
-            CreateDirectory(_fs.Path.GetDirectoryName(final)!);
-            _paths.ValidateControlledPath(staging);
-            _paths.ValidateControlledPath(final);
-            _fs.Directory.Move(staging, final);
+            await PublishPrepatchAsync(staging, prepatch, reportPreparation, ct);
         }
         catch when (_os.IsWindows())
         {

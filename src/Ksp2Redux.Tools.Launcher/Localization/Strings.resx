@@ -1731,6 +1731,30 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Installed release {0} ({1}) is unavailable for repair.</value>
     <comment>{0} is the installed version and {1} is its release channel.</comment>
   </data>
+  <data name="Install.PrepatchMismatch" xml:space="preserve">
+    <value>Cached game file or directory failed verification at {0}. Preparing a fresh copy.</value>
+    <comment>{0} is the relative file or folder path that did not match the cached baseline.</comment>
+  </data>
+  <data name="Install.PrepatchPreserved" xml:space="preserve">
+    <value>Unrecognized cache contents were preserved at {0}.</value>
+    <comment>{0} is the directory containing the old cache after a successful rebuild.</comment>
+  </data>
+  <data name="Install.LegacySnapshot" xml:space="preserve">
+    <value>Saving the current installation for rollback...</value>
+    <comment>Progress message while saving a rollback copy of the previous game installation.</comment>
+  </data>
+  <data name="Install.LegacyRestored" xml:space="preserve">
+    <value>Restored your previous Redux installation.</value>
+    <comment>Shown after a failed upgrade restores the previous Redux version.</comment>
+  </data>
+  <data name="Install.LegacyRemainder" xml:space="preserve">
+    <value>Files that differ from the restored installation were preserved at {0}.</value>
+    <comment>{0} is the folder containing changed or new files from an unsuccessful upgrade.</comment>
+  </data>
+  <data name="Install.LegacyRetained" xml:space="preserve">
+    <value>Previous installation retained at {0}. Automatic restoration was unsafe.</value>
+    <comment>{0} is the location of the saved installation when rollback could not proceed safely.</comment>
+  </data>
   <data name="Install.LegacyStillInstalled" xml:space="preserve">
     <value>The upgrade stopped before uninstalling Redux. Your current installation is unchanged.</value>
     <comment>Shown when checking the selected release or available space fails before legacy removal.</comment>
@@ -1741,7 +1765,7 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <comment>Shown when restored legacy files fail the pinned stock hash check.</comment>
-    <value>Redux was uninstalled, but the game does not match the original stock files. Run Steam's Verify integrity of game files or Epic's Verify, then retry. No stock files were downloaded.</value>
+    <value>The restored game files did not match the original stock files. If Redux is still installed, uninstall it first. Run Steam's Verify integrity of game files or Epic's Verify, then retry. No stock files were downloaded.</value>
   </data>
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
     <value>The installation changed before the legacy upgrade started. Refresh the release list and retry.</value>

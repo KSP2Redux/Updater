@@ -59,9 +59,17 @@ public partial class FullSourcePreparationServiceTest
                     Is.EqualTo(restoreSnapshot ? new[] { "release.json" } : Array.Empty<string>()));
                 Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
                 Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, harmony)), Is.EqualTo("published bytes"));
-                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, plugin)), Is.EqualTo("older bytes"));
+                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, plugin)),
+                    Is.EqualTo(restoreSnapshot ? "snapshot bytes" : "older bytes"));
             });
 
+            if (restoreSnapshot)
+            {
+                // The conflicting files also exist inside the old uninstall archive.
+                Assert.That(fs.File.Exists(BackupPath(fixture)), Is.True);
+                services.GetRequiredService<ICacheService>().RecursivelyRestoreCache(fixture.Install, false, true);
+                Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, plugin)), Is.EqualTo("older bytes"));
+            }
             fs.File.Delete(At(fs, fixture.Install, harmony));
             fs.File.Delete(At(fs, fixture.Install, plugin));
             if (restoreSnapshot)
@@ -95,6 +103,61 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(failure!.Message, Does.Contain(plugin));
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, plugin)), Is.EqualTo("new user file"));
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
+    }
+
+    [TestCase("catalog-ownership:publish")]
+    [TestCase("cancel")]
+    [TestCase("stage-create")]
+    [TestCase("uninstall")]
+    public async Task LegacyUpgrade_RestoresLegacyFilesAndSettingsOnFailure(string fault)
+    {
+        var fixture = Create();
+        PutLegacyBackup(fixture);
+        string zip = BackupHash(fixture);
+        const string added = "mods/added-during-upgrade.txt";
+        const string boot = "KSP2_x64_Data/boot.config";
+        Put(fixture.Fs, fixture.Install, boot, "custom settings"u8.ToArray());
+        Put(fixture.Fs, fixture.Install, BUNDLE, "converted bytes"u8.ToArray());
+        var plan = await SelectedPlan(fixture);
+        using var cancellation = new CancellationTokenSource();
+        var coordinator = fixture.Coordinator((name, after) =>
+        {
+            if (name == fault && after == (fault == "catalog-ownership:publish"))
+                throw new IOException("Interrupted application");
+        });
+        var log = new List<string>();
+        var failure = await Assert.CatchAsync(() => coordinator.UpgradeLegacyAsync(fixture.Entry.Id, () =>
+        {
+            fixture.Fs.File.Delete(BackupPath(fixture));
+            fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, boot));
+            Put(fixture.Fs, fixture.Install, added, "new file"u8.ToArray());
+            if (fault == "uninstall")
+                throw new IOException("Interrupted uninstall");
+            CopyTree(fixture.Fs, fixture.StockRoot, fixture.Install, fixture.Stock);
+            if (fault == "cancel")
+                cancellation.Cancel();
+            return Task.CompletedTask;
+        }, () => fixture.Preparation.FetchSelectedPlanAsync(plan, fixture.Entry.Id, false, null, cancellation.Token),
+            log.Add, cancellation.Token, fixture.Install));
+
+        if (fault == "cancel")
+            Assert.That(failure, Is.InstanceOf<OperationCanceledException>());
+        else
+            Assert.That(failure.Message, Is.EqualTo(fault == "uninstall" ? "Interrupted uninstall" : "Interrupted application"));
+        if (fault == "catalog-ownership:publish")
+        {
+            Assert.That(coordinator.HasCatalog(fixture.Install), Is.True);
+            AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+            Assert.That(log, Has.Some.Contains("Previous installation retained"));
+            return;
+        }
+        Assert.That(coordinator.HasCatalog(fixture.Install), Is.False, string.Join("\n", log));
+        Assert.That(BackupHash(fixture), Is.EqualTo(zip));
+        string saved = fixture.Fs.Directory.GetDirectories(fixture.Root, ".redux-rollback-*-failed").Single();
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, saved, added)), Is.EqualTo("new file"));
+        Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, saved, "mods/user.txt")), Is.False);
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, boot)), Is.EqualTo("custom settings"));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo("converted bytes"));
     }
 
     [Test]
@@ -191,7 +254,7 @@ public partial class FullSourcePreparationServiceTest
     [TestCase("disabled_plugins.cfg")]
     [TestCase("feature_defaults.cfg")]
     [TestCase("Mods/example/plugin.dll")]
-    public async Task LegacyUpgrade_CreditsOnlyFilesRemovedByRestoreAndReusesTheMarkerOnRetry(string retained)
+    public async Task LegacyUpgrade_BudgetsRollbackEvenForRemovedFilesAndReusesTheMarkerOnRetry(string retained)
     {
         var fixture = Create();
         var fs = fixture.Fs;
@@ -223,6 +286,10 @@ public partial class FullSourcePreparationServiceTest
                 fs.File.Delete(BackupPath(fixture));
                 free += contents.Length;
             });
+        // Reclaiming the overlay cannot pay for its independent rollback copy.
+        await Assert.ThrowsAsync<InsufficientDiskSpaceException>(Apply);
+        Assert.That(fs.File.Exists(BackupPath(fixture)), Is.True);
+        free += 4 * 1024 * 1024;
         await Apply();
         AssertTree(fs, fixture.Install, fixture.Target);
         Assert.That(fs.FileInfo.New(At(fs, fixture.Install, retained)).Length, Is.EqualTo(contents.Length));
@@ -249,23 +316,25 @@ public partial class FullSourcePreparationServiceTest
             plan, fixture.Install, message => log.Add(message.English), (_, _) => { }, (_, _) => { }, CancellationToken.None));
         Assert.That(error!.InnerException, Is.TypeOf<InsufficientDiskSpaceException>());
         Assert.That(FullSourceInstallationService.HasRecoveryGuidance(error), Is.True);
-        Assert.That(log, Has.Some.Contains("Redux was uninstalled").And.Some.Contains("retry"));
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.True, string.Join("\n", log));
+        Assert.That(log, Has.Some.Contains("Restored your previous Redux installation"));
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
     }
 
     [TestCase(false), TestCase(true)]
-    public async Task LegacyUpgrade_FailedPackDownloadExplainsStockFallbackAndCanRetry(bool corruptCachedMarker)
+    public async Task LegacyUpgrade_FailedPackDownloadRestoresSnapshotAndCanRetry(bool corruptCachedMarker)
     {
         var fixture = Create();
         PutLegacyBackup(fixture);
+        bool corruptOnUninstall = corruptCachedMarker;
         using var services = (ServiceProvider)Services(fixture);
         Mock.Get(services.GetRequiredService<ICacheService>())
             .Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
             .Callback(() =>
             {
                 fixture.Fs.File.Delete(BackupPath(fixture));
-                if (!corruptCachedMarker)
+                if (!corruptOnUninstall)
                     return;
                 string marker = At(fixture.Fs, fixture.Storage,
                     $"full-source-preparation-v1/downloads/patches/{fixture.Patch.ChecksumSha256.ToUpperInvariant()}.patch");
@@ -282,11 +351,13 @@ public partial class FullSourcePreparationServiceTest
 
         var error = await Assert.ThrowsAsync<PatchDownloadException>(Apply);
         Assert.That(FullSourceInstallationService.HasRecoveryGuidance(error!), Is.True);
-        Assert.That(log, Has.Some.Contains("Redux was uninstalled").And.Some.Contains("retry"));
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.True, string.Join("\n", log));
+        Assert.That(log, Has.Some.Contains("Restored your previous Redux installation"));
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
 
         fixture.ResponseOverride = null;
+        corruptOnUninstall = false;
         await Apply();
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
         Assert.That(fixture.Requests.Count(request => request.Url.EndsWith("/release.json", StringComparison.Ordinal)),
@@ -303,6 +374,7 @@ public partial class FullSourcePreparationServiceTest
         Put(fixture.Fs, fixture.Install, BUNDLE, "legacy converted bytes"u8.ToArray());
         using var services = (ServiceProvider)Services(fixture);
         var cache = Mock.Get(services.GetRequiredService<ICacheService>());
+        string backupHash = BackupHash(fixture);
         bool uninstalled = false;
         cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false, true)).Callback(() =>
         {
@@ -345,6 +417,9 @@ public partial class FullSourcePreparationServiceTest
 
         if (shouldFail)
         {
+            Assert.That(BackupHash(fixture), Is.EqualTo(backupHash));
+            Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo("legacy converted bytes"));
+            Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "Redux/legacy.bin")), Is.EqualTo("legacy addition"));
             if (badAuthority) Assert.That(error, Is.EqualTo("Publisher contract invalid."));
             else Assert.That(error, Does.Contain("Verify integrity"));
             Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()),

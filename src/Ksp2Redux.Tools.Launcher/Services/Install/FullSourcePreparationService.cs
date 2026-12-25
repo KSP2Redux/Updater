@@ -171,7 +171,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             reportPreparation, prepareBackup, preflight, ownStage: true, legacyRecipe: legacyRecipe);
 
     internal async Task<RecipeArtifact> PreflightLegacyUpgradeAsync(InstallPlan plan, Guid installationId,
-        long restoreGrowth, long legacyZipBytes, Action<long, long> downloadProgress, Action<LogMessage> log, CancellationToken ct)
+        long restoreGrowth, long legacyZipBytes, long rollbackBytes, Action<long, long> downloadProgress, Action<LogMessage> log, CancellationToken ct)
     {
         var release = await ResolveSelectedPlanAsync(plan, ct);
         var descriptor = release.Descriptor;
@@ -191,7 +191,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             var recipe = await InspectArtifactAsync(release, ArtifactUrl(descriptor.R2ArtifactUrl, descriptor.GitHubArtifactUrl),
                 release.Patch.Size, release.Patch.ChecksumSha256, "", 0, descriptor.DownloadBytes, downloadProgress, ct);
             ReleaseRecipePipeline.ValidateFeedArtifact(recipe.Manifest, descriptor, release.Patch.Size);
-            CheckLegacyUpgradeSpace(installationId, descriptor, prepatch, recipe.Manifest, restoreGrowth, legacyZipBytes, log, ct);
+            bool cached = prepatch is not null && await CanReusePrepatchAsync(prepatch,
+                ReleaseRecipePipeline.GetRecipeInputContract(recipe.Manifest, prepatch), log, ct);
+            CheckLegacyUpgradeSpace(installationId, descriptor, prepatch, recipe.Manifest, restoreGrowth, legacyZipBytes, rollbackBytes, cached, log, ct);
             return recipe;
         }
         finally
@@ -295,8 +297,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 retention = new FullSourceTargetRetention(retainingId, paths.ToFrozenSet(StringComparer.Ordinal), installedRelease?.ManifestSha256);
             }
             var source = ReleaseManifestValidator.GetPrepatchBaseline(descriptor) is { } prepatch
-                ? await PreparePrepatchSourceAsync(descriptor, prepatch,
-                    ReleaseRecipePipeline.GetRecipeInputContract(stock.Manifest, prepatch, retention?.Paths), stockPreparation, ct, reportPreparation, installationId)
+                ? await PreparePrepatchSourceAsync(descriptor, prepatch, stock.Manifest, retention, stockPreparation, ct,
+                    reportPreparation, installationId)
                 : await SelectBaselineAsync(descriptor.Baselines, ct, stock.Manifest, retention?.Paths, reportPreparation, installationId);
             try
             {
@@ -1216,9 +1218,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             stock.HasUnixMetadata ? stock.UnixDirectoryModes : null);
     }
 
-    private async Task<bool> TreeMatchesAsync(string root, StockBaselineManifest manifest, CancellationToken ct, bool externalStock = false)
+    private async Task<bool> TreeMatchesAsync(string root, StockBaselineManifest manifest, CancellationToken ct, bool externalStock = false,
+        Action<string>? mismatchPath = null)
     {
-        if (!TreeDirectoriesMatch(root, manifest, ct, externalStock))
+        if (!TreeDirectoriesMatch(root, manifest, ct, externalStock, mismatchPath))
             return false;
 
         using var files = new FileWorkProgress(
@@ -1237,7 +1240,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                     return;
                 using var item = files.BeginFile();
                 if (!await MatchesAsync(At(root, file.Path), file, token, listings, externalStock))
-                    Volatile.Write(ref mismatch, 1);
+                {
+                    if (Interlocked.Exchange(ref mismatch, 1) == 0)
+                        mismatchPath?.Invoke(file.Path);
+                }
                 item.Complete();
             });
             return mismatch == 0;
@@ -1247,13 +1253,17 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             using var item = files.BeginFile();
             if (!await MatchesAsync(At(root, file.Path), file, ct, externalStock: externalStock))
+            {
+                mismatchPath?.Invoke(file.Path);
                 return false;
+            }
             item.Complete();
         }
         return true;
     }
 
-    private bool TreeDirectoriesMatch(string root, StockBaselineManifest manifest, CancellationToken ct, bool externalStock = false)
+    private bool TreeDirectoriesMatch(string root, StockBaselineManifest manifest, CancellationToken ct, bool externalStock = false,
+        Action<string>? mismatchPath = null)
     {
         _paths.ValidateControlledPath(root);
         if (!_fs.Directory.Exists(root))
@@ -1263,10 +1273,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             ct.ThrowIfCancellationRequested();
             string path = At(root, directory);
             _paths.ValidateControlledPath(path);
-            if (!_fs.Directory.Exists(path))
+            if (!_fs.Directory.Exists(path) ||
+                manifest.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fs, path, manifest.UnixDirectoryModes[directory], externalStock))
+            {
+                mismatchPath?.Invoke(directory);
                 return false;
-            if (manifest.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fs, path, manifest.UnixDirectoryModes[directory], externalStock))
-                return false;
+            }
         }
         return true;
     }

@@ -40,8 +40,20 @@ Local JSON, arbitrary ZIPs and catalog digests never supply release authority. C
 remain separate from production authentication evidence.
 
 Initial conversion requires verified pristine stock and independently known ownership.
-Legacy Redux upgrades run the existing uninstall followed by stock verification and
-a fresh install under one coordinator reservation. Complete canonical archives remain
+Legacy Redux upgrades keep one coordinator reservation through preflight, uninstall,
+stock verification, installation and rollback. Preflight checks the recipe's required
+cache files and budgets a cold rebuild if any are missing or damaged. A replacement
+is verified before publication. Unrecognized contents stay in a separate cache folder.
+
+Before uninstall, the coordinator copies the old installation to a unique sibling
+directory on the game volume and verifies its contents, including uninstall.zip and
+boot.config. This requires temporary free space for the whole installation. On a
+handled failure it reconciles any pending transaction before restoring the copy.
+A committed release or unresolved transaction prevents automatic replacement.
+Files differing from the restored tree stay in a separate directory named in the log.
+A process or power loss may leave the sibling copy for manual recovery.
+
+Complete canonical archives remain
 eligible for adoption. See [the backup contract](FullSourceInstallationService.Backup.md).
 The trusted stock contract includes StreamingAssets and empty directories. boot.config is in no contract.
 

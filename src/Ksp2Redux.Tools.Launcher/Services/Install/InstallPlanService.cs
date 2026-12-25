@@ -156,10 +156,20 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         }
 
         Task UpgradeLegacyAsync(Guid id, Func<Task> uninstall,
-            Func<Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)>> prepare) =>
-            fullSource is FullSourceInstallationService service
-                ? service.UpgradeLegacyWithMessagesAsync(id, uninstall, prepare, log, ct, install)
-                : fullSource!.UpgradeLegacyAsync(id, uninstall, prepare, patchLog, ct, install);
+            Func<Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)>> prepare,
+            Func<long, Task>? check = null)
+        {
+            if (fullSource is FullSourceInstallationService service)
+                return service.UpgradeLegacyWithMessagesAsync(id, uninstall, prepare, log, ct, install, check);
+            return fullSource!.UpgradeLegacyAsync(id, CheckAndUninstallAsync, prepare, patchLog, ct, install);
+
+            async Task CheckAndUninstallAsync()
+            {
+                if (check is not null)
+                    await check(0);
+                await uninstall();
+            }
+        }
 
         Task UninstallLegacyAsync()
         {
@@ -196,7 +206,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 FullSourcePreparationService.RecipeArtifact? recipe = null;
                 FullSourcePreparedTarget? legacyStage = null;
 
-                async Task PreflightAndUninstallAsync()
+                async Task PreflightAsync(long rollbackBytes)
                 {
                     if (selected is not null)
                     {
@@ -207,7 +217,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                                 [.. cacheService.IgnoredDirectories, fileSystem.Path.Combine("Redux", "Config")], ct,
                                 keepPlayerSettings: true);
                             recipe = await selected.PreflightLegacyUpgradeAsync(installPlan, entry.Id,
-                                backup.Extracted - removed, backup.Compressed, downloadProgress, log, ct);
+                                backup.Extracted - removed, backup.Compressed, rollbackBytes, downloadProgress, log, ct);
                         }
                         catch (Exception failure)
                         {
@@ -216,12 +226,11 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                             throw;
                         }
                     }
-                    await UninstallLegacyAsync();
                 }
 
                 try
                 {
-                    await UpgradeLegacyAsync(entry.Id, PreflightAndUninstallAsync,
+                    await UpgradeLegacyAsync(entry.Id, UninstallLegacyAsync,
                         async () =>
                         {
                             try
@@ -237,7 +246,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                             {
                                 throw Loc.Message("Install.LegacyStockVerificationFailed").ToException(message => new InvalidDataException(message, failure));
                             }
-                        });
+                        }, PreflightAsync);
                 }
                 finally
                 {

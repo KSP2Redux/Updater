@@ -12,6 +12,14 @@ public partial class FullSourcePreparationService
 {
     private const long PREPARATION_RESERVE_BYTES = 512L * 1024 * 1024;
 
+    private static long PrepatchWorkingBytes(StockBaselineManifest prepatch, StockBaselineManifest? original)
+    {
+        long bytes = Math.Max(prepatch.TotalBytes, original?.TotalBytes ?? 0);
+        long entries = Math.Max(prepatch.Files.Count + prepatch.Directories.Count,
+            (original?.Files.Count ?? 0) + (original?.Directories.Count ?? 0));
+        return checked(bytes + 4096L * (entries + 1));
+    }
+
     private long EstimateArchiveSpace(StockBaselineManifest stock) => _os.IsWindows()
         ? new StockArchive(_fs, _zip, compressEntries: true).EstimateCreationSpace(stock)
         : _archive.EstimateCreationSpace(stock);
@@ -19,7 +27,7 @@ public partial class FullSourcePreparationService
     // Before legacy restore we cannot know which stock contract will verify. Check the minimum
     // viable route now, then check the exact transaction after stock admission.
     private void CheckLegacyUpgradeSpace(Guid id, FullSourceReleaseDescriptor descriptor, StockBaselineManifest? prepatch,
-        ReleaseRecipeManifest recipe, long restoreGrowth, long legacyZipBytes, Action<LogMessage> log, CancellationToken ct)
+        ReleaseRecipeManifest recipe, long restoreGrowth, long legacyZipBytes, long rollbackBytes, bool cached, Action<LogMessage> log, CancellationToken ct)
     {
         var entry = Entry(id);
         string install = InstallRoot(entry);
@@ -32,8 +40,8 @@ public partial class FullSourcePreparationService
         long transaction = baselines.Min(source => EstimateTransaction(install, storage, source, target, source));
         long packs = prepatch is null ? baselines.Min(RequiredPackBytes) : RequiredPackBytes(prepatch);
         // The portable Linux path overlays only touched files. Other cold prepatches need a full tree.
-        long working = prepatch is not null && (_os.IsWindows() || prepatch.HasUnixMetadata) && !_fs.Directory.Exists(BaselineRoot(prepatch)) &&
-            SupersededBaselines(prepatch).Count == 0 ? prepatch.TotalBytes : 0;
+        long working = prepatch is not null && (_os.IsWindows() || prepatch.HasUnixMetadata) && !cached
+            ? PrepatchWorkingBytes(prepatch, baselines.MaxBy(source => source.TotalBytes)) : 0;
         bool shared = SameVolume(stages, install);
         if (!shared)
             DiskSpaceService.Check(_space, stages, checked(working + target.TotalBytes + packs + PREPARATION_RESERVE_BYTES),
@@ -42,7 +50,7 @@ public partial class FullSourcePreparationService
         long peak = shared ? checked(working + EstimateSharedPeak(stages, install, target.TotalBytes, archive, packs, transaction))
             : checked(archive + target.TotalBytes + transaction);
         long afterRestore = checked(restoreGrowth - legacyZipBytes + peak);
-        long required = Math.Max(0, Math.Max(restoreGrowth, afterRestore));
+        long required = checked(rollbackBytes + Math.Max(0, Math.Max(restoreGrowth, afterRestore)));
         DiskSpaceService.Check(_space, install, required, "Install.Disk.Install", log);
 
         long RequiredPackBytes(StockBaselineManifest source) => EstimatePackCacheGrowth(

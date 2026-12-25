@@ -20,8 +20,9 @@ Legacy uninstall requires its snapshot before it reverts BundleConversion throug
 scan before restoring uninstall.zip, removes legacy additions and preserves mods.
 Initial preparation requires the restored installation to match the complete pinned
 stock contract before downloading the release recipe. It never downloads replacement
-stock to repair a failed legacy restoration. Failure leaves the restored installation
-for Steam's Verify integrity of game files or Epic's Verify, followed by a retry.
+stock to repair a failed legacy restoration. A handled failure restores the previous
+legacy installation when safe. To repair damaged originals inside its uninstall ZIP,
+uninstall the legacy release, verify stock in Steam or Epic, then retry.
 Unknown files never acquire ownership. The first full-source generation becomes the
 baseline for subsequent updates.
 

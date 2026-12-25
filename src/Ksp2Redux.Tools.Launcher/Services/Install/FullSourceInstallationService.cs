@@ -311,7 +311,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
 
     internal async Task<FullSourceInstallationStatus> UpgradeLegacyWithMessagesAsync(Guid installationId,
         Func<Task> uninstall, Func<Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)>> prepare,
-        Action<LogMessage> log, CancellationToken ct, string expectedInstallRoot)
+        Action<LogMessage> log, CancellationToken ct, string expectedInstallRoot, Func<long, Task>? preflight = null)
     {
         EnsureSupported();
         if (_cleanup is not null)
@@ -324,11 +324,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         ct.ThrowIfCancellationRequested();
         // Decide before legacy uninstall removes its rollback ZIP. A retry may no longer enter this path.
         bool preserveRedux = HasRetainedReduxDirectory(entry);
-        await uninstall();
+        string root = Root(entry);
+        var previousVersion = entry.LastInstalledVersion;
+        var snapshot = await SaveLegacySnapshotAsync(entry, preflight, log, ct);
         bool applying = false;
         try
         {
-            string root = Root(entry);
+            await uninstall();
             ClearLegacyArtifacts(root, preserveRedux);
             ct.ThrowIfCancellationRequested();
             var (target, stock) = await prepare();
@@ -344,14 +346,29 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             }
 
             applying = true;
-            return await ApplyLockedAsync(entry, target, stock, false, log, ct);
+            var result = await ApplyLockedAsync(entry, target, stock, false, log, ct);
+            if (result.TransactionResult != InstallTransactionResult.Committed)
+                throw new IOException("The release transaction did not commit.");
+            if (snapshot is { } saved)
+                await Task.Run(() => DiscardLegacySnapshot(saved.Path, saved.Manifest));
+            return result;
         }
-        catch (Exception failure) when (!applying || failure is InsufficientDiskSpaceException)
+        catch (Exception failure) when (snapshot is not null || !applying || failure is InsufficientDiskSpaceException)
         {
-            log(Loc.Message("Install.LegacyRemovedRetry"));
+            if (snapshot is { } saved)
+            {
+                if (await Task.Run(() => RestoreLegacySnapshot(entry, saved.Path, saved.Manifest, log)) &&
+                    entry.LastInstalledVersion != previousVersion)
+                {
+                    entry.LastInstalledVersion = previousVersion;
+                    _configuration.TrySave();
+                }
+            }
+            else
+                log(Loc.Message("Install.LegacyRemovedRetry"));
             if (failure is InsufficientDiskSpaceException)
             {
-                // The final space check can also fail. The UI would otherwise report an untouched game.
+                // The failure occurred after uninstall started. Report the actual recovery outcome.
                 var wrapped = failure.ToLogMessage().ToException(message => new IOException(message, failure));
                 wrapped.Data[RECOVERY_GUIDANCE] = true;
                 throw wrapped;
