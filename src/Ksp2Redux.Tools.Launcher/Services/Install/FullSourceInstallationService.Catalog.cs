@@ -56,13 +56,19 @@ public partial class FullSourceInstallationService
         // The release settings for a Redux target, or the original settings to restore for a stock target.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, string>? BootConfigSettings = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool BackupOmitted = false,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ExistingStockPaths = null)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ExistingStockPaths = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DirectPublication = false)
     {
         /// <summary>
         /// Gets whether the game already matched stock when uninstall started.
         /// </summary>
         [JsonIgnore]
         public bool IsStockRepair => IsRepair && Release is null;
+
+        /// <summary>Gets whether a private copy of external stock supplies this restoration.</summary>
+        [JsonIgnore]
+        public bool IsExternalStockRestore => Release is null && !IsRepair && BackupOmitted &&
+            Archive is null && !StockArchiveSource && !SparseSourceStaging;
     }
 
     private record Envelope(int FormatVersion, string Sha256, byte[] Payload);
@@ -339,6 +345,29 @@ public partial class FullSourceInstallationService
 
     private Operation ReadOperation(Ksp2InstallEntry entry, Catalog catalog)
     {
+        Operation operation = ReadOperationContracts(entry, catalog);
+        if (!ProtectedRootsStillConfigured(entry, operation))
+            throw new InvalidDataException("Protected paths are outside configured installations and controlled storage.");
+        return operation;
+    }
+
+    private bool ProtectedRootsStillConfigured(Ksp2InstallEntry entry, Operation operation)
+    {
+        foreach (string root in operation.ProtectedRoots)
+        {
+            if (root != CatalogRoot(entry) &&
+                _fs.Path.GetDirectoryName(root) != StorageRoot(entry) &&
+                !_configuration.Config.Ksp2Installs.Where(other => other.Id != entry.Id).Select(ProtectedRoot).Contains(root))
+                return false;
+            _engine.ValidateReferencedPath(root);
+        }
+        return true;
+    }
+
+    // A verified storefront reinstall can compare historical contracts even when another
+    // profile has moved. Resuming the operation or removing its files still needs its roots.
+    private Operation ReadOperationContracts(Ksp2InstallEntry entry, Catalog catalog)
+    {
         Guid id = catalog.Pending ?? throw new InvalidDataException("No operation is pending.");
         Operation operation = Read<Operation>(OperationPath(entry, id));
         if (operation.Current is null || operation.Target is null || operation.ReleaseManifest is null ||
@@ -389,28 +418,28 @@ public partial class FullSourceInstallationService
         if (operation.StockArchiveSource && (!CanRetirePayloads || operation.Release is not null || operation.IsRepair ||
             operation.SparseSourceStaging || !operation.ChangedFileStaging || operation.Archive is null))
             throw new InvalidDataException("Archive-backed staging requires an exact stock restoration.");
-        if (operation.MovedFileUndo && (!CanRetirePayloads || !operation.ChangedFileStaging))
-            throw new InvalidDataException("Moved-file undo requires changed-file staging on a verified host.");
-        if (operation.OwnedSourceStaging && (!operation.MovedFileUndo || operation.StockArchiveSource || operation.Release is null))
-            throw new InvalidDataException("Owned source staging requires a release directory source.");
+        ValidateStaging(operation);
         if (operation.Archive is { } archive)
         {
             ValidateArchiveReference(entry, archive);
             if (catalog.Archive is { } original && archive != original)
                 throw new InvalidDataException("The operation replaced the original immutable archive reference.");
         }
-        foreach (string root in operation.ProtectedRoots)
-        {
-            _engine.ValidateReferencedPath(root);
-            if (root != CatalogRoot(entry) &&
-                _fs.Path.GetDirectoryName(root) != StorageRoot(entry) &&
-                !_configuration.Config.Ksp2Installs.Where(other => other.Id != entry.Id).Select(ProtectedRoot).Contains(root))
-                throw new InvalidDataException("Protected paths are outside configured installations and controlled storage.");
-        }
         // The digest of an earlier build's plan covers contracts that listed boot.config, so it cannot match this build's plan.
         if (operation.Phase != "preparing" && catalog.LegacyStored is null && BuildPlan(entry, catalog, operation).GetDigest() != operation.PlanDigest)
             throw new InvalidDataException("The operation plan digest is invalid. Evidence retained.");
         return operation;
+    }
+
+    private void ValidateStaging(Operation operation)
+    {
+        if (operation.MovedFileUndo && (!CanRetirePayloads || !operation.ChangedFileStaging))
+            throw new InvalidDataException("Moved-file undo requires changed-file staging on a verified host.");
+        if (operation.OwnedSourceStaging && (!operation.MovedFileUndo || operation.StockArchiveSource ||
+            (operation.Release is null && !(operation.IsExternalStockRestore && operation.DirectPublication))))
+            throw new InvalidDataException("Owned source staging requires a verified private directory source.");
+        if (operation.DirectPublication && (!operation.OwnedSourceStaging || !_os.IsWindows() || !_engine.IsNativeWindows))
+            throw new InvalidDataException("Direct publication requires a private Windows directory source.");
     }
 
     private static void ValidateBootConfigSettings(Dictionary<string, string> settings)
@@ -496,7 +525,7 @@ public partial class FullSourceInstallationService
             WorkRoot(entry, operation.TransactionId), current, target, Manifest(catalog.Stock),
             operation.Archive, retained, unowned,
             operation.ProtectedRoots, operation.ChangedFileStaging, operation.StockArchiveSource, operation.MovedFileUndo,
-            operation.OwnedSourceStaging, operation.BackupOmitted);
+            operation.OwnedSourceStaging, operation.BackupOmitted, operation.DirectPublication);
     }
 
     private T Read<T>(string path)

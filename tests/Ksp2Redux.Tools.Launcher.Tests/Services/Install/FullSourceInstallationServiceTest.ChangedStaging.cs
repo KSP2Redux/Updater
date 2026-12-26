@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Services.Install;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
@@ -139,6 +140,62 @@ public partial class FullSourceInstallationServiceTest
         fixture.Fs.File.WriteAllText(fixture.Archive, "changed existing archive");
         await Assert.ThrowsAsync<IOException>(() => Apply(fixture, initial: false, repair: true));
         Assert.That(fixture.Fs.File.ReadAllText(fixture.Archive), Is.EqualTo("changed existing archive"));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ReenabledBackup_ReusesOnlyAnIntactReleasedStockArchive(bool truncated)
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        byte[] archive = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+        await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+        string released = fixture.Fs.Directory.EnumerateFiles(fixture.Root, "*-released-stock.zip", SearchOption.AllDirectories).Single();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        fixture.Entry.KeepStockBackup = true;
+        fixture.Entry.StockSourceFolder = null;
+
+        var service = fixture.Service();
+        ManagedInstallBudget Preflight() => service.PreflightManagedInstall(fixture.Entry.Id, fixture.Install, fixture.Target2.Identity,
+            fixture.Target3.Manifest, false, CancellationToken.None);
+        if (truncated)
+        {
+            fixture.Fs.File.WriteAllBytes(released, archive[..^1]);
+            Assert.That(() => Preflight(), Throws.TypeOf<IOException>().With.Message.Contains(released));
+            Assert.That(fixture.Fs.File.ReadAllBytes(released), Is.EqualTo(archive[..^1]));
+            Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+            return;
+        }
+        Assert.That(Preflight().NewBackup, Is.Null);
+        Generation(fixture, await Apply(fixture, service, fixture.Target3, initial: false));
+        Assert.That(fixture.Fs.File.Exists(released), Is.False);
+        Preserved(fixture, archive);
+    }
+
+    [Test]
+    public async Task InterruptedOptOut_RollbackReportsDamageToPreviousBackup()
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        fixture.Entry.KeepStockBackup = false;
+        var interrupted = fixture.Service((step, after) =>
+        {
+            if (step == "operation-ready:publish" && after)
+                throw new IOException("Interrupted before changing the installed game.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted, fixture.Target3, initial: false));
+        byte[] bytes = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+        bytes[^1] ^= 1;
+        fixture.Fs.File.WriteAllBytes(fixture.Archive, bytes);
+
+        var recovered = fixture.Service().Reconcile(fixture.Entry.Id)!;
+        Assert.That(recovered.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
+        Assert.That(recovered.ArchiveFailure, Is.TypeOf<InvalidDataException>());
+        Assert.That(recovered.Release, Is.EqualTo(fixture.Target2.Identity));
+        Generation(fixture, recovered);
+        Preserved(fixture, bytes);
     }
 
     [Test]

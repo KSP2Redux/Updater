@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Abstractions;
 using System.Net;
@@ -17,6 +16,16 @@ namespace Ksp2Redux.Tools.Launcher.Services.Feeds;
 /// </summary>
 public interface IPatchDownloadService
 {
+    /// <summary>Share transfer limits, disk reservations and progress across requests as they become ready.</summary>
+    /// <param name="source">The selected public source.</param>
+    /// <param name="maxConcurrency">The maximum active transfers.</param>
+    /// <param name="totalBytes">The total expected download size.</param>
+    /// <param name="log">The user-facing log callback.</param>
+    /// <param name="progress">The aggregate byte-progress callback.</param>
+    /// <returns>A function to submit one request to this queue.</returns>
+    Func<PatchDownloadRequest, CancellationToken, Task<string>> CreateQueue(PatchDownloadSource source,
+        int maxConcurrency, long totalBytes, Action<LogMessage> log, Action<long, long> progress);
+
     /// <summary>
     /// Enqueues every request with one shared transfer limit.
     /// </summary>
@@ -58,15 +67,21 @@ public sealed class PatchDownloadService(
         Action<long, long> progress,
         CancellationToken ct)
     {
+        var enqueue = CreateQueue(source, maxConcurrency, requests.Sum(request => request.Patch.Size), log, progress);
+        return requests.Select(request => enqueue(request, ct)).ToList();
+    }
+
+    /// <inheritdoc />
+    public Func<PatchDownloadRequest, CancellationToken, Task<string>> CreateQueue(PatchDownloadSource source,
+        int maxConcurrency, long totalBytes, Action<LogMessage> log, Action<long, long> progress)
+    {
         int concurrency = Math.Clamp(maxConcurrency, 1, 8);
         var transferLimit = new SemaphoreSlim(concurrency, concurrency);
-        var aggregate = new AggregateDownloadProgress(requests.Sum(request => request.Patch.Size), progress);
+        var aggregate = new AggregateDownloadProgress(totalBytes, progress);
         var stagingSpace = new StagingSpaceCoordinator(diskSpaceService);
         progress(0, aggregate.TotalBytes);
 
-        return requests
-            .Select(request => DownloadPatchAsync(request, source, transferLimit, stagingSpace, aggregate, log, ct))
-            .ToList();
+        return (request, ct) => DownloadPatchAsync(request, source, transferLimit, stagingSpace, aggregate, log, ct);
     }
 
     private async Task<string> DownloadPatchAsync(
@@ -394,7 +409,7 @@ public sealed class PatchDownloadService(
 
     private sealed class AggregateDownloadProgress(long totalBytes, Action<long, long> callback)
     {
-        private readonly ConcurrentDictionary<string, long> _bytesByItem = new();
+        private readonly Dictionary<string, long> _bytesByItem = new();
         private readonly Lock _reportLock = new();
         private long _lastReported;
 
@@ -402,11 +417,15 @@ public sealed class PatchDownloadService(
 
         public void Report(string key, long bytes)
         {
-            _bytesByItem.AddOrUpdate(key, bytes, (_, previous) => Math.Max(previous, bytes));
-            long current = Math.Min(TotalBytes, _bytesByItem.Values.Sum());
             lock (_reportLock)
             {
-                _lastReported = Math.Max(_lastReported, current);
+                // Count high-water marks so a retry cannot rewind progress or count bytes twice.
+                long previous = _bytesByItem.GetValueOrDefault(key);
+                if (bytes > previous)
+                {
+                    _bytesByItem[key] = bytes;
+                    _lastReported += Math.Min(TotalBytes - _lastReported, bytes - previous);
+                }
                 callback(_lastReported, TotalBytes);
             }
         }

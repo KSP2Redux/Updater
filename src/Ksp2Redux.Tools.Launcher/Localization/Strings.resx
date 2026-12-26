@@ -568,7 +568,7 @@ https://ksp2redux.org</value>
     <comment>Line under the stage heading. {0} = the folder the game is downloaded into.</comment>
   </data>
   <data name="Steam.Download.Hint" xml:space="preserve">
-    <value>You can stop and come back later. Finished files are kept and the download picks up where it left off.</value>
+    <value>Ordinary downloads can resume. When replacing a Redux installation, move any partial download out of the game folder before trying again.</value>
     <comment>Small note at the bottom of the download window.</comment>
   </data>
   <data name="Steam.Download.Stage.Connecting" xml:space="preserve">
@@ -1751,6 +1751,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Files that differ from the restored installation were preserved at {0}.</value>
     <comment>{0} is the folder containing changed or new files from an unsuccessful upgrade.</comment>
   </data>
+  <data name="Install.LegacyFilesPreserved" xml:space="preserve">
+    <value>Files from your previous installation were kept at {0}. Check this folder for personal files before deleting it.</value>
+    <comment>{0} is the folder containing files preserved after a successful legacy upgrade.</comment>
+  </data>
   <data name="Install.LegacyRetained" xml:space="preserve">
     <value>Previous installation retained at {0}. Automatic restoration was unsafe.</value>
     <comment>{0} is the location of the saved installation when rollback could not proceed safely.</comment>
@@ -1766,6 +1770,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <comment>Shown when restored legacy files fail the pinned stock hash check.</comment>
     <value>The restored game files did not match the original stock files. If Redux is still installed, uninstall it first. Run Steam's Verify integrity of game files or Epic's Verify, then retry. No stock files were downloaded.</value>
+  </data>
+  <data name="Install.LegacyArchivedLoader" xml:space="preserve">
+    <value>The legacy backup in '{0}' would restore '{1}' and could turn BepInEx back on. Move any current copy of '{1}' outside the game folder. Choose Uninstall Redux, then move the restored '{1}' outside the game folder before starting the game. You can then retry the upgrade.</value>
+    <comment>Shown before a legacy upgrade that would restore a mod loader. {0} is the game folder and {1} is the archived loader filename.</comment>
   </data>
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
     <value>The installation changed before the legacy upgrade started. Refresh the release list and retry.</value>
@@ -1799,12 +1807,20 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Downloading only the packs you don’t have...</value>
     <comment>Install log message before fetching the release recipe's payload packs.</comment>
   </data>
+  <data name="Install.Preparation.BuildWhileDownloading" xml:space="preserve">
+    <value>Building game files as each download finishes...</value>
+    <comment>Install log message for a fresh install using verified packs as they arrive.</comment>
+  </data>
+  <data name="Install.Preparation.BuildAndBackUpWhileDownloading" xml:space="preserve">
+    <value>Backing up the original game and building new files as downloads finish...</value>
+    <comment>Install log message when ZIP creation can start during the download.</comment>
+  </data>
   <data name="Install.Preparation.PacksReady" xml:space="preserve">
-    <value>All {0:N0} packs are ready. Building the new game files...</value>
+    <value>Release packs are ready ({0:N0}). Building the new game files...</value>
     <comment>Install log message on completion of pack preparation, including cached packs. {0} = pack count.</comment>
   </data>
   <data name="Install.Preparation.PacksReadyWithBackup" xml:space="preserve">
-    <value>All {0:N0} packs are ready. Creating a backup and building the new game files...</value>
+    <value>Release packs are ready ({0:N0}). Creating a backup and building the new game files...</value>
     <comment>Install log message before concurrent recovery ZIP creation and release reconstruction. {0} = pack count.</comment>
   </data>
   <data name="Install.Preparation.ReconstructingWithBackup" xml:space="preserve">
@@ -2117,8 +2133,8 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>A warning when original settings cannot be restored. boot.config is a file name.</comment>
   </data>
   <data name="Install.Backup.UnavailableOrChanged" xml:space="preserve">
-    <value>The immutable original stock backup is unavailable or changed.</value>
-    <comment>Error when the original KSP2 recovery ZIP is missing or no longer matches its recorded contents.</comment>
+    <value>The original game backup is missing or has changed at '{0}'. If the ZIP is still there, move it outside the game folder. Run Repair and select a verified copy of the original game if prompted.</value>
+    <comment>Recovery guidance when the stock ZIP is missing or changed. {0} is the expected ZIP path.</comment>
   </data>
   <data name="Install.Cleanup.CheckingTemporaryFiles" xml:space="preserve">
     <value>The game generation was verified and saved. Checking cleanup candidates...</value>
@@ -2131,6 +2147,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.Cleanup.ProfileBusy" xml:space="preserve">
     <value>The launcher is cleaning up a finished install. Try changing the profile after cleanup finishes.</value>
     <comment>Error when editing an installation profile while the launcher is cleaning up the completed installation.</comment>
+  </data>
+  <data name="Steam.Depot.IncompatibleStock" xml:space="preserve">
+    <value>The Steam download doesn’t match the original game file ‘{0}’. Download the game from its original store or choose another empty folder.</value>
+    <comment>Shown before downloading game data when the Steam file list differs from the recorded stock version.</comment>
+  </data>
+  <data name="Install.Cleanup.RecoveryBusy" xml:space="preserve">
+    <value>The launcher is still cleaning up the previous installation. Wait for cleanup to finish, then try again.</value>
+    <comment>Shown when the launcher needs to check a newly downloaded game while cleanup is still running.</comment>
   </data>
   <data name="Install.Error.MacStorageGroup" xml:space="preserve">
     <value>The game and its recovery folder must be on the same APFS volume and share the same group. Choose a game folder that inherits its parent folder’s group.</value>
@@ -2264,9 +2288,27 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>The installed generation changed after update preparation. Prepare the release again.</value>
     <comment>Error when the game installation changes while its update is being prepared.</comment>
   </data>
+  <data name="Install.Error.DirectoryPermissions" xml:space="preserve">
+    <value>The permissions on '{0}' have changed. Restore this folder's permissions to {1} and try again. Leave the files inside it unchanged.</value>
+    <comment>A Linux or macOS folder has changed permissions. {0} is the full path and {1} is the original mode in octal.</comment>
+  </data>
   <data name="Install.Cleanup.OverlapsInstallation" xml:space="preserve">
     <value>A configured installation now overlaps disposable storage. Payloads retained.</value>
     <comment>Error when temporary storage scheduled for deletion overlaps a configured game installation. The files are kept to protect the game installation.</comment>
+  </data>
+  <data name="Install.Error.StockMismatch" xml:space="preserve">
+    <value>The launcher couldn't verify the original game files in '{0}'.</value>
+    <comment>Shown when no original installation matches. {0} is the game folder.</comment>
+  </data>
+  <data name="Install.Error.StockMismatchPath" xml:space="preserve">
+    <value>The original game file or folder '{1}' is missing or has changed in '{0}'.</value>
+    <comment>Shown before downloads when the original installation is incomplete or modified. {0} is the game folder and {1} is the mismatching path.</comment>
+  </data>
+  <data name="Install.Error.StockRecovery" xml:space="preserve">
+    <value>{0}
+
+Move any mods or custom files you want to keep out of the game folder. Verify the original game in Steam or Epic, or restore a clean portable copy, then try again.</value>
+    <comment>How to recover after verifying stock failed. {0} explains what the launcher could not verify.</comment>
   </data>
   <data name="Install.Error.UnexpectedInStock" xml:space="preserve">
     <value>The launcher found files or folders it did not expect in stock KSP2.</value>

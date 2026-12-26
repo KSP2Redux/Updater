@@ -6,13 +6,25 @@ and launch guards. Both normal containers register it. Legacy mutation remains g
 This moves installation coordination forward. It does not complete Omnipatching or
 enable unauthenticated local release installation.
 
-Each installation defaults to keeping its verified stock ZIP. Turning retention off takes effect on the next successful Omni install or update. The launcher records the archive policy in the operation, keeps the old ZIP through rollback, and removes only the previously verified ZIP after commit. Repair and updates can use a verified stock folder selected by the user or a separate Steam download when their inputs are missing. Re-enabling retention on an installation without a ZIP requires verified originals to build a new one.
+New installations default to leaving the stock ZIP off. Explicit choices are preserved.
+The launcher still keeps temporary rollback files until it verifies and commits the new game.
+Turning retention off removes only the previously verified ZIP after a successful Omni
+install or update. Repair and updates can use a verified stock folder or a separate Steam
+download. Turning retention back on requires verified originals to build the ZIP.
+When retention is re-enabled, the launcher can reuse the exact ZIP kept after a
+previous uninstall. It checks the recorded stock contract and size before downloading
+and verifies the full archive hash before moving the ZIP back. Without that backup
+it requests the original storefront files before preparing packs. Save and craft
+backups use their own policy.
 
-New operations use the canonical engine's version-two changed-file staging policy.
-The complete prepared target is still verified. New Windows operations copy only
-changed owned inputs into the coordinator's separate source
-stage. Only changed owned target files and necessary undo are then
-copied into engine storage. Existing operations without the optional
+The recipe verifies closed output files. The coordinator and transaction engine
+check the transferred source before mutation. A live, single-use prepared target binds its exact path,
+manifest and open receipt, so handing it to the coordinator needs no extra read of the
+whole stage. Independently supplied targets still require complete verification.
+Linux moves additions into transaction storage and checks their hashes during the move.
+New Windows operations publish additions directly from the private source and stage
+replacements and their undo separately. This includes stock restored from a
+launcher-owned copy of an external installation. Existing operations without the optional
 `ChangedFileStaging` field retain version-one plan digests and recovery. The false
 default is omitted during canonical serialization so old envelopes still round-trip.
 Windows terminal source/engine payload retirement now follows the existing coordinator
@@ -30,6 +42,25 @@ ownership. Source file hashes and a local catalog checksum are not authenticatio
 The production `FullSourcePreparationService` now uses configured HTTPS/GitHub authority metadata
 and reconstructs exact packs against publisher-curated stock definitions. Details and authentication
 limitations are in `Documentation/Omnipatching/LAUNCHER-PREPARATION.md` in the game checkout.
+The launcher fills each free download slot as soon as a pack finishes. All transfers share
+the configured limit, disk reservations and byte progress. Within a recipe, indices with the
+same checksum share one verified download and count once toward transfer bytes. Each index
+still receives its own path entry for reconstruction. A failed transfer cancels the remaining
+workers before the preparation lease is released.
+
+On a fresh Windows or Linux install, the launcher can start building files during
+the downloads. It waits for and verifies every pack needed for the next file
+before opening that output. If the user wants a stock backup, the launcher can
+also start writing it once the original files and disk budget have passed their
+checks. This requires a private stage on the game volume and no explicit file
+or directory exclusions. The receipt covers both the stage and the ZIP.
+
+Cancellation finishes the current game file so cleanup can recognize its complete
+contents. A failed download, build or backup stops the other workers. They all
+exit before the stage is released. A failed download still reports whether the
+user can retry through another mirror. The game folder stays untouched during
+reconstruction.
+
 Windows game recipes with embedded prepatches use the same packages and byte contracts on Windows
 and Linux. On Linux the coordinator records existing POSIX permissions in the stock and installation
 contracts after verifying the publisher's bytes. Retained directories such as a player's Redux folder
@@ -40,18 +71,80 @@ Local JSON, arbitrary ZIPs and catalog digests never supply release authority. C
 remain separate from production authentication evidence.
 
 Initial conversion requires verified pristine stock and independently known ownership.
+When multiple storefronts are possible, the launcher checks the original executable
+before starting large parallel reads. A mismatch names the affected path when it can
+be identified. An unowned file that differs from the release stops the install before
+the release downloads. An exact unowned match stays outside launcher ownership.
+
 Legacy Redux upgrades keep one coordinator reservation through preflight, uninstall,
 stock verification, installation and rollback. Preflight checks the recipe's required
 cache files and budgets a cold rebuild if any are missing or damaged.
 
-On Windows, a cold prepatch copies only the files modified by the embedded patch.
+Managed updates check for unowned path conflicts and a missing or truncated pinned ZIP
+before requesting the recipe. Before downloading packs, the launcher checks the live
+generation even when the recipe uses a separate stock folder. Immediate application
+checks the installation ID, root, release and ownership manifest against the preflight
+result under the coordinator lock. A retry after rollback
+can use that check to select a stock recipe if the entire storefront contract matches.
+Explicit Repair can replace a missing backup. It stops before downloading if a file
+has replaced an owned directory or a folder now occupies a file path. It compares the installed files with
+the desired release, then records the actual surviving owned files under the installation
+lock so rollback can restore them. The engine checks the undo inputs and verifies the
+current generation again before publication. A changed Unix directory mode stops
+preparation with the path and expected permissions. Repair can restore a missing
+directory but cannot change permissions on a surviving shared directory.
+
+For stock-based updates and repairs on Windows and portable Linux installations,
+preparation retains matching files in place. It requests only the packs needed for
+the remaining files and checks retained files again under the coordinator lock.
+On Linux the comparison includes the permissions the installed files must have.
+When the embedded prepatch recipe needs only downloaded bytes, reconstruction
+can proceed without locating another stock installation. Creating a recovery ZIP
+still requires a verified complete source.
+
+On local Windows NTFS and ReFS volumes, preparation can hold up to 256 large, unique
+inputs read-only during reconstruction. A fresh single-use install can keep these
+handles until the coordinator verifies stock under the profile lease. To reuse a
+hash, each reader reopens the live path with write and delete sharing denied while
+the first handle is still open. The contract, volume, file ID and length must match.
+The recipe checks the live paths and streams again at the end. Other inputs are
+hashed normally. All handles close before the exclusive files-in-use check or when
+a failed or canceled operation releases its stage. No verification survives a restart.
+
+On Linux, a first install hashes stock before downloading packs. A retry after
+rollback or an update from an installed release checks the managed files and
+their native permissions. Additional files needed by a portable recipe are
+verified separately. For immediate application, a matching live recipe input
+can reuse its check if its inode change time predates the scan. A recent, missing
+or ambiguous change time triggers another hash. The launcher still validates file
+paths, lengths, permissions and UnityFS bounds, then checks every closed output.
+The coordinator hashes the live originals again under the profile lease before accepting the
+stage. Overlay files, other source folders and standalone preparation retain their
+own checks. The engine verifies the current generation again before publication.
+
+Windows and fresh portable installs on Linux copy only the files modified by the
+embedded patch. Linux can reuse the original game the same way after a first-install
+rollback. The launcher checks the recorded permissions and requires a complete match
+to one storefront's files and directories. The space estimate counts a portable
+file that inherits its old permissions as unchanged when its bytes still match.
 The recipe reads the verified results from a temporary overlay and reads unchanged
-files directly from stock. The backup can read the same stock tree concurrently.
+files directly from stock. Cleanup leaves a changed or unrecognized overlay in place.
+The backup can read the same stock tree concurrently.
+When a Linux repair or update needs original files, the launcher tries the
+profile's recovery ZIP first. It then prefers a verified, independent stock
+folder selected for that profile over extracting another profile's archive.
+The launcher reads unchanged inputs directly from this folder and patches only
+private copies. The donor keeps its original permissions.
 Preflight includes both patch inputs and outputs, release packs, the stage and
 the installation transaction. Separate volumes are checked independently.
-Repairs can extract only required inputs from the stock archive. Once a launcher-owned
-stage is reconstructed, the selected downloads and verified baseline cache files
-can be discarded. A subsequent retry may download them again. Unrecognized files,
+For a Windows or Linux repair, the launcher can read just the required recipe
+inputs, storefront executable and patch inputs from a separate stock folder.
+Windows can also read those inputs from an archive. A missing required file
+or directory rules out that donor. An unrelated missing file is harmless for
+repair and still rules out using the folder for backup or restoration.
+Creating a stock ZIP and restoring the game still require complete verified stock.
+Once a launcher-owned stage is reconstructed, the selected downloads and verified
+baseline cache files can be discarded. A subsequent retry may download them again. Unrecognized files,
 unrelated downloads and the configured recovery ZIP are preserved.
 
 Before uninstall, the coordinator copies the old installation to a unique sibling
@@ -61,7 +154,60 @@ and move intact during rollback, so their contents need no extra space. On a
 handled failure it reconciles any pending transaction before restoring the copy.
 A committed release or unresolved transaction prevents automatic replacement.
 Files differing from the restored tree stay in a separate directory named in the log.
+A snapshot authorizes removal of each original once. The existing ZIP validation
+pass records entry hashes for clearing extracted files and restoring parked settings.
+Before removing the ZIP itself, the launcher checks its bytes against the original
+snapshot. If a different file appears at an old name, rollback preserves it separately.
+On failure the coordinator restores its independent snapshot without retrying the
+uninstall from a potentially changed archive.
 A process or power loss may leave the sibling copy for manual recovery.
+
+## Clearing and reinstalling the game
+
+Ordinary interruptions use the transaction journal. If the game folder was cleared
+and downloaded again, the launcher can release an obsolete catalog after checking
+every original file against the recorded storefront manifest. It also checks for
+remaining Redux additions, transaction markers and backup evidence. A storefront
+verification that leaves Redux additions in place does not qualify.
+
+After saving the cleared version and boot settings, the launcher archives the previous
+head as `<guid>-reinstalled.json`. The normal install command can then start from
+the freshly verified stock game. Explicit CLI recovery reports `Released` when
+that command released the old record.
+
+If the first installation rolled back without a ZIP, an ordinary retry keeps its
+record of shared directories. After a clean download, missing shared paths can
+instead trigger the same verified handoff. Removing or moving another profile
+does not prevent a verified reinstall. When that changes a protected path, the
+launcher leaves the interrupted transaction's files in place.
+
+For a Windows first install with backup off, this handoff also checks the old plan,
+ownership and both private inventories. The journal must have a complete prepared,
+mutating or committed record and no conflicting recovery or retirement state.
+It can remove verified temporary payloads before the next space check. It keeps
+the metadata, unrelated files and any conflicting payloads. Only the handoff
+that just archived the old record may do this. An interruption during cleanup
+can leave temporary files behind. Other installations keep their recovery data.
+
+This procedure does not clear the game folder or restore files a player deleted.
+Move mods, scripts and personal files out of the installation before clearing it.
+
+On Windows a full KSP2 download from Steam can refill an empty managed folder.
+The launcher reserves the profile, checks the depot layout against the original
+file names and sizes, and creates only new files. The old record stays in place
+until the original files pass verification. A partial restore or a pinned depot
+download cannot use this path. Move a partial replacement out of the folder before
+restarting through the launcher, or finish it in the original store. A configured
+folder that starts empty still requires create-only writes after the Steam lookup.
+Profiles with a released catalog keep this protection. Ordinary Steam downloads
+can resume an existing partial download.
+
+During a partial redownload, an unmarked folder must match a known generation before
+recovery can create a persistent installation lock or startup can write Redux boot
+settings. Finishing the storefront download and retrying is enough. The launcher
+keeps the old catalog until the stock checks and settings save succeed. If the
+transaction has neither an active marker nor a work directory before and after
+locking, recovery can reuse the initial check to record an unstarted rollback.
 
 Complete canonical archives remain
 eligible for adoption. See [the backup contract](FullSourceInstallationService.Backup.md).
@@ -131,10 +277,9 @@ lease can be released on the resumed caller thread.
 
 Cancellation is checked before reservation, during the existing one-MiB digest loop and
 before returning the lease. A synchronous filesystem read and any already-required pending
-transaction recovery retain their existing completion boundaries. EnsureReady and
-GetPublishedIdentity keep their existing paths. Reconcile retains its original archive
-health check and adds no owned-tree hash.
-No cache, timestamp shortcut, background repair or permission change is added.
+transaction recovery retain their existing completion boundaries. Ordinary marked
+installations keep the existing metadata checks. An unmarked folder may require
+the additional redownload checks described above.
 
 Apply, explicit repair and uninstall enforce the precondition inside the production
 coordinator under that lease. They use the existing game process service to check the
@@ -155,8 +300,7 @@ the existing launch failure handling. Explicit repair remains a separate request
 The already read catalog is reused on the healthy path. Only pending recovery rereads the
 published catalog, so a repair rollback is checked against the desired published ownership.
 
-The content check runs once per launch reservation. Ordinary inspection, startup reconciliation
-and EnsureReady keep their existing metadata path. Verification reads only manifest-owned files
+The content check runs once per healthy launch reservation. Verification reads only manifest-owned files
 and checks expected directories, with no recursive game scan or stock archive payload read.
 There is no trusted content cache. Timestamps cannot replace the expected hashes. Large owned
 generations still add IO latency before handoff. The GUI remains responsive during that work
@@ -181,11 +325,12 @@ input. No broader polling or automatic process termination is introduced.
    when needed. Reject current edits and unowned collisions before beginning a plan.
 2. Persist the preparing operation, then the head's pending ID before creating archive
    or source-stage bytes. Unreferenced operation files cannot have called the engine.
-3. Create the complete archive through `StockArchive`, verify against the original
-   contract and record its complete SHA-256/length. Existing referenced archives are
-   checked and reused. They are never regenerated during an upgrade or uninstall.
-4. Stage and verify a complete target under a new owned source root. Persist the ready
-   operation with archive reference and complete plan digest before calling `Apply`.
+3. When retention is enabled, verify and reuse the existing archive or create one
+   against the original contract. Record its SHA-256 and length. With retention off,
+   the operation records that the archive was omitted.
+4. Transfer and verify the prepared files under a new owned source root. A sparse
+   stage contains only the needed changes. Persist the ready operation with its
+   backup policy and complete plan digest before calling `Apply`.
 5. Save the verified engine result, then atomically publish ownership and release
    identity. Configuration version/channel fields are a retryable UI projection of
    the durable catalog. The installed identity can be read without facade assembly

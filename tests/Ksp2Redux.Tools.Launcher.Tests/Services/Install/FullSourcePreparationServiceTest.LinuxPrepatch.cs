@@ -1,14 +1,18 @@
 using System.IO.Compression;
 using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Ksp2Redux.Tools.BundleConversion.Bundles;
+using Ksp2Redux.Tools.BundleConversion.Tests;
+using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
@@ -25,7 +29,8 @@ public partial class FullSourcePreparationServiceTest
     private const string NATIVE_MAC_EXECUTABLE = "KSP2.app/Contents/MacOS/Kerbal Space Program 2";
     private const string INIT_BANK = "KSP2_x64_Data/StreamingAssets/Audio/GeneratedSoundBanks/Windows/Init.bnk";
 
-    private static async Task<Fixture> CreateLinuxPrepatchFixtureAsync(NativeLinuxFixture native, bool runnableMacPlayer = false)
+    private static async Task<Fixture> CreateLinuxPrepatchFixtureAsync(NativeLinuxFixture native, bool runnableMacPlayer = false,
+        bool liveBundle = false, bool unityFs = false, int obsoleteFiles = 0)
     {
         var fs = native.FileSystem;
         string stockRoot = At(fs, native.Root, "original");
@@ -54,6 +59,15 @@ public partial class FullSourcePreparationServiceTest
             }
         }
 
+        byte[]? bundleData = null;
+        if (liveBundle)
+        {
+            bundleData = new byte[256 * 1024];
+            new Random(178).NextBytes(bundleData);
+            stockFiles.Add(BUNDLE, unityFs ? SyntheticBundles.Bundle(true, ("data", bundleData, false)) : bundleData);
+        }
+        for (int index = 0; index < obsoleteFiles; index++)
+            stockFiles.Add($"Obsolete/owned-{index:D3}.bin", Encoding.UTF8.GetBytes($"stock original {index}"));
         StockBaselineManifest stock = PutManifest(fs, stockRoot, "original-portable", stockFiles);
         CopyTree(fs, stockRoot, commonRoot, stock);
         using (var patch = new Ksp2Patch(fs, new ZipFileService(fs).NewArchive(
@@ -80,15 +94,26 @@ public partial class FullSourcePreparationServiceTest
             ["Redux/Addressables/StandaloneOSX/shaders.bundle"] = "mac shaders"u8.ToArray(),
             ["Redux/Addressables/StandaloneWindows64/common.bundle"] = "shared content"u8.ToArray()
         };
+        for (int index = 0; index < obsoleteFiles; index++)
+            targetFiles.Remove($"Obsolete/owned-{index:D3}.bin");
         if (runnableMacPlayer)
         {
             foreach (var (path, bytes) in TestHelpers.MacPlayerFiles())
                 targetFiles[path] = bytes;
         }
+        var sources = new List<ReleaseRecipeSource> { new(markerPath, BundleRecipeSourceKind.RawFile) };
+        if (bundleData is not null)
+        {
+            targetFiles[BUNDLE] = bundleData.ToArray();
+            targetFiles[BUNDLE][0] ^= 1;
+            sources.Add(new ReleaseRecipeSource(BUNDLE, unityFs ? BundleRecipeSourceKind.UnityFsData : BundleRecipeSourceKind.RawFile));
+        }
         StockBaselineManifest target = PutManifest(fs, targetRoot, RELEASE_ID, targetFiles);
         var pipeline = new ReleaseRecipePipeline(fs);
         var publication = pipeline.PublishHosted(targetRoot, target,
-            [new ReleaseRecipeSourceTree(commonRoot, common, [new(markerPath, BundleRecipeSourceKind.RawFile)])], artifact);
+            [new ReleaseRecipeSourceTree(commonRoot, common, sources)], artifact);
+        if (liveBundle)
+            Assert.That(publication.SourceReusedBytes, Is.GreaterThan(65536));
         var release = pipeline.CreateFeedEntry(artifact, publication, RELEASE_ID, CHANNEL, VERSION,
             "https://fixture.test/build/release.json", "https://fixture-backup.test/build/release.json",
             [new FullSourceBaselineDefinition(stock.ToJson(), [])], DateTime.UtcNow,
@@ -102,6 +127,20 @@ public partial class FullSourcePreparationServiceTest
         fixture.Transport.Setup(service => service.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new TrustedReleaseManifest(fixture.Feed(), "online-https:https://fixture.test/manifest-beta.json"));
         return fixture;
+    }
+
+    [Test, Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_RetryBudgetsOnlyFilesThatWillChange()
+    {
+        using var native = new NativeLinuxFixture("-space-estimate");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        var bundle = new StockBaselineFile("bundle.bin", 4L << 30, Digest([1]));
+        var current = new StockBaselineManifest("live", "installed file with permissions",
+            [bundle with { UnixMode = 420 }], [], new Dictionary<string, int>());
+        long Estimate(StockBaselineFile target) => fixture.Preparation.EstimateTransaction(fixture.Install,
+            At(fixture.Fs, native.Root, "work"), current, new StockBaselineManifest("portable", "release", [target]), current);
+        Assert.That(Estimate(bundle), Is.LessThan(128L << 20));
+        Assert.That(Estimate(bundle with { Sha256 = Digest([2]) }), Is.GreaterThan(2 * bundle.Length));
     }
 
     [Test, Platform("Win")]
@@ -122,6 +161,193 @@ public partial class FullSourcePreparationServiceTest
             fixture.Stock.Files.Select(file => file.Path == Ksp2Install.KSP2_EXE_NAME
                 ? file with { Length = file.Length + 1024 } : file), fixture.Stock.Directories);
         Assert.That(Budget(resized, common), Is.EqualTo(required + 1024));
+    }
+
+    [Test, Platform("Win")]
+    public async Task WindowsPrepatchRetry_SelectsVerifiedStockWithoutASecondScan()
+    {
+        using var native = new NativeLinuxFixture("-prepatch-retry");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        var events = new ConcurrentQueue<string>();
+        using var clock = new InstallProgressClock(events.Enqueue);
+        using var context = clock.Enter();
+        var result = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture), fixture.Entry.Id,
+            true, null, CancellationToken.None, (_, _) => { }, message => events.Enqueue(message.English),
+            preflightUpdate: _ => new ManagedInstallBudget(fixture.Entry.Id, fixture.Stock));
+        using var lease = result.Target.StageLease;
+        AssertTree(fixture.Fs, result.Target.SourceRoot, fixture.Target);
+        var beforePatch = events.TakeWhile(message => !message.StartsWith("Preparing the base game for Redux", StringComparison.Ordinal));
+        Assert.That(beforePatch.Count(message => message == "Finished verifying local game files."), Is.EqualTo(1));
+    }
+
+    [TestCase(false, false), TestCase(true, false), TestCase(true, true), Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_RetryUsesOnlyCompleteVerifiedStock(bool damaged, bool excluded)
+    {
+        using var native = new NativeLinuxFixture($"-prepatch-retry-{damaged}-{excluded}");
+        var fs = native.FileSystem;
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        var stock = fixture.Stock;
+        if (excluded)
+            stock = new StockBaselineManifest(stock.BaselineIdentity, stock.Provenance,
+                stock.Files.Where(file => file.Path != WEM), stock.Directories);
+        var current = FullSourceInstallationService.ObserveLinuxStockPermissions(fs, new InstallTransactionEngine(fs),
+            stock, fixture.Install, CancellationToken.None);
+        if (damaged)
+        {
+            fixture.Entry.StockSourceFolder = fixture.StockRoot;
+            fs.File.WriteAllText(At(fs, fixture.Install, WEM), "modified sound bank");
+        }
+        var messages = new ConcurrentQueue<string>();
+        var plan = await SelectedPlan(fixture);
+        Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> Prepare() =>
+            fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id, true, null, CancellationToken.None,
+                (_, _) => { }, message => messages.Enqueue(message.English),
+                preflightUpdate: _ => new ManagedInstallBudget(fixture.Entry.Id, current));
+        if (damaged && !excluded)
+        {
+            var failure = await Assert.CatchAsync(async () => await Prepare());
+            Assert.That(InstallWorkflow.RecoveryMessage(failure!), Does.Contain(WEM).And.Contain("Verify the original game"));
+            Assert.That(fixture.Requests.Any(request => request.Url.EndsWith(".bin", StringComparison.Ordinal)), Is.False);
+            return;
+        }
+
+        var (target, _) = await Prepare();
+        using var lease = target.StageLease;
+        AssertTree(fs, target.SourceRoot, fixture.Target);
+        if (excluded)
+        {
+            Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, WEM)), Is.EqualTo("modified sound bank"));
+            return;
+        }
+        Assert.That(messages, Does.Contain("Checked 1 prepared file. The remaining files can be used directly."));
+        string cache = At(fs, fixture.Storage, "full-source-preparation-v1");
+        Assert.That(fs.Directory.GetDirectories(cache, "prepatch-*"), Is.Empty);
+        Assert.That(fs.Directory.EnumerateFiles(cache, fs.Path.GetFileName(WEM), SearchOption.AllDirectories)
+            .Any(path => !path.StartsWith(target.SourceRoot + fs.Path.DirectorySeparatorChar, StringComparison.Ordinal)), Is.False);
+        AssertTree(fs, fixture.Install, fixture.Stock);
+    }
+
+    [TestCase("success")]
+    [TestCase("download")]
+    [TestCase("mirror")]
+    [TestCase("cancel")]
+    [TestCase("archive")]
+    [Platform("Win,Linux")]
+    public async Task FreshBackup_CanFinishWhileAPackWaitsAndJoinsBothWorkersOnFailure(string outcome)
+    {
+        using var native = new NativeLinuxFixture($"-backup-pack-{outcome}");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        if (outcome == "mirror")
+            PublicRecipe(PatchDownloadSource.R2, fixture: fixture);
+        fixture.Entry.KeepStockBackup = true;
+        var fs = fixture.Fs;
+        string stages = At(fs, fixture.Storage, "full-source-preparation-v1/stages");
+        var plan = await SelectedPlan(fixture);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var verified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var archiveFailure = new IOException("The recovery ZIP could not be completed.");
+        bool retry = false;
+        bool joined = false;
+        fixture.Transport.Setup(service => service.DownloadFileAsync(It.IsAny<FeedInfo>(),
+                It.Is<string>(url => url.EndsWith(".bin")), 0, It.IsAny<CancellationToken>()))
+            .Returns(async (FeedInfo _, string url, long offset, CancellationToken ct) =>
+            {
+                if (retry)
+                    return fixture.Response(url, offset);
+                waiting.TrySetResult();
+                try
+                {
+                    await verified.Task.WaitAsync(ct);
+                    if (outcome == "cancel")
+                        await stop.CancelAsync();
+                    ct.ThrowIfCancellationRequested();
+                    if (outcome is "download" or "mirror")
+                        throw new HttpRequestException("Missing pack", null, HttpStatusCode.NotFound);
+                    return fixture.Response(url, offset);
+                }
+                finally
+                {
+                    joined = true;
+                }
+            });
+
+        void Report(LogMessage message)
+        {
+            if (retry)
+                return;
+            if (outcome == "archive" && message == LocalizationService.Default.Message("Install.Progress.BackupCreated"))
+            {
+                waiting.Task.Wait(stop.Token);
+                throw archiveFailure;
+            }
+            if (message == LocalizationService.Default.Message("Install.Preparation.BackupVerifiedBuildingFiles"))
+                verified.TrySetResult();
+        }
+
+        using var services = (ServiceProvider)Services(fixture);
+        var installer = services.GetRequiredService<IInstallPlanService>();
+        Task Install() => installer.ApplyToFolder(plan, fixture.Install, Report, (_, _) => { }, (_, _) => { },
+            retry ? CancellationToken.None : stop.Token);
+        if (outcome is "download" or "mirror")
+        {
+            var failure = await Assert.ThrowsAsync<PatchDownloadException>(Install);
+            Assert.That(failure.CanSwitchSource, Is.EqualTo(outcome == "mirror"));
+            if (failure.CanSwitchSource)
+                fixture.Config.PatchDownloadSource = failure.DownloadSource.GetAlternate();
+        }
+        else if (outcome == "cancel")
+            await Assert.CatchAsync<OperationCanceledException>(Install);
+        else if (outcome == "archive")
+            Assert.That(await Assert.ThrowsAsync<IOException>(Install), Is.SameAs(archiveFailure));
+        else
+            await Install();
+        Assert.That(joined, Is.True);
+        Assert.That(verified.Task.IsCompleted, Is.EqualTo(outcome != "archive"));
+        if (outcome != "success")
+        {
+            AssertTree(fs, fixture.Install, fixture.Stock);
+            Assert.That(fs.File.Exists(BackupPath(fixture)), Is.False);
+            Assert.That(fs.Directory.EnumerateFileSystemEntries(stages), Is.Empty);
+            retry = true;
+            await Install();
+        }
+        AssertTree(fs, fixture.Install, fixture.Target);
+        Assert.That(fs.File.Exists(BackupPath(fixture)), Is.True);
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
+    }
+
+    [Test, Platform("Win")]
+    public async Task FreshBackup_ReleasesCompletedZipAndStageIfFinalCacheReportingFails()
+    {
+        using var native = new NativeLinuxFixture("-archive-report");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = true;
+        var fs = fixture.Fs;
+        var common = ReleaseManifestValidator.GetPrepatchBaseline(fixture.Patch.FullSource!)!;
+        string cache = At(fs, fixture.Storage, "full-source-preparation-v1");
+        string baseline = At(fs, cache, $"baselines/{Digest(common.ToJson())}");
+        string stages = At(fs, cache, "stages");
+        var error = new IOException("Unable to report preserved files.");
+        void Report(LogMessage message)
+        {
+            if (message == LocalizationService.Default.Message("Install.Progress.BackupCreated"))
+                Put(fs, baseline, "notes.txt", [42]);
+            if (message.English.Contains(baseline, StringComparison.Ordinal))
+                throw error;
+        }
+
+        var plan = await SelectedPlan(fixture);
+        using var services = (ServiceProvider)Services(fixture);
+        var installer = services.GetRequiredService<IInstallPlanService>();
+        Assert.That(await Assert.ThrowsAsync<IOException>(() => installer.ApplyToFolder(plan, fixture.Install, Report,
+            (_, _) => { }, (_, _) => { }, CancellationToken.None)), Is.SameAs(error));
+        AssertTree(fs, fixture.Install, fixture.Stock);
+        Assert.That(fs.File.ReadAllBytes(At(fs, baseline, "notes.txt")), Is.EqualTo(new byte[] { 42 }));
+        Assert.That(fs.Directory.EnumerateFileSystemEntries(stages), Is.Empty);
+        Assert.That(fs.File.Exists(BackupPath(fixture)), Is.False);
     }
 
     [TestCase(true), TestCase(false), Platform("Win")]
@@ -203,8 +429,8 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fs, fixture.Install, fixture.Target);
     }
 
-    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
-    public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync(bool migrateLegacy)
+    [TestCase(false, false), TestCase(true, false), TestCase(false, true), Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_InstallsRepairsAndRestoresPublishedWindowsRecipeAsync(bool migrateLegacy, bool retainShared)
     {
         if (OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException();
@@ -214,6 +440,11 @@ public partial class FullSourcePreparationServiceTest
         var stock = fixture.Stock;
         var target = fixture.Target;
 
+        if (retainShared)
+        {
+            fixture.Entry.FullSourceRetainedUnownedFiles.Add(SHARED);
+            fs.File.SetUnixFileMode(At(fs, fixture.Install, SHARED), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
         var modes = new Dictionary<string, UnixFileMode>
         {
             [Ksp2Install.KSP2_EXE_NAME] = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
@@ -348,9 +579,22 @@ public partial class FullSourcePreparationServiceTest
         };
         fixture.Requests.Clear();
         Assert.That(await consumer.UpdateManifest(), Is.True);
+        if (!migrateLegacy)
+        {
+            // The portable delta has the right bytes, but the native catalog owns modes too.
+            string bank = At(fs, fixture.Install, WEM);
+            UnixFileMode original = fs.File.GetUnixFileMode(bank);
+            fs.File.SetUnixFileMode(bank, original ^ UnixFileMode.UserExecute);
+            var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                Apply(consumer.GetFullSourcePlan(consumer.GetAllVersions().Single())!));
+            Assert.That(failure!.Message, Does.Contain(WEM));
+            Assert.That(fixture.Requests.Any(request => request.Url.EndsWith(".bin", StringComparison.Ordinal)), Is.False);
+            // The retry can reuse the verified update marker from the rejected attempt.
+            fs.File.SetUnixFileMode(bank, original);
+        }
         await Apply(consumer.GetFullSourcePlan(consumer.GetAllVersions().Single())!);
         Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()),
-            Does.Contain(prefix + "release.json").And.All.StartsWith(prefix));
+            Does.Contain(prefix + "release.json").And.Contain(prefix + "pack-000000.bin").And.All.StartsWith(prefix));
         AssertTree(fs, fixture.Install, updated);
         AssertNoFullPreparationCopies();
 
@@ -365,6 +609,461 @@ public partial class FullSourcePreparationServiceTest
             Assert.That(fs.File.ReadAllText(preference), Is.EqualTo("keep"));
         }
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
+    }
+
+    [TestCase(false), TestCase(true), Platform("Linux")]
+    public async Task LinuxPrepatch_RolledBackRetryVerifiesTheLiveGenerationBeforePublication(bool duringDownload)
+    {
+        using var native = new NativeLinuxFixture($"-retry-verification-{duringDownload}");
+        var fs = native.FileSystem;
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native, liveBundle: true);
+        fixture.Entry.KeepStockBackup = false;
+        var plan = await SelectedPlan(fixture);
+        var first = await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id, false, null,
+            CancellationToken.None, (_, _) => { }, _ => { });
+        var interrupted = fixture.Coordinator(engineFault: (name, after) =>
+        {
+            if (name == "journal-prepared:flush" && after)
+                throw new IOException("Stop before publication.");
+        });
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() => interrupted.ApplyAsync(fixture.Entry.Id,
+                first.Target with { MayConsumeSource = true }, first.Stock, false, _ => { }, CancellationToken.None));
+        }
+        finally
+        {
+            await fixture.Preparation.ReleaseStageAsync(first.Target);
+        }
+        Assert.That(fixture.Coordinator().Reconcile(fixture.Entry.Id)?.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
+        string source = At(fs, fixture.Install, BUNDLE);
+        byte[] original = fs.File.ReadAllBytes(source);
+        byte[] changed = original.ToArray();
+        changed[^1] ^= 1;
+        var timestamp = fs.File.GetLastWriteTimeUtc(source);
+        bool injected = false;
+        bool writing = false;
+        bool staged = false;
+        void Progress(LogMessage message)
+        {
+            if (duringDownload ? message.English.Contains("packs are ready", StringComparison.Ordinal)
+                : message.English == "Reconstruction complete. Rechecking recipe sources...")
+            {
+                fs.File.WriteAllBytes(source, changed);
+                fs.File.SetLastWriteTimeUtc(source, timestamp);
+                injected = true;
+            }
+            writing |= message.English.StartsWith("Source files verified.", StringComparison.Ordinal);
+            staged |= message.English == "The staged game files are verified.";
+        }
+
+        using var services = (ServiceProvider)Services(fixture);
+        var installer = services.GetRequiredService<IInstallPlanService>();
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            installer.ApplyToFolder(plan, fixture.Install, Progress, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+        Assert.That(injected, Is.True);
+        Assert.That(writing, Is.EqualTo(!duringDownload));
+        Assert.That(staged, Is.EqualTo(!duringDownload));
+        Assert.That(InstallWorkflow.RecoveryMessage(error!), Does.Contain(BUNDLE));
+        Assert.That(fs.File.ReadAllBytes(source), Is.EqualTo(changed));
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, "Redux/marker.bin")), Is.False);
+        fs.File.WriteAllBytes(source, original);
+        await installer.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        AssertTree(fs, fixture.Install, fixture.Target);
+    }
+
+    [TestCase(false), TestCase(true), Platform("Linux")]
+    public async Task LinuxPrepatch_ChangedDuringDownloadNamesTheOriginalBeforeReconstruction(bool unityFs)
+    {
+        using var native = new NativeLinuxFixture($"-changed-during-download-{unityFs}");
+        var fs = native.FileSystem;
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native, liveBundle: true, unityFs: unityFs);
+        fixture.Entry.KeepStockBackup = false;
+        var plan = await SelectedPlan(fixture);
+        string source = At(fs, fixture.Install, BUNDLE);
+        byte[] original = fs.File.ReadAllBytes(source);
+        byte[] changed = original.ToArray();
+        changed[^1] ^= 1;
+        var timestamp = fs.File.GetLastWriteTimeUtc(source);
+        bool injected = false;
+        bool building = false;
+        void Progress(LogMessage message)
+        {
+            if (message.English.Contains("packs are ready", StringComparison.Ordinal))
+            {
+                fs.File.WriteAllBytes(source, changed);
+                fs.File.SetLastWriteTimeUtc(source, timestamp);
+                injected = true;
+            }
+            if (message.English.StartsWith("Source files verified.", StringComparison.Ordinal))
+                building = true;
+        }
+
+        using var services = (ServiceProvider)Services(fixture);
+        var installer = services.GetRequiredService<IInstallPlanService>();
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            installer.ApplyToFolder(plan, fixture.Install, Progress, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+        Assert.That(injected, Is.True);
+        Assert.That(building, Is.False);
+        Assert.That(failure!.Data["FullSourceStockMismatch"], Is.True);
+        Assert.That(InstallWorkflow.RecoveryMessage(failure), Does.Contain(BUNDLE));
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
+        Assert.That(fs.File.ReadAllBytes(source), Is.EqualTo(changed));
+        fs.File.WriteAllBytes(source, original);
+        await installer.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        AssertTree(fs, fixture.Install, fixture.Target);
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
+    }
+
+    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_RechecksLiveRecipeFilesAtTheNextVerification(bool immediate)
+    {
+        using var native = new NativeLinuxFixture($"-recipe-recheck-{immediate}");
+        var fs = native.FileSystem;
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native, liveBundle: true);
+        fixture.Entry.KeepStockBackup = false;
+        var plan = await SelectedPlan(fixture);
+        string source = At(fs, fixture.Install, BUNDLE);
+        byte[] changed = fs.File.ReadAllBytes(source);
+        changed[^1] ^= 1;
+        bool injected = false;
+        bool staged = false;
+        void Progress(LogMessage message)
+        {
+            if (message.English == "Reconstruction complete. Rechecking recipe sources...")
+            {
+                fs.File.WriteAllBytes(source, changed);
+                injected = true;
+            }
+            if (message.English == "The staged game files are verified.")
+                staged = true;
+        }
+
+        if (immediate)
+        {
+            using var services = (ServiceProvider)Services(fixture);
+            var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                services.GetRequiredService<IInstallPlanService>().ApplyToFolder(plan, fixture.Install, Progress,
+                    (_, _) => { }, (_, _) => { }, CancellationToken.None));
+            Assert.That(failure!.Data["FullSourceStockMismatch"], Is.True);
+            Assert.That(InstallWorkflow.RecoveryMessage(failure), Does.Contain(BUNDLE));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            {
+                var prepared = await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id,
+                    false, null, CancellationToken.None, (_, _) => { }, Progress);
+                prepared.Target.StageLease?.Dispose();
+            });
+        }
+        Assert.That(injected, Is.True);
+        Assert.That(staged, Is.EqualTo(immediate));
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
+        Assert.That(fs.File.ReadAllBytes(source), Is.EqualTo(changed));
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, "Redux/marker.bin")), Is.False);
+    }
+
+    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_ReusesStockScanButDetectsChangesBeforePublication(bool keepBackup)
+    {
+        using var native = new NativeLinuxFixture($"-stock-scan-{keepBackup}");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        await VerifyStockScanAsync(fixture, keepBackup);
+    }
+
+    [Test, Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_RejectsModeChangeBeforeCreatingWork()
+    {
+        if (OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException();
+        using var native = new NativeLinuxFixture("-stock-scan-mode");
+        var fs = native.FileSystem;
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        var (target, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
+            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        using var lease = target.StageLease!;
+        string path = At(fs, fixture.Install, SHARED);
+        var changed = fs.File.GetUnixFileMode(path) ^ UnixFileMode.UserExecute;
+        var coordinator = fixture.Coordinator((name, after) =>
+        {
+            if (name == "engine-apply" && !after)
+                StockArchive.ApplyUnixPermissions(fs, path, (int)changed);
+        });
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            coordinator.ApplyAsync(fixture.Entry.Id, target with { MayConsumeSource = true }, stock, false,
+                _ => { }, CancellationToken.None));
+        Assert.That(error!.Message, Does.Contain(SHARED));
+        Assert.That(fs.File.GetUnixFileMode(path), Is.EqualTo(changed));
+        string storage = At(fs, native.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        Assert.That(fs.Directory.GetDirectories(storage, "*-work"), Is.Empty);
+        AssertTree(fs, fixture.Install, fixture.Stock);
+    }
+
+    [TestCase("undo", 64), TestCase("parent", 65), TestCase("interrupt", 13), TestCase("cancel", 13)]
+    [Platform("Linux")]
+    public async Task LinuxPrepatch_ReconcilesPartialStockRemovalsBeforeWritingTargets(string fault, int stopAfter)
+    {
+        using var native = new NativeLinuxFixture($"-stock-removal-{fault}");
+        var fs = native.FileSystem;
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native, obsoleteFiles: 65);
+        fixture.Entry.KeepStockBackup = false;
+        string obsolete = At(fs, fixture.Install, "Obsolete");
+        string personal = At(fs, obsolete, "personal.txt");
+        fs.File.WriteAllText(personal, "unknown bytes");
+        var (target, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
+            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        string storage = At(fs, native.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        string detached = At(fs, native.Root, "detached");
+        string? parent = null;
+        int removals = 0;
+        bool continued = false;
+        using var cancel = new CancellationTokenSource();
+        var coordinator = fixture.Coordinator(engineFault: (name, after) =>
+        {
+            bool removing = name.StartsWith("remove-", StringComparison.Ordinal);
+            if (!after && removals >= stopAfter && (removing || name.StartsWith("install-", StringComparison.Ordinal)))
+                continued = true;
+            if (!after || !removing || ++removals != stopAfter)
+                return;
+            if (fault == "interrupt")
+                throw new IOException("Stopped during stock removal.");
+            if (fault == "cancel")
+            {
+                cancel.Cancel();
+                return;
+            }
+            string work = fs.Directory.GetDirectories(storage, "*-work").Single();
+            parent = fault == "undo" ? At(fs, work, "removed") : obsolete;
+            fs.Directory.Move(parent, detached);
+        });
+        using (target.StageLease)
+        {
+            var failure = await Assert.CatchAsync(() => coordinator.ApplyAsync(fixture.Entry.Id, target,
+                stock, false, _ => { }, cancel.Token));
+            Assert.That(removals, Is.EqualTo(stopAfter), failure?.Message);
+            Assert.That(continued, Is.False, "A removal batch must finish before any further publication.");
+            if (fault == "cancel")
+                Assert.That(failure, Is.InstanceOf<OperationCanceledException>());
+            else if (fault == "interrupt")
+                Assert.That(failure!.Message, Is.EqualTo("Stopped during stock removal."));
+            else
+            {
+                Assert.That(failure, Is.InstanceOf<IOException>().Or.InstanceOf<InvalidDataException>());
+                fs.Directory.Move(detached, parent!);
+            }
+        }
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            Assert.That(fixture.Coordinator().Reconcile(fixture.Entry.Id)!.Release, Is.Null);
+            AssertTree(fs, fixture.Install, fixture.Stock);
+            Assert.That(fs.File.ReadAllText(personal), Is.EqualTo("unknown bytes"));
+            Assert.That(fs.File.Exists(At(fs, fixture.Install, "Redux/marker.bin")), Is.False);
+        }
+    }
+
+    [TestCase("moved"), TestCase("copied"), TestCase("ready"), TestCase("interrupted"), Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_DamagedAdditionDuringStagingAllowsCleanRetry(string moment)
+    {
+        using var native = new NativeLinuxFixture($"-staged-addition-{moment}");
+        var fs = native.FileSystem;
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        var plan = await SelectedPlan(fixture);
+        var (target, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan,
+            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        string storage = At(fs, native.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        const string addition = "Redux/marker.bin";
+        string? damaged = null;
+        byte[]? changed = null;
+        bool reachedEngine = false;
+        var coordinator = fixture.Coordinator((name, after) =>
+        {
+            if (name == "engine-apply" && !after)
+            {
+                reachedEngine = true;
+                if (moment == "interrupted")
+                    throw new IOException("Interrupted before entering the engine.");
+            }
+            if (moment == "ready" ? name != "engine-apply" || after : name != "stage-create" || !after)
+                return;
+            string source = fs.Directory.GetDirectories(storage, "*-source").Single();
+            damaged = At(fs, source, addition);
+            // The copy fallback creates the operation root before it reads the prepared files.
+            string input = moment == "copied" ? At(fs, target.SourceRoot, addition) : damaged;
+            changed = fs.File.ReadAllBytes(input);
+            changed[0] ^= 1;
+            fs.File.WriteAllBytes(input, changed);
+        });
+        using (target.StageLease)
+        {
+            Task Apply() => coordinator.ApplyAsync(fixture.Entry.Id, target with { MayConsumeSource = moment != "copied" },
+                stock, false, _ => { }, CancellationToken.None);
+            if (moment == "interrupted")
+                await Assert.ThrowsAsync<IOException>(Apply);
+            else
+            {
+                var failure = await Assert.ThrowsAsync<InvalidDataException>(Apply);
+                Assert.That(failure!.Message, Does.Contain(damaged!));
+            }
+        }
+        Assert.That(reachedEngine, Is.True, "The first move must check each addition during staging.");
+        var status = fixture.Coordinator().Reconcile(fixture.Entry.Id)!;
+        Assert.That(status.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
+        Assert.That(status.Release, Is.Null);
+        AssertTree(fs, fixture.Install, fixture.Stock);
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, addition)), Is.False);
+        Assert.That(fs.File.ReadAllBytes(damaged!), Is.EqualTo(changed));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            fixture.Coordinator().RetireCompletedPayloadsAsync(fixture.Entry.Id, CancellationToken.None));
+
+        using var services = (ServiceProvider)Services(fixture);
+        await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(plan, fixture.Install,
+            _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        AssertTree(fs, fixture.Install, fixture.Target);
+        Assert.That(fs.File.ReadAllBytes(damaged!), Is.EqualTo(changed));
+    }
+
+    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_TouchedOverlayPreservesUnrecognizedFiles(bool cancel)
+    {
+        using var native = new NativeLinuxFixture($"-overlay-preserve-{cancel}");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        var fs = fixture.Fs;
+        string cache = At(fs, fixture.Storage, "full-source-preparation-v1");
+        string? extra = null;
+        var plan = await SelectedPlan(fixture);
+        using var stop = new CancellationTokenSource();
+        async Task Prepare()
+        {
+            var (target, _) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id,
+                false, null, stop.Token, (_, _) => { }, message =>
+                {
+                    if (message.English != "Checked 1 prepared file. The remaining files can be used directly.")
+                        return;
+                    string overlay = fs.Directory.GetDirectories(cache, "prepatch-*").Single();
+                    extra = At(fs, overlay, "unknown.bin");
+                    fs.File.WriteAllText(extra, "keep me");
+                    if (cancel)
+                        stop.Cancel();
+                });
+            using var lease = target.StageLease;
+            AssertTree(fs, target.SourceRoot, fixture.Target);
+        }
+        if (cancel)
+            await Assert.CatchAsync<OperationCanceledException>(Prepare);
+        else
+            await Prepare();
+        Assert.That(extra, Is.Not.Null);
+        Assert.That(fs.File.ReadAllText(extra!), Is.EqualTo("keep me"));
+        AssertTree(fs, fixture.Install, fixture.Stock);
+    }
+
+    [TestCase("same length"), TestCase("size"), TestCase("mode"), TestCase("unknown")]
+    [Platform("Linux,MacOsX")]
+    public async Task LinuxPrepatch_CommitChecksDisposableUndoBytesAtDeletionAndCanRetry(string change)
+    {
+        if (OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException();
+        using var native = new NativeLinuxFixture("-undo-cleanup");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        var (target, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(await SelectedPlan(fixture),
+            fixture.Entry.Id, false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        using var lease = target.StageLease!;
+        var coordinator = fixture.Coordinator();
+        string storage = At(fs, native.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        string? work = null;
+        string? file = null;
+        byte[] original = [];
+        int mode = 0;
+        bool deleting = false;
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            coordinator.ApplyAsync(fixture.Entry.Id, target with { MayConsumeSource = true }, stock, false, message =>
+            {
+                if (message == "Removing temporary files used during installation...")
+                    deleting = true;
+                if (message != "Preparing the cleanup inventory...")
+                    return;
+                work = fs.Directory.GetDirectories(storage, "*-work").Single();
+                file = fs.Directory.GetFiles(At(fs, work, "undo")).First();
+                original = fs.File.ReadAllBytes(file);
+                mode = StockArchive.ReadUnixPermissions(fs, file)!.Value;
+                if (change == "unknown")
+                    fs.File.WriteAllText(At(fs, work, "undo/unknown.bin"), "keep me");
+                else if (change == "mode")
+                    StockArchive.ApplyUnixPermissions(fs, file, mode ^ (int)UnixFileMode.UserExecute);
+                else if (change == "size")
+                    fs.File.WriteAllBytes(file, original[..^1]);
+                else
+                {
+                    byte[] changed = original.ToArray();
+                    changed[0] ^= 1;
+                    fs.File.WriteAllBytes(file, changed);
+                }
+            }, CancellationToken.None));
+
+        Assert.That(work, Is.Not.Null);
+        Assert.That(deleting, Is.EqualTo(change == "same length"));
+        Assert.That(fs.File.Exists(file!), Is.True);
+        Assert.That(fs.File.Exists(At(fs, work!, "payload-retirement.complete")), Is.False);
+        AssertTree(fs, fixture.Install, fixture.Target);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            coordinator.RetireCompletedPayloadsAsync(fixture.Entry.Id, CancellationToken.None));
+        if (change == "unknown")
+        {
+            string unknown = At(fs, work!, "undo/unknown.bin");
+            Assert.That(fs.File.ReadAllText(unknown), Is.EqualTo("keep me"));
+            fs.File.Delete(unknown);
+        }
+        else
+        {
+            fs.File.WriteAllBytes(file!, original);
+            StockArchive.ApplyUnixPermissions(fs, file!, mode);
+        }
+        Assert.That(await coordinator.RetireCompletedPayloadsAsync(fixture.Entry.Id, CancellationToken.None), Is.True);
+        Assert.That(fs.File.Exists(At(fs, work!, "payload-retirement.complete")), Is.True);
+        Assert.That(fs.File.Exists(file!), Is.False);
+        AssertTree(fs, fixture.Install, fixture.Target);
+    }
+
+    [TestCase(false), TestCase(true), Platform("Linux")]
+    public async Task LinuxPrepatch_CrossMountCleanupChecksUncopiedFilesAsync(bool changed)
+    {
+        if (!Directory.Exists("/dev/shm"))
+            Assert.Ignore("A second temporary volume is required.");
+        using var native = new NativeLinuxFixture("-copy-game");
+        using var cache = new NativeLinuxFixture("-copy-profile", "/dev/shm");
+        if (StockArchive.CanRenameOnLinux(native.Root, cache.Root))
+            Assert.Ignore("The game and launcher cache share a mount.");
+        var fs = native.FileSystem;
+        Fixture fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Configuration.Setup(service => service.GetLocalStorageDirectory()).Returns(cache.Root);
+        fixture.Entry.KeepStockBackup = false;
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        string? stage = null;
+        await service.ApplyToFolder(await SelectedPlan(fixture), fixture.Install, message =>
+        {
+            if (message != LocalizationService.Default.Message("Install.Preparation.ApplyingRelease"))
+                return;
+            string stages = At(fs, cache.Root, "full-source-preparation-v1/stages");
+            stage = fs.Directory.EnumerateDirectories(stages).Single();
+            if (changed)
+            {
+                string path = At(fs, stage, SHARED);
+                var bytes = fs.File.ReadAllBytes(path);
+                bytes[0] ^= 1;
+                fs.File.WriteAllBytes(path, bytes);
+            }
+        }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        Assert.That(stage, Is.Not.Null);
+        Assert.That(fs.File.Exists(At(fs, stage!, SHARED)), Is.EqualTo(changed));
+        Assert.That(fs.File.Exists(At(fs, stage!, WEM)), Is.False);
+        AssertTree(fs, fixture.Install, fixture.Target);
     }
 
     [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]

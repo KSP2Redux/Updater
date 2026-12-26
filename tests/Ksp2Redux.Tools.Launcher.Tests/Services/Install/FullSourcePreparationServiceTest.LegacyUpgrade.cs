@@ -1,9 +1,11 @@
 using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Wrappers;
 using Testably.Abstractions;
 using Testably.Abstractions.Testing;
 using Ksp2Redux.Tools.Launcher.Models;
@@ -105,6 +107,197 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task LegacyUpgrade_VerifiesRestoredStockOnceOnHandoff(bool changedAfterPreparation)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        PutLegacyBackup(fixture);
+        var plan = await SelectedPlan(fixture);
+        var streams = ((MockFileSystem)fixture.Fs).Statistics.FileStream;
+        string path = At(fixture.Fs, fixture.Install, BUNDLE);
+        int Reads() => streams[path].Methods.Count(method => method.Name is "Read" or "ReadAsync");
+        int oneScan = 0;
+        int prepared = 0;
+        int beforeTransaction = 0;
+        var coordinator = fixture.Coordinator((name, after) =>
+        {
+            if (name == "catalog-pending:publish" && !after)
+                beforeTransaction = Reads();
+        });
+        Task Upgrade() => coordinator.UpgradeLegacyAsync(fixture.Entry.Id, () =>
+        {
+            fixture.Fs.File.Delete(BackupPath(fixture));
+            return Task.CompletedTask;
+        }, async () =>
+        {
+            var result = await fixture.Preparation.FetchSelectedPlanAsync(plan, fixture.Entry.Id, false, null, CancellationToken.None);
+            int start = Reads();
+            await fixture.Preparation.VerifyStockAsync(result.Stock!, CancellationToken.None);
+            prepared = Reads();
+            oneScan = prepared - start;
+            if (changedAfterPreparation)
+                fixture.Fs.File.WriteAllBytes(path, new byte[fixture.Fs.FileInfo.New(path).Length]);
+            return result;
+        }, _ => { }, CancellationToken.None, fixture.Install);
+
+        if (changedAfterPreparation)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(Upgrade);
+            Assert.That(beforeTransaction, Is.Zero);
+            Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.True);
+            AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+            return;
+        }
+        await Upgrade();
+        Assert.That(oneScan, Is.Positive);
+        Assert.That(beforeTransaction - prepared, Is.EqualTo(oneScan));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+    }
+
+    /// <summary>
+    /// A late file must survive both the cache restore and the coordinator's rollback.
+    /// </summary>
+    /// <param name="late">The new file relative to the installation.</param>
+    /// <param name="when">The operation during which the file arrives.</param>
+    /// <param name="originalFile">True if a file with the same name was in the rollback snapshot.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase("notes.txt", "validation")]
+    [TestCase("notes.txt", "validation", true)]
+    [TestCase("shared/nested/notes.txt", "validation")]
+    [TestCase("shared/nested/new/notes.txt", "validation")]
+    [TestCase("KSP2_x64_Data/StreamingAssets/ReduxSDK/notes.txt", "validation")]
+    [TestCase("UninstallTemp/notes.txt", "validation")]
+    [TestCase("shared/nested/notes.txt", "deletion")]
+    [TestCase("mods/notes.txt", "extraction")]
+    [TestCase("mods/user.txt", "extraction")]
+    [TestCase("disabled_plugins.cfg", "setting")]
+    [TestCase("disabled_plugins.cfg", "setting", true)]
+    [TestCase("Redux/config.json", "setting", true)]
+    [TestCase("Redux/Config/nested/player.json", "setting", true)]
+    [TestCase("Redux/leftovers/notes.txt", "restored")]
+    [TestCase("Redux/leftovers/notes.txt", "restored", true)]
+    [TestCase("pm_summary.log", "restored", true)]
+    [TestCase("Redux/leftovers/notes.txt", "restored-zip")]
+    [TestCase("disabled_plugins.cfg", "extracted-setting", true)]
+    public async Task LegacyUpgrade_RefusesUnsavedFilesDuringUninstallAsync(string late, string when, bool originalFile = false)
+    {
+        var fixture = Create();
+        var fs = (MockFileSystem)fixture.Fs;
+        PutLegacyBackup(fixture);
+        if (when is "restored-zip" or "extracted-setting")
+        {
+            using var stream = fs.File.Open(BackupPath(fixture), FileMode.Open, FileAccess.ReadWrite);
+            using var archive = new ZipFileService(fs).NewArchive(stream, ZipArchiveMode.Update, false);
+            using var content = archive.CreateEntry(late).Open();
+            content.Write("old archive file"u8);
+        }
+        if (when == "extraction" || late.StartsWith("Redux/Config/", StringComparison.Ordinal))
+        {
+            // The ZIP recreates the parent of the late file, but only owns its own entry.
+            using var stream = fs.File.Open(BackupPath(fixture), FileMode.Open, FileAccess.ReadWrite);
+            using var archive = new ZipFileService(fs).NewArchive(stream, ZipArchiveMode.Update, false);
+            archive.CreateEntry(when == "extraction" ? "mods/old.txt" : "Redux/Config/nested/old.json");
+        }
+        string backup = BackupHash(fixture);
+        const string config = "Redux/Config/player.json";
+        if (originalFile)
+            Put(fs, fixture.Install, late, "parked pref file"u8.ToArray());
+        Put(fs, fixture.Install, config, "player settings"u8.ToArray());
+        Put(fs, fixture.Install, "shared/nested/legacy.bin", "legacy"u8.ToArray());
+        Put(fs, fixture.Install, "KSP2_x64_Data/StreamingAssets/ReduxSDK/catalog.bin", "catalog"u8.ToArray());
+        var zip = new Mock<IZipFileService>();
+        zip.Setup(service => service.OpenRead(BackupPath(fixture))).Returns(() =>
+        {
+            if (when == "validation")
+                AddFile();
+            if (when == "setting" && !originalFile)
+                Put(fs, fixture.Install, late, "parked pref file"u8.ToArray());
+            return new ZipFileService(fs).NewArchive(fs.File.OpenRead(BackupPath(fixture)), ZipArchiveMode.Read, false);
+        });
+        if (when is "extraction" or "setting" or "extracted-setting")
+            zip.Setup(service => service.ExtractToDirectory(It.IsAny<IZipArchive>(), fixture.Install, It.IsAny<bool>()))
+                .Callback(AddFile);
+        var cache = new CacheService(fs, zip.Object, Mock.Of<IInstallationStateService>());
+        var messages = new List<string>();
+        bool prepared = false;
+        var failure = await Assert.CatchAsync(() => fixture.Coordinator().UpgradeLegacyAsync(fixture.Entry.Id, async () =>
+        {
+            await Task.Yield();
+            using var intercept = when == "deletion"
+                ? fs.Intercept.Deleting(FileSystemTypes.File, _ => AddFile(), "legacy.bin")
+                : null;
+            cache.RecursivelyRestoreCache(fixture.Install, keepConfig: true);
+            if (when is "restored" or "restored-zip")
+                AddFile();
+        }, () =>
+        {
+            prepared = true;
+            throw new InvalidOperationException("Unexpected preparation.");
+        }, messages.Add, CancellationToken.None, fixture.Install));
+
+        string[] retained = fs.Directory.GetDirectories(fixture.Root, ".redux-rollback-*-failed");
+        Assert.That(retained, Has.Length.EqualTo(1), $"No rollback copy of '{late}' survived.");
+        Assert.That(fs.File.ReadAllText(At(fs, retained.Single(), late)), Is.EqualTo("late player file"));
+        if (when is "setting" or "extracted-setting")
+            Assert.That(fs.File.ReadAllText(At(fs, retained.Single(), $"UninstallTemp/{late}")), Is.EqualTo("parked pref file"));
+        if (originalFile)
+            Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, late)), Is.EqualTo("parked pref file"));
+        Assert.That(messages, Has.Some.Contains(retained.Single()));
+        Assert.That(prepared, Is.False);
+        Assert.That(failure, Is.InstanceOf<IOException>().Or.InstanceOf<InvalidDataException>());
+        Assert.That(BackupHash(fixture), Is.EqualTo(backup));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, config)), Is.EqualTo("player settings"));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
+
+        void AddFile() => Put(fs, fixture.Install, late, "late player file"u8.ToArray());
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task LegacyUpgrade_RejectsReplacedArchiveWithoutRetryingIt(bool validArchive)
+    {
+        var fixture = Create();
+        PutLegacyBackup(fixture);
+        var fs = fixture.Fs;
+        string path = BackupPath(fixture);
+        string original = BackupHash(fixture);
+        byte[] replacement = fs.File.ReadAllBytes(path);
+        if (validArchive)
+        {
+            using var changed = new ZipArchive(new MemoryStream(replacement), ZipArchiveMode.Update);
+            changed.Entries[0].LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        }
+        else
+            replacement[^1] ^= 1;
+
+        // An open archive can survive replacement of its directory entry on Linux.
+        var zip = new Mock<IZipFileService>();
+        zip.Setup(service => service.OpenRead(path)).Returns(() =>
+            new ZipFileService(fs).NewArchive(new MemoryStream(fs.File.ReadAllBytes(path)), ZipArchiveMode.Read, false));
+        zip.Setup(service => service.ExtractToDirectory(It.IsAny<IZipArchive>(), fixture.Install, false))
+            .Callback(() => fs.File.WriteAllBytes(path, replacement));
+        using var services = (ServiceProvider)Services(fixture);
+        var cache = new CacheService(fs, zip.Object, services.GetRequiredService<IInstallationStateService>());
+        var restore = Mock.Get(services.GetRequiredService<ICacheService>());
+        restore.Setup(service => service.RecursivelyRestoreCache(fixture.Install, It.IsAny<bool>(), It.IsAny<bool>()))
+            .Callback<string, bool, bool>(cache.RecursivelyRestoreCache);
+        var plan = await SelectedPlan(fixture);
+        var log = new List<string>();
+        var failure = await Assert.CatchAsync(() => services.GetRequiredService<IInstallPlanService>().ApplyToFolder(
+            plan, fixture.Install, message => log.Add(message.English), (_, _) => { }, (_, _) => { }, CancellationToken.None));
+
+        string failed = fs.Directory.GetDirectories(fixture.Root, ".redux-rollback-*-failed").Single();
+        Assert.That(fs.File.ReadAllBytes(At(fs, failed, "uninstall.zip")), Is.EqualTo(replacement));
+        Assert.That(BackupHash(fixture), Is.EqualTo(original));
+        Assert.That(log, Has.Some.Contains(failed));
+        restore.Verify(service => service.RecursivelyRestoreCache(fixture.Install, true, It.IsAny<bool>()), Times.Never);
+        zip.Verify(service => service.OpenRead(path), Times.Once);
+        Assert.That(failure, Is.InstanceOf<InvalidDataException>());
+        Assert.That(failure!.Message, Does.Contain("uninstall.zip"));
+    }
+
     [TestCase("catalog-ownership:publish")]
     [TestCase("cancel")]
     [TestCase("stage-create")]
@@ -161,6 +354,65 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, mod)), Is.EqualTo("new mod"));
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, boot)), Is.EqualTo("custom settings"));
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BUNDLE)), Is.EqualTo("converted bytes"));
+    }
+
+    /// <summary>
+    /// A legacy upgrade must not discard a current BepInEx loader or activate one from the old ZIP.
+    /// </summary>
+    /// <param name="archivedLoader">True if the loader exists only in the ZIP.</param>
+    /// <param name="mods">Where the BepInEx plugins are present, if anywhere.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false, "live")]
+    [TestCase(true, "live")]
+    [TestCase(false, "archived")]
+    [TestCase(true, "archived")]
+    [TestCase(false, "unrelated")]
+    [TestCase(true, "unrelated")]
+    public async Task LegacyUpgrade_RecognizesBepInExLoaderBeforePreflightAsync(bool archivedLoader, string mods)
+    {
+        Fixture fixture = Create();
+        PutLegacyBackup(fixture);
+        const string loader = "WinHttp.dll";
+        const string plugin = "BepInEx/plugins/player.dll";
+        if (!archivedLoader)
+            Put(fixture.Fs, fixture.Install, loader, "live loader"u8.ToArray());
+        if (mods == "live")
+            Put(fixture.Fs, fixture.Install, plugin, "plugin"u8.ToArray());
+        using (var stream = fixture.Fs.File.Open(BackupPath(fixture), FileMode.Open, FileAccess.ReadWrite))
+        using (var archive = new ZipFileService(fixture.Fs).NewArchive(stream, ZipArchiveMode.Update, true))
+        {
+            if (archivedLoader)
+            {
+                using Stream entry = archive.CreateEntry(loader).Open();
+                entry.Write("archived loader"u8);
+            }
+            string path = mods == "archived" ? @"BepInEx\plugins\old.dll" : "BepInEx-backup/file.txt";
+            using Stream other = archive.CreateEntry(path).Open();
+            other.Write("old"u8);
+        }
+
+        string original = BackupHash(fixture);
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Coordinator().UpgradeLegacyWithMessagesAsync(
+            fixture.Entry.Id, () => throw new AssertionException("Unexpected uninstall."),
+            () => throw new AssertionException("Unexpected preparation."), _ => { }, CancellationToken.None,
+            fixture.Install, _ => throw new InvalidDataException("Reached release preflight.")));
+
+        if (mods == "unrelated")
+            Assert.That(failure!.Message, Is.EqualTo("Reached release preflight."));
+        else
+        {
+            Assert.That(failure!.Message, Does.Contain(loader).And.Contain(fixture.Install).And.Contain("retry"));
+            if (archivedLoader)
+                Assert.That(failure.Message, Does.Contain("Uninstall Redux").And.Contain("Move"));
+            else
+                Assert.That(failure.Message, Does.Contain("move"));
+        }
+        Assert.That(BackupHash(fixture), Is.EqualTo(original));
+        Assert.That(fixture.Fs.Directory.GetDirectories(fixture.Root, ".redux-rollback-*"), Is.Empty);
+        if (!archivedLoader)
+            Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, loader)), Is.EqualTo("live loader"));
+        if (mods == "live")
+            Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, plugin)), Is.EqualTo("plugin"));
     }
 
     [Test]

@@ -322,6 +322,10 @@ public class CacheServiceTest
     [TestCase(true, false, "scripts")]
     [TestCase(true, true, "scripts")]
     [TestCase(true, false, "Scripts", IncludePlatform = "Win")]
+    [TestCase(false, false, "BepInEx")]
+    [TestCase(true, false, "BepInEx")]
+    [TestCase(true, true, "BepInEx")]
+    [TestCase(true, false, "bepinex", IncludePlatform = "Win")]
     [Platform("Win,Linux,MacOsX")]
     public void LegacyRestore_PreservesCurrentMods(bool staleArchive, bool removed, string relative = "Mods")
     {
@@ -384,10 +388,37 @@ public class CacheServiceTest
         }
     }
 
+    /// <summary>
+    /// A plain uninstall restores the original loader while keeping the player's current plugins.
+    /// </summary>
+    [Test, Platform("Win,Linux,MacOsX")]
+    public void LegacyUninstall_RestoresTheLoaderAndKeepsCurrentBepInExPlugins()
+    {
+        using var native = new NativeLinuxFixture("-legacy-bepinex");
+        var fs = native.FileSystem;
+        var zip = new ZipFileService(fs);
+        var cache = new CacheService(fs, zip, new InstallationStateService(fs, zip));
+        string loader = fs.Path.Combine(native.Root, "winhttp.dll");
+        string plugin = fs.Path.Combine(native.Root, "BepInEx", "plugins", "player.dll");
+        fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(plugin)!);
+        fs.File.WriteAllText(loader, "original loader");
+        fs.File.WriteAllText(plugin, "old");
+        cache.RecursivelyCreateCache(native.Root);
+        fs.File.Delete(loader);
+        fs.File.WriteAllText(plugin, "current");
+
+        cache.RecursivelyRestoreCache(native.Root);
+
+        Assert.That(fs.File.ReadAllText(loader), Is.EqualTo("original loader"));
+        Assert.That(fs.File.ReadAllText(plugin), Is.EqualTo("current"));
+    }
+
     [TestCase("mods", false)]
     [TestCase("Mods", true)]
     [TestCase("GameData/Mods", false)]
     [TestCase("KSP2_x64_Data/Mods", true)]
+    [TestCase("BepInEx", false)]
+    [TestCase("BepInEx", true)]
     [Platform("MacOsX")]
     public void MacInterruptedLegacyRestore_RespectsTheVolumeAndPreservesThePlayersModFolder(string folder, bool removed)
     {
@@ -442,6 +473,8 @@ public class CacheServiceTest
     [TestCase(true, "KSP2_x64_Data/Mods")]
     [TestCase(false, "scripts")]
     [TestCase(true, "scripts")]
+    [TestCase(false, "BepInEx")]
+    [TestCase(true, "BepInEx")]
     public void InterruptedLegacyRestore_RecoversOnlyExpectedModStaging(bool removed, string relative)
     {
         var (cache, fs, zip) = MakeService();
@@ -500,6 +533,7 @@ public class CacheServiceTest
     [TestCase("GameData/Mods", false)]
     [TestCase("KSP2_x64_Data/Mods", false)]
     [TestCase("scripts", false)]
+    [TestCase("BepInEx", false)]
     [TestCase("Redux/scripts", false)]
     [TestCase("KSP2_x64_Data/StreamingAssets/user", false)]
     [Platform("Win,Linux,MacOsX")]
@@ -536,7 +570,7 @@ public class CacheServiceTest
             else
                 fs.Directory.CreateSymbolicLink(link, outside);
 
-            if (path is "mods" or "Mods" or "GameData/Mods" or "KSP2_x64_Data/Mods" or "scripts" or "KSP2_x64_Data/StreamingAssets/user")
+            if (path is "mods" or "Mods" or "GameData/Mods" or "KSP2_x64_Data/Mods" or "scripts" or "BepInEx" or "KSP2_x64_Data/StreamingAssets/user")
             {
                 // An ordinary snapshot skips these links. Only a ZIP targeting one must be blocked.
                 service.RecursivelyCreateCache(install);

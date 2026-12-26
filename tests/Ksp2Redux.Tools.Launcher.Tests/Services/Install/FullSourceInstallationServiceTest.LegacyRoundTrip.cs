@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using System.Text;
+using Ksp2Redux.Tools.BundleConversion;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.Restoration;
@@ -35,6 +37,157 @@ public partial class FullSourceInstallationServiceTest
         var error = Assert.Throws<InvalidDataException>(() => Check(settings));
         Assert.That(error!.Message, Does.Contain("'Redux/config.json'"));
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, settings)), Is.EqualTo(USER_BYTES));
+    }
+
+    /// <summary>
+    /// A file arriving during release checks must not be cleared without a rollback copy.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test, Platform("Win")]
+    public async Task LegacyUpgrade_FileAddedDuringPreflightStopsBeforeUninstallAsync()
+    {
+        var fixture = NativeFixture();
+        var fs = fixture.Fs;
+        var coordinator = fixture.Service();
+        var zip = new ZipFileService(fs);
+        var cache = new CacheService(fs, zip, new InstallationStateService(fs, zip, coordinator));
+        cache.RecursivelyCreateCache(fixture.Install);
+        const string late = "shared/late-notes.txt";
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.UpgradeLegacyWithMessagesAsync(
+            fixture.Entry.Id, () => throw new AssertionException("Unsafe uninstall."),
+            () => throw new AssertionException("Unexpected preparation."), _ => { }, CancellationToken.None,
+            fixture.Install, _ =>
+            {
+                Put(fs, fixture.Install, late, USER_BYTES);
+                return Task.CompletedTask;
+            }));
+        Assert.That(error!.Message, Does.Contain("changed").And.Contain("retry"));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, late)), Is.EqualTo(USER_BYTES));
+        Assert.That(fs.File.Exists(fixture.Archive), Is.True);
+        Assert.That(fs.Directory.GetDirectories(fixture.Root, ".redux-rollback-*"), Is.Empty);
+    }
+
+    /// <summary>
+    /// Older archives can restore a known bundle and recreate deleted preferences or mod files.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test, Platform("Win")]
+    public async Task LegacyUpgrade_OldArchiveRestoresKnownBundleAndKeepsLiveModsAsync()
+    {
+        var fixture = NativeFixture();
+        var fs = fixture.Fs;
+        var coordinator = fixture.Service();
+        var zip = new ZipFileService(fs);
+        var cache = new CacheService(fs, zip, new InstallationStateService(fs, zip, coordinator));
+        const string mod = "mods/player.txt";
+        const string deleted = "Redux/Config/removed.json";
+        const string stale = "Redux/obsolete/settings.txt";
+        cache.RecursivelyCreateCache(fixture.Install);
+        using (var stream = fs.File.Open(fixture.Archive, FileMode.Open, FileAccess.ReadWrite))
+        using (var archive = zip.NewArchive(stream, ZipArchiveMode.Update, false))
+        {
+            foreach (string path in new[] { BUNDLE, mod, deleted, stale })
+            {
+                using var writer = new StreamWriter(archive.CreateEntry(path).Open());
+                writer.Write("archived");
+            }
+        }
+        Put(fs, fixture.Install, BUNDLE, "converted");
+        Put(fs, fixture.Install, mod, USER_BYTES);
+        byte[] archiveBytes = fs.File.ReadAllBytes(fixture.Archive);
+
+        var error = await Assert.ThrowsAsync<IOException>(() => coordinator.UpgradeLegacyAsync(fixture.Entry.Id, () =>
+        {
+            cache.RecursivelyRestoreCache(fixture.Install, keepConfig: true);
+            return Task.CompletedTask;
+        }, () =>
+        {
+            Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, BUNDLE)), Is.EqualTo("archived"));
+            Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, mod)), Is.EqualTo(USER_BYTES));
+            Assert.That(fs.File.Exists(At(fs, fixture.Install, deleted)), Is.False);
+            Assert.That(fs.File.Exists(At(fs, fixture.Install, stale)), Is.False);
+            throw new IOException("Stop after successful restore.");
+        }, _ => { }, CancellationToken.None, fixture.Install));
+
+        Assert.That(error!.Message, Is.EqualTo("Stop after successful restore."));
+        Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(archiveBytes));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, BUNDLE)), Is.EqualTo("converted"));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, mod)), Is.EqualTo(USER_BYTES));
+    }
+
+    /// <summary>
+    /// A committed upgrade keeps unmatched bytes beside the game, including changes at a reused path.
+    /// </summary>
+    /// <param name="changed">True if player files differ from the old ZIP and new release.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false), TestCase(true), Platform("Win")]
+    public async Task LegacyUpgrade_RetiresOnlyGameFilesAndDuplicateBytesAsync(bool changed)
+    {
+        var fixture = NativeFixture();
+        var fs = fixture.Fs;
+        var coordinator = fixture.Service();
+        var zip = new ZipFileService(fs);
+        var cache = new CacheService(fs, zip, new InstallationStateService(fs, zip, coordinator));
+        const string bundle = "stock.bundle";
+        const string source = BundleConversionLayout.BUNDLE_ROOT + "/" + bundle;
+        const string claimed = "added.bin";
+        const string nested = "Redux/BundleConversion/StandaloneWindows64/player.bundle";
+        Put(fs, fixture.Install, source, "stock");
+        Put(fs, fixture.Install, "empty/unchanged.txt", USER_BYTES);
+        var original = fixture.Stock.Stock;
+        var contract = new StockBaselineManifest(original.BaselineIdentity, original.Provenance,
+            original.Files.Append(new StockBaselineFile(source, 5, Digest("stock"u8.ToArray()))), original.Directories);
+        var stock = fixture.Stock with
+        {
+            Stock = contract, CurrentOwned = contract, SourceRoot = fixture.Install, InstallationId = fixture.Entry.Id
+        };
+        fixture.Preparation.Setup(service => service.VerifyStockAsync(stock, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        cache.RecursivelyCreateCache(fixture.Install);
+        Put(fs, fixture.Install, Ksp2Install.KSP2_EXE_NAME, "legacy executable");
+        // Copying a read-only executable must not strand the game and ZIP during cleanup.
+        fs.File.SetAttributes(fixture.Entry.ExePath, FileAttributes.ReadOnly);
+        Put(fs, fixture.Install, Ksp2Install.PrepatchMarker, "legacy marker");
+        Put(fs, fixture.Install, BundleConversionLayout.RelativeOutput(bundle), "converted");
+        Put(fs, fixture.Install, BundleConversionLayout.RelativeOverlay(bundle), "overlay");
+        Put(fs, fixture.Install, claimed, changed ? USER_BYTES : fs.File.ReadAllText(At(fs, fixture.Target2.SourceRoot, claimed)));
+        if (changed)
+        {
+            Put(fs, fixture.Install, UNKNOWN, "changed since backup");
+            Put(fs, fixture.Install, nested, USER_BYTES);
+        }
+
+        var messages = new List<string>();
+        await coordinator.UpgradeLegacyAsync(fixture.Entry.Id, () =>
+        {
+            cache.RecursivelyRestoreCache(fixture.Install, keepConfig: true);
+            return Task.CompletedTask;
+        }, () => Task.FromResult<(FullSourcePreparedTarget, FullSourceStockPreparation?)>((fixture.Target2, stock)),
+            messages.Add, CancellationToken.None, fixture.Install);
+
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, claimed)), Is.EqualTo("generation two addition"));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, UNKNOWN)), Is.EqualTo(USER_BYTES));
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, nested)), Is.False);
+        Assert.That(fs.Directory.GetDirectories(fixture.Root, ".redux-rollback-*"), Is.Empty);
+        string[] preserved = fs.Directory.GetDirectories(fixture.Root, "Redux-preserved-*");
+        foreach (string folder in preserved)
+        {
+            string path = At(fs, folder, Ksp2Install.KSP2_EXE_NAME);
+            if (fs.File.Exists(path))
+                fs.File.SetAttributes(path, FileAttributes.Normal);
+        }
+        if (!changed)
+        {
+            Assert.That(preserved, Is.Empty);
+            return;
+        }
+        string saved = preserved.Single();
+        Assert.That(messages, Has.Some.Contains(saved));
+        Assert.That(fs.Directory.GetFiles(saved, "*", SearchOption.AllDirectories),
+            Is.EquivalentTo(new[] { At(fs, saved, UNKNOWN), At(fs, saved, claimed), At(fs, saved, nested) }));
+        Assert.That(fs.File.ReadAllText(At(fs, saved, UNKNOWN)), Is.EqualTo("changed since backup"));
+        Assert.That(fs.File.ReadAllText(At(fs, saved, claimed)), Is.EqualTo(USER_BYTES));
+        Assert.That(fs.File.ReadAllText(At(fs, saved, nested)), Is.EqualTo(USER_BYTES));
     }
 
     /// <summary>
@@ -213,11 +366,16 @@ public partial class FullSourceInstallationServiceTest
         Put(fs, fixture.Install, userConfig, "{}");
         Put(fs, fixture.Install, features, "removed.feature");
         InstallPlan legacyPlan = await InstallLegacyAsync();
+        const string notes = "player-notes.txt";
+        const string blueprint = "KSP2_x64_Data/Player/blueprint.bin";
+        Put(fs, fixture.Install, notes, USER_BYTES);
+        Put(fs, fixture.Install, blueprint, USER_BYTES);
         // These can be installed after the legacy ZIP was written. Linux has distinct mods and Mods.
         string[] imported =
         [
             "Mods/KSP1/rocket.cfg", "GameData/Mods/KSP1/relay.cfg", "KSP2_x64_Data/Mods/KSP1/lander.cfg",
-            "scripts/player/tools.lua", "scripts/spacewarp-console-config.json"
+            "scripts/player/tools.lua", "scripts/spacewarp-console-config.json",
+            "BepInEx/plugins/player.dll", "BepInEx/config/player.cfg"
         ];
         foreach (string path in imported)
             Put(fs, fixture.Install, path, USER_BYTES);
@@ -287,8 +445,23 @@ public partial class FullSourceInstallationServiceTest
         var failure = await Assert.ThrowsAsync<IOException>(() => ApplyAsync(upgrade));
         Assert.That(failure!.Message, Is.EqualTo(preparationInterrupted));
         Assert.That(backedUpBefore, Is.EqualTo(new[] { legacyExe }));
-        await ApplyAsync(upgrade);
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, notes)), Is.EqualTo(USER_BYTES));
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, blueprint)), Is.EqualTo(USER_BYTES));
+        var upgradeMessages = new List<string>();
+        await plans.ApplyToFolder(upgrade, fixture.Install, message => upgradeMessages.Add(message.English),
+            (_, _) => { }, (_, _) => { }, CancellationToken.None);
         AssertV3Bytes();
+        string recovered = fs.Directory.GetDirectories(fixture.Root, "Redux-preserved-*").Single();
+        Assert.That(upgradeMessages, Has.Some.Contains(recovered));
+        Assert.That(fs.File.ReadAllText(At(fs, recovered, notes)), Is.EqualTo(USER_BYTES));
+        Assert.That(fs.File.ReadAllText(At(fs, recovered, blueprint)), Is.EqualTo(USER_BYTES));
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, notes)), Is.False);
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, blueprint)), Is.False);
+        Assert.That(fs.File.Exists(At(fs, recovered, "uninstall.zip")), Is.False);
+        Assert.That(fs.File.Exists(At(fs, recovered, BUNDLE)), Is.False);
+        Assert.That(fs.File.Exists(At(fs, recovered, mainAssembly)), Is.False);
+        Assert.That(fs.File.Exists(At(fs, recovered, userConfig)), Is.False);
+        Assert.That(fs.File.Exists(At(fs, recovered, userMod)), Is.False);
         Assert.That(fs.File.Exists(At(fs, fixture.Install, staleFile)), Is.False);
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userConfig)), Is.EqualTo(configContents));
         Put(fs, fixture.Install, disabled, "omni.plugin");

@@ -9,13 +9,34 @@ normal Linux launcher uses a separate preparation directory for each operation a
 moves an exact verified stage into transaction storage on the same mount. Otherwise
 it copies the needed files and discards the verified preparation stage. The engine
 moves new file blobs into place and keeps removed originals by rename for rollback.
-Stock restoration stages changed files directly from the verified recovery archive.
+With a recovery ZIP, stock restoration stages changed files from the verified
+archive. Without one, the launcher verifies the selected original installation
+and copies its contracted files into a private source. The install, catalog and
+operation storage cannot serve as this external source. On Windows, new stock
+files can move directly from that copy into the game. Replacements and their
+undo files still use separate slots. The external folder is only read, including
+during interruption and retry. Existing journals keep their original staging mode.
 The operation retains the complete current, target and release contracts throughout.
 
 ## Preparation cache
 
-Ordinary Windows and Linux installs hold a stage receipt open until apply ends. On
-the next preparation backed by a fresh authenticated feed, the launcher also checks
+On Windows, when the launcher cache and game are on different drives, an owned stage
+goes in `.redux-stages-<installation id>/<stage id>` beside the game. Packs and prepatch
+inputs stay in the launcher cache. Each volume is budgeted for its own peak, including
+the space for the later game transaction when using a fallback recipe. The cache holds
+the stage receipt with the original installation ID and root. Cleanup derives the
+permitted sibling from the configured profile and skips disconnected, retargeted,
+overlapping or unrecognized stages. Older receipts describe cache-local stages.
+
+Ordinary Windows and Linux installs hold a stage receipt open until apply ends.
+When a build stops before handoff, cleanup checks the whole directory layout
+against the locked receipt. An unknown entry blocks removal. In a recognized
+layout, each file is hashed immediately before deletion. A partial or changed
+file stays with its receipt while verified siblings can be reclaimed.
+Linux checks the mount identity of the stage and each descendant against the
+parent mount. A bind mount blocks cleanup even if its contents are byte-identical.
+
+On the next preparation backed by a fresh authenticated feed, the launcher also checks
 older stages that have no receipt. The root and each descendant must be at least
 12 hours old by last write time. An authenticated target must match the directory
 layout and every present file, including sparse stages. A locked or unfamiliar
@@ -41,8 +62,8 @@ and identify the selected release. A successful retry reuses the live stage and
 backup without downloading the packs or rebuilding the files.
 
 A later launcher process cannot resume from a `.stage-v1` receipt. It describes
-the tree for cleanup and may describe a sparse stage. It does not bind the
-installation, selected release, retained files or observed installed generation.
+the tree for cleanup and may describe a sparse stage. It cannot authenticate the
+selected release, retained files or observed installed generation.
 After the last failed attempt, `ReleasePreparedTargetAsync` discards the
 prepared backup and releases the stage for verified cleanup. Skipping that
 call alone would still leave the next preparation lease free to sweep the stage.
@@ -81,9 +102,17 @@ Original stock identity and the complete stock contract remain fixed. Each opera
 another stock-sized archive scan. Apply/recovery/uninstall retain their existing
 independent archive-health checks.
 
-After an interrupted change to the backup preference, readiness and startup cleanup
-finish removing the pinned archive before saving retirement authority. A changed ZIP
-blocks removal. Older receipts may still include the cleared `BackupToRemove` pin.
+If a private addition changes before the engine starts, during staging or during
+Windows direct publication, automatic recovery can continue after verifying the
+rolled-back game and terminal journal or the witnessed absence of engine storage.
+The conflicting source and transaction evidence stay on disk. Explicit cleanup
+still reports the mismatch. A conflict in the game, rollback data or retained
+archive still blocks recovery.
+
+After a committed opt-out, readiness and startup cleanup finish removing the pinned
+archive before saving retirement authority. A changed ZIP blocks removal. If the
+update rolled back, the previous ZIP remains pinned and recovery checks its health.
+Older receipts may still include the cleared `BackupToRemove` pin.
 Only a valid archive reference can reproduce that field for the exact receipt
 comparison. It grants no authority over a file in the game folder.
 
@@ -98,6 +127,11 @@ Pending legacy operations are reconciled with their original bytes before this
 transition. An absent `SparseSourceStaging` flag preserves complete-source staging.
 
 ## Exact retained and retired data
+
+A clean storefront reinstall can also release verified private files of a
+Windows first install interrupted during publication. See
+[Clearing and reinstalling the game](FullSourceInstallationService.md#clearing-and-reinstalling-the-game).
+This does not publish a commit or rollback result for the abandoned journal.
 
 | Root | Retained | Eligible payload |
 | --- | --- | --- |
@@ -114,9 +148,21 @@ terminal rollback. `payload-retirement.json` saves the exact source/work invento
 and authorization digest. The completion file contains that inventory's SHA-256.
 These are persisted shapes, not new runtime managers or a cleanup framework.
 
-The full inventory is checked before the first deletion. Every individual deletion
-rechecks native physical identity, containment and exact file bytes. Directories are
-removed nonrecursively. Unknown entries, changed bytes, named streams, reparse points,
+The launcher checks the inventory before deleting anything. On Windows the
+first cleanup after a direct install from stock without a ZIP can reuse read
+handles for large originals moved into rollback storage. The cleanup job must
+independently authorize each slot and check its identity and readable range.
+An accepted background job owns the handles until it finishes. Rejected jobs
+and failed operations release them. No receipt stores this optimization.
+
+On the first cleanup after a verified Unix commit with an owned stage, it checks names, sizes and modes
+of private undo and removed files up front. It verifies their contents once, just
+before deleting each file. If a same-size change is found, earlier verified files
+may already be gone. The changed file survives and cleanup remains incomplete.
+Retries and rollbacks verify the entire remaining inventory before deletion.
+Every deletion requires the expected native physical identity, containment and
+exact file bytes. Directories are removed nonrecursively.
+Unknown entries, changed bytes, named streams, reparse points,
 aliases, conflicting journals, new configured installations inside a stage and
 unhealthy archives fail while preserving remaining payloads. Native checks use the
 existing volume-identity/path validator. No hardlinks are created.

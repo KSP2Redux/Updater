@@ -14,6 +14,7 @@ namespace Ksp2Redux.Tools.Common.Transactions;
 public class InstallTransactionPlan
 {
     private const int OPTIONAL_ARCHIVE_VERSION = 7;
+    private const int DIRECT_PUBLICATION_VERSION = 8;
     private readonly Dictionary<string, StockBaselineFile> _currentFiles;
     private readonly Dictionary<string, StockBaselineFile> _targetFiles;
     private readonly byte[] _canonicalBytes;
@@ -68,6 +69,9 @@ public class InstallTransactionPlan
     /// Gets whether new target files can be consumed from this operation's private source directory.
     /// </summary>
     public bool UsesOwnedSourceStaging { get; }
+
+    /// <summary>Gets whether new files publish directly from the transaction's disposable source.</summary>
+    public bool UsesDirectPublication { get; }
 
     /// <summary>
     /// Gets the unique transaction identity.
@@ -146,13 +150,14 @@ public class InstallTransactionPlan
     /// <param name="useMovedFileUndo">True when retaining the original file by rename for removal rollback.</param>
     /// <param name="useOwnedSourceStaging">True when the private source is disposable and on the transaction volume.</param>
     /// <param name="omitStockArchive">Explicitly allow a directory-source transaction without a permanent backup.</param>
+    /// <param name="useDirectPublication">Publish Windows additions from the verified source without an intermediate move.</param>
     public InstallTransactionPlan(Guid transactionId, string installRoot, string sourceRoot,
         string transactionRoot, StockBaselineManifest current, StockBaselineManifest target,
         StockBaselineManifest stock, StockBaselineFile? archive,
         IEnumerable<string>? retainedUnownedFiles = null,
         IEnumerable<string>? existingUnownedDirectories = null, IEnumerable<string>? protectedRoots = null,
         bool useChangedFileStaging = false, bool useStockArchiveSource = false, bool useMovedFileUndo = false,
-        bool useOwnedSourceStaging = false, bool omitStockArchive = false)
+        bool useOwnedSourceStaging = false, bool omitStockArchive = false, bool useDirectPublication = false)
     {
         if (transactionId == Guid.Empty)
             throw new InvalidDataException("A transaction requires a unique identity.");
@@ -171,6 +176,9 @@ public class InstallTransactionPlan
         UsesStockArchiveSource = useStockArchiveSource;
         UsesMovedFileUndo = useMovedFileUndo;
         UsesOwnedSourceStaging = useOwnedSourceStaging;
+        UsesDirectPublication = useDirectPublication;
+        if (useDirectPublication && !useOwnedSourceStaging)
+            throw new InvalidDataException("Direct publication requires a disposable directory source.");
         if (useStockArchiveSource && (!useChangedFileStaging ||
             !target.ToJson().AsSpan().SequenceEqual(stock.ToJson())))
             throw new InvalidDataException("Archive-backed staging requires the exact stock target and changed-file storage.");
@@ -254,10 +262,11 @@ public class InstallTransactionPlan
     /// <param name="file">The complete target file contract.</param>
     /// <returns>True if target storage is required, false otherwise.</returns>
     internal bool RequiresTargetBlob(StockBaselineFile file) => !UsesChangedFileStaging ||
-        (CurrentFile(file.Path) != file && !RetainedUnownedFiles.Contains(file.Path));
+        (CurrentFile(file.Path) != file && !RetainedUnownedFiles.Contains(file.Path) &&
+         !(UsesDirectPublication && MovesSourceFile(file)));
 
     /// <summary>
-    /// Determines whether a new file is moved into the work directory instead of copied.
+    /// Determines whether publication can consume a new file from the private source.
     /// </summary>
     /// <param name="file">The complete target file contract.</param>
     /// <returns>True if the new file consumes its owned source copy.</returns>
@@ -287,7 +296,7 @@ public class InstallTransactionPlan
             writer.WriteStartObject();
             int version = (UsesOwnedSourceStaging, UsesMovedFileUndo, UsesStockArchiveSource, UsesChangedFileStaging) switch
             {
-                (true, _, _, _) => OWNED_SOURCE_STAGING_VERSION,
+                (true, _, _, _) => UsesDirectPublication ? DIRECT_PUBLICATION_VERSION : OWNED_SOURCE_STAGING_VERSION,
                 (false, true, true, _) => MOVED_FILE_UNDO_VERSION,
                 (false, true, false, _) => DIRECTORY_SOURCE_MOVED_UNDO_VERSION,
                 (false, false, true, _) => STOCK_ARCHIVE_STAGING_VERSION,

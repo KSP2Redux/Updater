@@ -157,6 +157,12 @@ public partial class StockArchive
         /// The inode identity.
         /// </summary>
         [FieldOffset(32)] internal safe ulong Inode;
+        /// <summary>Linux inode change time, rounded down to whole Unix seconds.</summary>
+        [FieldOffset(96)] private safe long _changeSeconds;
+
+        // A missing or ambiguous timestamp requires another read. This hint never authorizes mutation.
+        internal readonly bool PredatesScan(long started) => (Mask & 0x80) != 0 && _changeSeconds < started;
+
         /// <summary>
         /// The containing device major identity.
         /// </summary>
@@ -306,6 +312,80 @@ public partial class StockArchive
         LinuxRequireMode(path, mode);
     }
 
+    private static volatile bool _missingGetDents;
+
+    // A managed directory walk can stat unrelated symlink targets, including remote filesystems.
+    // Read fresh names only. The caller still validates the selected path's metadata and identity.
+    internal static bool? LinuxHasExactEntry(string directory, string segment, string path)
+    {
+        if (_missingGetDents)
+            return null;
+        int descriptor = LinuxOpen(directory, OpenDirectoryWithoutFollowingLinks);
+        if (descriptor < 0)
+            throw LinuxFailure("open directory for name check", directory);
+        byte[]? buffer = null;
+        try
+        {
+            buffer = ArrayPool<byte>.Shared.Rent(32768);
+            Span<char> characters = stackalloc char[256];
+            bool found = false;
+            while (true)
+            {
+                nint size = LinuxReadEntries(descriptor, buffer, (nuint)buffer.Length);
+                if (size == 0)
+                    return found;
+                if (size < 0)
+                {
+                    const int interrupted = 4, notImplemented = 38;
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == interrupted)
+                        continue;
+                    if (error == notImplemented)
+                    {
+                        _missingGetDents = true;
+                        return null;
+                    }
+                    throw LinuxFailure("read directory names", directory);
+                }
+                ReadOnlySpan<byte> batch = buffer.AsSpan(0, checked((int)size));
+                while (!batch.IsEmpty)
+                {
+                    // linux_dirent64 places d_reclen at offset 16 and the terminated name at 19.
+                    int length = batch.Length >= 20 ? BitConverter.ToUInt16(batch[16..]) : 0;
+                    if (length < 20 || length > batch.Length)
+                        throw new InvalidDataException($"Invalid Linux directory entry in '{directory}'.");
+                    var bytes = batch[19..length];
+                    int end = bytes.IndexOf((byte)0);
+                    if (end <= 0)
+                        throw new InvalidDataException($"Invalid Linux directory name in '{directory}'.");
+                    batch = batch[length..];
+                    if (end < segment.Length)
+                        continue;
+                    if (end > characters.Length)
+                        return null;
+                    ReadOnlySpan<char> name = characters[..Encoding.UTF8.GetChars(bytes[..end], characters)];
+                    if (!name.Equals(segment.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (found || !name.SequenceEqual(segment.AsSpan()))
+                        throw new InvalidDataException($"Case alias or collision at '{path}'.");
+                    found = true;
+                }
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Older libc versions can still use the managed spelling check.
+            _missingGetDents = true;
+            return null;
+        }
+        finally
+        {
+            _ = LinuxClose(descriptor);
+            if (buffer is not null)
+                ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
     /// <summary>
     /// Flush directory metadata after a Linux namespace mutation.
     /// </summary>
@@ -404,7 +484,8 @@ public partial class StockArchive
             throw new InvalidDataException($"{UnixHostName} path type, hard links or required identity fields are unsupported: '{path}'.");
     }
 
-    private static void PublishLinuxFile(IFileSystem fileSystem, string source, string destination, bool overwrite)
+    internal static void PublishLinuxFile(IFileSystem fileSystem, string source, string destination, bool overwrite,
+        bool deferDirectoryFlush = false)
     {
         LinuxStatus candidate = LinuxIdentity(source);
         string sourceParent = fileSystem.Path.GetDirectoryName(source)!;
@@ -415,6 +496,8 @@ public partial class StockArchive
         if ((IsMacOS ? MacRename(source, destination, overwrite ? 0u : renameExclusive)
                 : LinuxRename(-100, source, -100, destination, overwrite ? 0u : 1u)) != 0)
             throw LinuxFailure("atomic publication", destination);
+        if (deferDirectoryFlush && !IsMacOS && !overwrite)
+            return;
         FlushLinuxDirectory(fileSystem, sourceParent);
         if (sourceParent != destinationParent)
             FlushLinuxDirectory(fileSystem, destinationParent);
@@ -424,6 +507,8 @@ public partial class StockArchive
     private static safe extern int LinuxOpen([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
     [DllImport("libc", EntryPoint = "close", SetLastError = true)]
     private static safe extern int LinuxClose(int descriptor);
+    [DllImport("libc", EntryPoint = "getdents64", SetLastError = true)]
+    private static safe extern nint LinuxReadEntries(int descriptor, [Out] byte[] buffer, nuint length);
     [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
     private static safe extern int LinuxFlock(int descriptor, int operation);
     [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]

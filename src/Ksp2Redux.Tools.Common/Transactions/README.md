@@ -1,4 +1,4 @@
-# Installation transactions, versions 1 and 2
+# Installation transactions
 
 This is the shared engine for the next production launcher integration slice.
 The engine remains independent of legacy cache and patch mutation. The launcher now
@@ -12,8 +12,8 @@ inputs, copy/resource measurements, failures and remaining delivery requirements
 The main installation is untouched.
 
 The Windows coordinator now retires exact completed source and transaction payloads
-through this engine while retaining the full original archive, contracts, journals
-and receipts. The current rules and limits are in
+through this engine while retaining contracts, journals, receipts and any requested
+stock archive. The current rules and limits are in
 [`FullSourceInstallationService.Storage.md`](../../Ksp2Redux.Tools.Launcher/Services/Install/FullSourceInstallationService.Storage.md).
 Preparation caches and unbound historical payloads are outside automatic retirement.
 
@@ -21,7 +21,7 @@ Preparation caches and unbound historical payloads are outside automatic retirem
 
 `InstallTransactionPlan` binds a unique transaction ID, canonical absolute local
 paths, independent current and target generation contracts, the original stock
-contract, a previously verified complete archive reference, and ownership policy.
+contract, backup policy, any verified archive reference, and ownership policy.
 Current and target identities/provenance are carried by `StockBaselineManifest`.
 The full plan is canonical UTF-8 JSON. Its SHA-256 binds every journal
 record and the fixed installation active marker.
@@ -48,6 +48,14 @@ stock. Before recovery changes any active file, it checks that each such origina
 exists in exactly one of its active and private locations and matches its contract.
 The rename preserves the original file's Windows security descriptor. Recovery
 moves it back, and terminal retirement can remove it after a successful restore.
+
+New Windows archive restores keep these plan versions and write version two
+of the install journal. Every record must use the same version. From `prepared`
+onward, recovery and retirement also require the complete `windows-publication-v2`
+marker. A missing marker cannot downgrade recovery to the older copy order.
+This install journal version is independent of the rollback record described below.
+The archive format is unchanged.
+
 Version five applies the same removal rollback to Windows installs and updates
 whose targets come from verified directory stages.
 Version six moves new files into native staging from the operation's owned
@@ -57,6 +65,39 @@ for only one new file beside the already allocated stage.
 The coordinator keeps the original plan version when resuming an older operation.
 
 With stock backup retention disabled, a version-seven directory-source plan records the original staging policy and omits the archive reference. Its digest binds that choice across restarts. Apply uses the same target verification, temporary undo, journal and commit protocol. Archive-backed stock restoration requires a retained archive.
+
+Version eight publishes new Windows files directly from the disposable
+operation source. Plans without a stock ZIP record eight in `directoryStagingVersion`.
+Before any game files change, staging opens additions for rename. It checks
+each pinned identity or hashes the file on that handle. This replaces the
+coordinator's earlier content scan for additions without a pin.
+The engine checks the bytes at publication and uses a sibling copy if the destination
+needs different inherited permissions. In that case it verifies the complete sibling
+and retires the private source before publishing the new name. An interrupted copy
+needs a verified source to check its prefix. A complete sibling can be checked
+against the manifest alone. Replacements keep their numbered staging and
+undo slots. From the prepared state onward, recovery and retirement require the
+complete v2 Windows publication marker. Old plans keep their original recovery rules.
+
+On fixed NTFS and ReFS volumes, publication can keep up to 256 verified files open
+read-only across direct additions and removed originals. The largest files of at
+least 8 MiB take priority. Cleanup shares the same limit across the remaining source
+and rollback files. Repeated digests are excluded so a second name for a hard-linked
+file cannot block its removal. Private additions allow delete sharing so staging
+can check rename access. The engine checks the live path,
+streams, length, volume and file ID again at mutation. A changed identity stops
+publication. After a direct rename, final verification reopens the new path
+without delete sharing while the verified handle still excludes writers. It
+checks the same identity and probes the full file for conflicting byte locks.
+An identity change or failed probe requires reading and verifying the bytes.
+For a first conversion from verified stock without a ZIP, the engine can keep
+the verified bytes of a single-link original protected through its move to a
+numbered rollback slot. A temporary handle allows the rename while denying
+writes. It overlaps the restrictive read handles at both names. The slot must
+have the expected identity, length, security descriptor and link count to
+reuse the verification. This protection lasts only through the first cleanup.
+Cancellation releases all handles before rollback. A restart verifies the
+remaining bytes independently.
 
 For a plan with a retained archive, the launcher must authenticate release contracts and verify `uninstall.zip` with
 `StockArchive.VerifyAsync` against the original stock contract before constructing
@@ -94,8 +135,9 @@ Unknown children survive. Empty target directories are materialized and verified
 
 Fresh installation uses the independently verified stock file set as current.
 Upgrade, downgrade and channel switch use the prior managed set as current.
-Uninstall uses a NEW tree restored by `StockArchive` as target source and the
-stock contract as target. Repair requires an explicit independently accepted
+Uninstall targets the complete stock contract. It uses a verified archive or
+a separate verified stock tree when the archive was omitted.
+Repair requires an explicit independently accepted
 actual-current contract for damaged files. An ordinary plan rejects current
 drift. A missing managed file can be omitted from that repair contract, while
 its directory ownership must still be supplied. Unknown files are never scanned
@@ -104,28 +146,39 @@ into ownership merely because they happen to be under the installation root.
 ## Protocol and recovery
 
 1. Validate paths, root relationships, expected current bytes, collisions,
-   original archive hash and disk budget. Acquire an exclusive nontruncating
+   archive hash when retained, and disk budget. Acquire an exclusive nontruncating
    `.redux-transaction.lock` in the installation. A nonempty lock file is a
    reserved-name conflict. The persistent active marker rejects stale work and
    conflicting work roots, including after a process dies and releases its lock.
-   During an Omni release switch the launcher has already hashed the current
-   ownership manifest under its installation lease. For that exact manifest the
-   engine checks paths, sizes and permissions before staging. It still hashes
-   the entire current generation in step 3 and the installed target in step 5.
+   When the coordinator supplies the exact current manifest it verified under
+   the installation lease, the engine checks paths, sizes and permissions
+   before staging. It verifies the complete current generation in step 3
+   and the installed target in step 5.
 2. Create and flush the installation active marker before creating the absent
    transaction root. Flush canonical `plan.json` and the `preparing` journal
-   record before staging. Target, undo,
-   removed and rollback blobs use fixed ordinal names derived from the trusted
-   plan, never paths read from disk metadata.
-3. Copy every target file to transaction storage, verify length/SHA-256 and
-   flush its bytes. Copy every current file to undo storage with the same checks.
-   Reverify current ownership before flushing `prepared` and `mutating` intent.
+   record before staging. Target, undo, removed and rollback blobs use fixed
+   ordinal names derived from the trusted plan.
+3. Stage the target and undo files required by the plan. Verify and flush copied
+   bytes. Check direct additions for rename access and leave moved originals
+   in place until mutation. On Linux, moves between the two private staging
+   directories flush each affected parent once after the workers finish. During
+   preparation, recovery can return any subset of complete moves to their
+   verified source paths. Conflicts stop recovery. Reverify current ownership before flushing
+   `prepared` and `mutating` intent.
 4. Create planned directories, rename removed files into retained evidence,
    use one same-volume rename for changed existing files and
-   additions. There is no delete-then-copy replacement fallback.
+   additions. There is no delete-then-copy replacement fallback. On Linux a
+   fresh conversion from exact stock without a backup ZIP can group up to 64
+   moved originals, ending the group early when it reaches 512 MiB. Flush the
+   undo directory first, followed by each affected game directory. Complete
+   every group before publishing any targets. Other removals, replacements
+   and rollback keep their individual barriers. For new Linux files moved
+   from owned staging, require absent destinations and flush both sides of
+   the renames before removing obsolete directories or checking the result.
 5. Verify the entire target file and directory contract and all owned removals,
    then append and flush `committed`. Clear the active marker only afterwards.
-   Undo, removed bytes and the complete journal remain on disk.
+   Undo and removed bytes remain available until terminal cleanup. The complete
+   journal is retained.
 
 `Recover(plan)` requires the SAME independently trusted caller plan. It compares
 the disk plan byte-for-byte with canonical serialization and validates the active
@@ -155,6 +208,25 @@ of either journal is used. The recovery journal cannot override a complete
 committed install journal, and conflicting recovery evidence fails. Earlier
 complete install journals containing `rollingback` and `rolledback` are supported.
 
+On native filesystems, recovery from `mutating` records which target-only files
+it found published. The plan-bound `rollback-additions` bitmap uses one bit per
+target index and a 24 KiB limit. Before writing it, recovery creates an empty
+`rollback-additions.<SHA-256>` file named for the complete record. A restart can
+finish an empty or torn bitmap only when the observed set still matches that
+name and every surviving byte matches the expected prefix. An older prefix
+without a reservation can only be completed with zero removals.
+
+The version-two `rollingback` record binds the bitmap digest. Recovery removes
+the temporary reservation after flushing that record and before moving any
+active file. Later retries can return only additions in the recorded set.
+Even an empty `recovery` file means rollback has started. Older publication
+orders can resume without a bitmap from a verified version-one recovery prefix
+or record. With an empty journal they can do so only if the plan has no possible
+owned additions, including when every target-only path is explicitly retained.
+For a `mutating` install, direct publication and Windows archive v2 require
+the bitmap once the recovery journal exists. A detached first install can retain
+a matching reservation beside a complete bitmap during private payload cleanup.
+
 A preparing journal verifies the old generation and cleans only fixed owned
 staging names. Before cleanup, every existing target/undo blob must match the
 trusted file contract or an exact prefix of independently verified source/current
@@ -182,7 +254,7 @@ unchanged file is still an external conflict. This is not authority to reconstru
 unknown files or recover a missing complete-commit target.
 An existing interrupted rollback candidate must match an exact prefix of verified
 undo before it can be reset. Foreign candidate bytes are retained and fail.
-Target-only additions are deleted only after exact target-byte verification.
+Target-only additions leave the installation only after exact target-byte verification.
 Every successful rollback verifies the old generation and flushes `rolledback`
 in the recovery journal before clearing the marker.
 
@@ -251,10 +323,9 @@ undo a committed generation.
   explicitly. Only exact own trailing-record prefixes and evidenced initial
   publication prefixes are recoverable. Disk metadata never grants path or
   hash authority. Torn commit recovery verifies undo and actual old/new outcomes.
-- There is no undo retirement API in this slice. Terminal journals are retained
-  deliberately. Production must implement a reviewed retention policy only after
-  durable installation identity/ownership publication. Do not delete earlier
-  generations or reset unknown storage as a convenience.
+- Terminal retirement needs a published ownership record and a matching terminal
+  journal. It removes only verified payloads and retains the plan, journals and
+  retirement receipts. Earlier generations and unknown storage stay in place.
 
 ## Filesystem guarantees
 
@@ -280,15 +351,29 @@ The previous
 combines multiple steps and explicitly documents partial failures. It is no longer
 used for transaction or archive file publication.
 
-`StockArchive` shares the same publication primitive. Its real Linux/macOS archive
-path uses native `rename` on sibling paths in an owned stable parent, with no copy
-fallback. This narrow archive operation does not adapt the transaction engine to
-POSIX. Its existing portable test resolves the owned temporary path's ancestors
-before use, including normal macOS `/var` aliases. All genuine Windows native
-transaction and Windows destination-lock tests carry NUnit `Platform("Win")`.
-Mock Windows contract checks run on every host. Production POSIX transaction
-adaptation, mount identity, metadata policy, directory fsync and real host
-integration remain required before launcher cutover.
+Rollback only removes additions observed during the initial recovery check.
+The `prepared` state authorizes no active additions. Linux and supported macOS
+hosts use native same-mount renames. For these, version-eight Windows plans
+and Windows archive restores with version-two install journals, rollback
+requires the private parent still to exist and the publication source to
+have been consumed. A staged copy or a Windows publication sibling beside
+an active addition is a conflict even if the bytes match. Rollback returns
+the verified addition to its private name, so a later arrival at the active
+name remains protected on retry.
+
+If Linux publication stops during `mutating`, recovery validates the mixed
+generation and flushes the shared filesystem before appending `rollingback`
+to the recovery journal for potentially batched moves. A sudden power loss
+before a directory flush can leave several original names uncertain together.
+Each moved original must exist at exactly one of its two authorized names.
+Missing or duplicate evidence stops rollback. Only replaceable stock files
+qualify for grouped removal, so the user can refill the game folder from the
+storefront if needed.
+
+Live Linux path checks read fresh directory names with `getdents64` where
+available. This avoids inspecting unrelated symlink targets. The managed
+enumerator remains the fallback on older runtimes. Both paths reject case
+aliases and still check the actual path, attributes and native identity.
 
 The runtime does not expose a portable durable parent-directory flush here.
 Rename/directory metadata ordering and hardware write-cache behavior therefore
@@ -311,9 +396,14 @@ before publication. Qualified siblings transfer to private target, undo or rollb
 storage through the same-volume native rename. Replacements retain this descriptor. New files
 are created beside their destination to obtain normal destination inheritance.
 Existing replacements use their qualified staged file without an additional payload
-copy. For new files, one bounded destination candidate is copied, flushed, checked
-and atomically renamed at a time. Its staged blob supports interrupted-copy checks until
-the rename succeeds. The engine then retires the stage before copying the next file.
+copy. For additions requiring a copy, one bounded destination candidate is copied,
+flushed, checked and atomically renamed at a time. Direct publication and new
+archive restores retire the private source while holding the verified sibling
+open, before renaming it into place. If interrupted there, recovery returns
+the complete sibling to its private name. A partial sibling still requires
+the verified source. Older archive restores with version-one install journals
+could publish first and retire the stage later. Recovery accepts both verified
+copies in that case and returns the active file to a separate rollback slot.
 
 The small `windows-publication-v2` record binds both finite sibling roles to the
 trusted plan before creation: new-file publication slots use target indexes, and
@@ -323,8 +413,7 @@ initial guard rejects every occupied or managed slot. Complete v2 authority and
 verified original/target preparation prefixes or genuine undo prefixes are required
 before deleting an interrupted security copy. Completed aborts reject recreated
 siblings. Partial markers cannot own sibling content. Additional disk admission
-covers one largest transient copy. No ACL archive or plan/journal encoding change
-is introduced. Preparation, recovery and terminal retirement validate or retain
+covers one largest transient copy. Preparation, recovery and terminal retirement validate or retain
 the marker with existing metadata. The genuine v1 reader retains its original
 new-file publication role and cannot own v2 security-copy siblings. Unmarked
 legacy journals likewise cannot acquire those names. Their recovery can

@@ -28,7 +28,8 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
 
     private static async Task<int> RunOperationAsync(CliContext context, FullSourceSettings settings, CancellationToken cancellationToken)
     {
-        var entry = context.ResolveInstallEntry(settings.Install);
+        var entry = settings.Operation == "recover"
+            ? context.FindInstallEntry(settings.Install) : context.ResolveInstallEntry(settings.Install);
         if (entry is null)
             return context.FailInstallNotFound(settings.Install);
         IFullSourceInstallationService coordinator = context.FullSourceInstallationService
@@ -38,8 +39,15 @@ public class FullSourceCommand : ReduxCommand<FullSourceSettings>
         switch (settings.Operation)
         {
             case "recover":
+                bool hadCatalog = coordinator.HasCatalog(installRoot);
                 using (InstallQualityOfService.Acquire(context.LogService))
                     status = await Task.Run(() => coordinator.Reconcile(entry.Id, installRoot), cancellationToken);
+                if (hadCatalog && status is null && !coordinator.HasCatalog(installRoot))
+                {
+                    context.Output.Payload(new { ok = true, installationId = entry.Id, result = "Released" },
+                        () => context.Output.Result("The previous installation record was released. No recovery is pending."));
+                    return ExitCode.SUCCESS;
+                }
                 break;
             case "uninstall":
                 if (!coordinator.HasCatalog(installRoot))

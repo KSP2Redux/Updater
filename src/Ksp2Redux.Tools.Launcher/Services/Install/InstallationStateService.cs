@@ -36,6 +36,13 @@ public interface IInstallationStateService
     /// <exception cref="IOException">Thrown when protected or unreadable state prevents mutation.</exception>
     void EnsureLegacyMutationAllowed(string installRoot);
 
+    /// <summary>Reserve a cleared, configured game folder for a complete storefront download.</summary>
+    /// <param name="installRoot">The requested game folder.</param>
+    /// <param name="download">Create new files only. The stock contract is null if no active catalog remains.</param>
+    /// <param name="ct">Cancellation for the download and verification.</param>
+    /// <returns>True after the download, false to use the ordinary resumable path.</returns>
+    Task<bool> TryRedownloadClearedGameAsync(string installRoot, Func<StockBaselineManifest?, Task> download, CancellationToken ct);
+
     /// <summary>
     /// Rejects game launch while transaction state is pending or cannot be inspected.
     /// </summary>
@@ -169,6 +176,11 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
         if (Inspect(installRoot).LegacyMutationBlockReason is { } reason)
             throw new IOException(reason);
     }
+
+    /// <inheritdoc />
+    public Task<bool> TryRedownloadClearedGameAsync(string installRoot, Func<StockBaselineManifest?, Task> download, CancellationToken ct) =>
+        fullSource is FullSourceInstallationService coordinator
+            ? coordinator.TryRedownloadClearedGameAsync(installRoot, download, ct) : Task.FromResult(false);
 
     /// <inheritdoc />
     public void EnsureLaunchAllowed(string installRoot)

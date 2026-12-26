@@ -282,15 +282,15 @@ public sealed class CliContext
     // so without retargeting it an install named with --install was planned and patched as the active one.
     public Ksp2InstallEntry? ResolveInstallEntry(string? selector)
     {
+        InstallService.TryLoadKsp2Install();
         var entry = FindInstallEntry(selector);
         InstallService.SetTargetInstall(entry?.Id);
         return entry;
     }
 
-    private Ksp2InstallEntry? FindInstallEntry(string? selector)
+    // Explicit recovery needs the configured profile before loading the game can reconcile it.
+    internal Ksp2InstallEntry? FindInstallEntry(string? selector)
     {
-        InstallService.TryLoadKsp2Install();
-
         if (string.IsNullOrWhiteSpace(selector))
         {
             if (InstallService.ActiveEntry is { } active)
@@ -405,12 +405,13 @@ public sealed class CliContext
         {
             FullSourceReleaseIdentity? release = null;
             string root = _fileSystem.Path.GetDirectoryName(exePath)!;
+            // Reconciliation can release the catalog after a clean storefront download.
+            FullSourceInstallationService?.EnsureReady(root);
             bool hasCatalog = FullSourceInstallationService?.HasCatalog(root) == true;
             if (hasCatalog)
             {
-                FullSourceInstallationService!.EnsureReady(root);
                 var entry = ConfigService.Config.Ksp2Installs.Single(item => item.ExePath == exePath);
-                release = FullSourceInstallationService.GetPublishedIdentity(entry.Id);
+                release = FullSourceInstallationService!.GetPublishedIdentity(entry.Id);
             }
             return new Ksp2Install(_fileSystem, _moduleDefinitions, exePath, release, hasCatalog);
         }

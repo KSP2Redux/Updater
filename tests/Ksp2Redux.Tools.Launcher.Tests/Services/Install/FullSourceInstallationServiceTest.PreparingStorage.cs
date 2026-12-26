@@ -8,6 +8,42 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourceInstallationServiceTest
 {
+    /// <summary>A missing historical ZIP does not own the private stock copy used for a later restore.</summary>
+    /// <param name="usePrivateCopy">Whether the player selects the old temporary folder as the new source.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ExternalStockRestore_MissingOldBackupRetriesWithoutLeakingOrConsumingDonor(bool usePrivateCopy)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        fixture.Fs.File.Delete(fixture.Archive);
+        fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        var interrupted = fixture.Service(usePrivateCopy ? InterruptBeforeReady : InterruptAfterReady);
+        await Assert.ThrowsAsync<IOException>(() => interrupted.UninstallToStockAsync(
+            fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        string storage = At(fixture.Fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        string staged = fixture.Fs.Directory.EnumerateDirectories(storage, "*-source").Single();
+        var recovered = fixture.Service().Reconcile(fixture.Entry.Id)!;
+        Assert.That(recovered.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
+        Assert.That(recovered.ArchiveFailure, Is.Not.Null);
+        Generation(fixture, recovered);
+        if (usePrivateCopy)
+        {
+            fixture.Entry.StockSourceFolder = staged;
+            var failure = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Service().UninstallToStockAsync(
+                fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+            Assert.That(failure!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+            foreach (var file in fixture.Stock.Stock.Files)
+                Assert.That(Digest(fixture.Fs.File.ReadAllBytes(At(fixture.Fs, staged, file.Path))), Is.EqualTo(file.Sha256));
+            fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        }
+        var restored = await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+        Generation(fixture, restored);
+        Assert.That(fixture.Fs.Directory.Exists(staged), Is.False);
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+    }
+
     /// <summary>An interrupted external restore retires only independently verified original game files.</summary>
     /// <param name="changed">Whether a staged file was replaced after the interruption.</param>
     /// <param name="committed">Whether the original game was already published.</param>

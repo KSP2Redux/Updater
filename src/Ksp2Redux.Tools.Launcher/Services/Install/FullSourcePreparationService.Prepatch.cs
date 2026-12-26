@@ -126,18 +126,26 @@ public partial class FullSourcePreparationService
     private static bool SameFiles(StockBaselineManifest left, StockBaselineManifest right) =>
         left.Files.SequenceEqual(right.Files) && left.Directories.SequenceEqual(right.Directories);
 
+    private IEnumerable<(string Path, PatchOperation Operation)> PrepatchOperations(
+        FullSourceReleaseDescriptor descriptor, string distribution)
+    {
+        var ignored = FileInformation.IgnoreFiles(_fs);
+        foreach (PatchOperation operation in ReadPrepatch(descriptor, distribution).Operations)
+        {
+            string path = StockBaselineManifest.NormalizePath(operation.FileName.Replace('\\', '/'));
+            if (!ignored.Contains(path.Replace('/', _fs.Path.DirectorySeparatorChar)))
+                yield return (path, operation);
+        }
+    }
+
     private FullSourceBaselineDefinition? DeriveOriginalBaseline(FullSourceReleaseDescriptor descriptor,
         StockBaselineManifest prepatch, string distribution, string root, IReadOnlyDictionary<string, long>? observedLengths)
     {
         var files = prepatch.Files.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
         var original = descriptor.Baselines.SelectMany(definition => StockBaselineManifest.FromJson(definition.Manifest).Files)
             .GroupBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
-        var ignored = FileInformation.IgnoreFiles(_fs);
-        foreach (PatchOperation operation in ReadPrepatch(descriptor, distribution).Operations)
+        foreach (var (path, operation) in PrepatchOperations(descriptor, distribution))
         {
-            string path = StockBaselineManifest.NormalizePath(operation.FileName.Replace('\\', '/'));
-            if (ignored.Contains(path.Replace('/', _fs.Path.DirectorySeparatorChar)))
-                continue;
             if (operation.Action == PatchOperation.PatchAction.Add)
             {
                 files.Remove(path);
@@ -168,8 +176,8 @@ public partial class FullSourcePreparationService
                     length = observed;
                 else
                     return null;
-                // Length observations are never authority. Original SHA-256 comes from the pinned package,
-                // and ordinary complete stock/archive verification must prove every resulting byte.
+                // Length observations are never authority. Each input must match the pinned
+                // original hash, including when selected for a private overlay.
                 files[path] = final with { Length = length, Sha256 = hash };
             }
         }
@@ -254,7 +262,7 @@ public partial class FullSourcePreparationService
     private async Task<RecipeSource> PreparePrepatchSourceAsync(FullSourceReleaseDescriptor descriptor,
         StockBaselineManifest prepatch, ReleaseRecipeManifest recipe, FullSourceTargetRetention? retention,
         FullSourceStockPreparation? stockPreparation, CancellationToken ct, Action<LogMessage>? reportPreparation,
-        Guid? installationId = null)
+        Guid? installationId, bool ownStage, ManagedInstallBudget? budget, RecipeSource? admitted)
     {
         using var timing = RecipePerformance.Measure("install-prepatch-total");
         if (_os.IsWindows())
@@ -265,14 +273,50 @@ public partial class FullSourcePreparationService
             return new RecipeSource(prepatch, final, Projected: true);
         string cache = CacheRoot();
         string staging = At(cache, $"{PREPATCH_STAGE_PREFIX}{Guid.NewGuid():N}");
-        string? distribution = _os.IsNativeUnix() && stockPreparation is null
-            ? await RestorePrepatchArchiveAsync(descriptor, prepatch, staging, installationId, ct, reportPreparation)
-            : null;
+        if (_os.IsNativeUnix() && admitted is { Projected: false } retry && !prepatch.HasUnixMetadata)
+        {
+            // The retry just verified live bytes and permissions. Compare only the byte contract
+            // to the portable release. Partial ownership still needs an independent stock source.
+            var live = new RecipeSource(retry.Contract.WithoutUnixPermissions(), retry.Root);
+            if (MatchPrepatchDistribution(descriptor, prepatch, live) is { } store)
+            {
+                var prepared = await PrepareTouchedPrepatchAsync(descriptor, prepatch, live, store, staging, ct, reportPreparation);
+                return prepared with { VerifiedLive = retry.VerifiedLive };
+            }
+            admitted = null;
+        }
+        string? distribution = null;
+        bool selectedFolderChecked = false;
+        if (_os.IsNativeUnix() && stockPreparation is null)
+        {
+            var profiles = _configuration.Config.Ksp2Installs;
+            distribution = await RestorePrepatchArchiveAsync(descriptor, prepatch, staging,
+                profiles.Where(entry => entry.Id == installationId), ct, reportPreparation);
+            // A repair can read just its inputs from the selected folder. Such a folder is
+            // never eligible for a complete working copy, backup or stock restoration.
+            if (distribution is null && _os.IsLinux() && !prepatch.HasUnixMetadata)
+            {
+                var paths = ownStage && retention is not null && budget is { Repair: true, LinuxTarget: not null }
+                    ? PrepatchInputPaths(descriptor, inputs) : null;
+                var selected = await TrySelectedOriginalAsync(descriptor, prepatch, installationId, paths, ct);
+                selectedFolderChecked = true;
+                if (selected is not null && CanOverlayLinuxDonor(selected, installationId, cache) &&
+                    MatchPrepatchDistribution(descriptor, prepatch, selected) is { } store)
+                    return await PrepareTouchedPrepatchAsync(descriptor, prepatch, selected, store, staging, ct, reportPreparation);
+                admitted = selected is { Projected: false } ? selected : null;
+            }
+            if (distribution is null)
+                distribution = await RestorePrepatchArchiveAsync(descriptor, prepatch, staging,
+                    profiles.Where(entry => entry.Id != installationId), ct, reportPreparation);
+        }
         RecipeSource? original = null;
         string? backup = null;
         if (distribution is null)
         {
-            (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, stockPreparation, ct, reportPreparation, installationId, inputs);
+            if (stockPreparation is { ExistingArchive: null, SourceRoot.Length: > 0 })
+                admitted = new RecipeSource(stockPreparation.Stock, stockPreparation.SourceRoot);
+            (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, admitted, ct,
+                reportPreparation, installationId, inputs, selectedFolderChecked);
             if (_os.IsWindows())
             {
                 // Recheck against the selected storefront and exact original files.
@@ -282,11 +326,13 @@ public partial class FullSourcePreparationService
                 long growth = EstimatePackCacheGrowth(packs.Select(index => recipe.Packs[index]), ct);
                 string stages = At(cache, "stages");
                 CreateDirectory(stages);
-                CheckPreparationSpace(stages, staged, target, checked(growth + PrepatchWorkingBytes(descriptor, prepatch, [original.Contract], distribution)),
-                    stockPreparation, null, reportPreparation, ct);
+                CheckPreparationSpace(stages, StageDirectory(stages, ownStage ? installationId : null), staged, target,
+                    checked(growth + PrepatchWorkingBytes(descriptor, prepatch, [original.Contract], distribution)),
+                    stockPreparation, budget, reportPreparation, ct);
             }
             if (!prepatch.HasUnixMetadata && (_os.IsWindows() ||
-                _os.IsNativeUnix() && stockPreparation is { ExistingArchive: null } && original.Root == stockPreparation.SourceRoot))
+                _os.IsNativeUnix() && stockPreparation is { ExistingArchive: null } && original.Root == stockPreparation.SourceRoot ||
+                stockPreparation is null && CanOverlayLinuxDonor(original, installationId, cache)))
                 return await PrepareTouchedPrepatchAsync(descriptor, prepatch, original, distribution, staging, ct, reportPreparation);
             if (_os.IsWindows())
                 await Task.Run(() => DiscardVerifiedPrepatchCopies(original.Contract, ct), ct);
@@ -311,6 +357,21 @@ public partial class FullSourcePreparationService
             PruneSupersededBackups(original.Contract, backup);
         PruneSupersededBaselines(prepatch);
         return new RecipeSource(prepatch, final, Projected: true);
+    }
+
+    private bool CanOverlayLinuxDonor(RecipeSource original, Guid? installationId, string cache)
+    {
+        if (!_os.IsLinux() || original.Contract.HasUnixMetadata ||
+            installationId is not { } id || Entry(id) is not { SelectedStockSourceFolder: { } folder } profile)
+            return false;
+
+        // Read the selected donor in place only when preparation and apply cannot write
+        // there. The recipe still checks its inputs before and after use.
+        string install = InstallRoot(profile);
+        string storage = At(_fs.Path.GetDirectoryName(install)!, $".redux-fullsource-{id:N}");
+        string catalog = At(_configuration.GetLocalStorageDirectory(), $"full-source-v1/{id:N}");
+        return original.Root == ResolveStockSourceFolder(_fs, folder, install) &&
+            !Overlaps(original.Root, cache) && !Overlaps(original.Root, storage) && !Overlaps(original.Root, catalog);
     }
 
     /// <summary>Discard abandoned Windows prepatch working copies under the preparation lease.</summary>
@@ -357,19 +418,15 @@ public partial class FullSourcePreparationService
         StockBaselineManifest prepatch, RecipeSource original, string distribution, string staging,
         CancellationToken ct, Action<LogMessage>? reportPreparation)
     {
-        var ignored = FileInformation.IgnoreFiles(_fs);
-        var operations = ReadPrepatch(descriptor, distribution).Operations
-            .Select(operation => (Path: StockBaselineManifest.NormalizePath(operation.FileName.Replace('\\', '/')), operation.Action))
-            .Where(operation => !ignored.Contains(operation.Path.Replace('/', _fs.Path.DirectorySeparatorChar)))
-            .ToArray();
+        var operations = PrepatchOperations(descriptor, distribution).ToArray();
         var originalFiles = original.Contract.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
-        var touched = operations.Where(operation => operation.Action != PatchOperation.PatchAction.Remove)
+        var touched = operations.Where(item => item.Operation.Action != PatchOperation.PatchAction.Remove)
             .Select(operation => operation.Path).ToHashSet(StringComparer.Ordinal);
         var patched = new StockBaselineManifest(prepatch.BaselineIdentity, prepatch.Provenance,
             prepatch.Files.Where(file => touched.Contains(file.Path)));
         if (prepatch.Files.Any(file => !touched.Contains(file.Path) && originalFiles.GetValueOrDefault(file.Path) != file))
             throw new InvalidDataException("The untouched prepatch files do not match the publisher's stock contract.");
-        var inputs = operations.Where(operation => operation.Action == PatchOperation.PatchAction.Patch)
+        var inputs = operations.Where(item => item.Operation.Action == PatchOperation.PatchAction.Patch)
             .Select(operation => originalFiles[operation.Path]).ToArray();
         EnsureSpace(CacheRoot(), checked(inputs.Sum(file => file.Length) + patched.TotalBytes));
         CreateDirectory(staging);
@@ -395,7 +452,11 @@ public partial class FullSourcePreparationService
         }
         catch
         {
-            DeleteTrash(staging);
+            if (!TryDiscardPrepatchCopy(CacheRoot(), staging, patched, CancellationToken.None))
+            {
+                var unpatched = new StockBaselineManifest(original.Contract.BaselineIdentity, original.Contract.Provenance, inputs);
+                TryDiscardPrepatchCopy(CacheRoot(), staging, unpatched, CancellationToken.None);
+            }
             throw;
         }
     }
@@ -431,11 +492,10 @@ public partial class FullSourcePreparationService
     }
 
     private async Task<string?> RestorePrepatchArchiveAsync(FullSourceReleaseDescriptor descriptor,
-        StockBaselineManifest prepatch, string staging, Guid? installationId, CancellationToken ct, Action<LogMessage>? reportPreparation)
+        StockBaselineManifest prepatch, string staging, IEnumerable<Ksp2InstallEntry> candidates, CancellationToken ct,
+        Action<LogMessage>? reportPreparation)
     {
-        var candidates = _configuration.Config.Ksp2Installs.Where(IsSourceProfile)
-            .OrderByDescending(entry => entry.Id == installationId);
-        foreach (var entry in candidates)
+        foreach (var entry in candidates.Where(IsSourceProfile))
         {
             ct.ThrowIfCancellationRequested();
             string archive;
@@ -473,64 +533,68 @@ public partial class FullSourcePreparationService
         return null;
     }
 
-    /// <summary>Select the verified original tree and its matching embedded prepatch.</summary>
+    /// <summary>Select verified original inputs and their matching embedded prepatch.</summary>
     /// <param name="descriptor">The authenticated release descriptor.</param>
     /// <param name="prepatch">The complete normalized stock contract.</param>
-    /// <param name="stockPreparation">The stock already admitted for this initial install, if available.</param>
+    /// <param name="admitted">Stock verified for the current install or retry, if available.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <param name="reportPreparation">Optional stock cache status messages.</param>
     /// <param name="installationId">The installation requesting stock inputs.</param>
     /// <param name="recipeInputs">Required normalized files when preparing a Windows release.</param>
-    /// <returns>The source for a private, byte-verified working copy and its distribution.</returns>
+    /// <param name="selectedFolderChecked">True if the selected folder was already checked before trying other archives.</param>
+    /// <returns>The complete storefront contract and source, marked as projected if only the overlay inputs were verified.</returns>
     internal async Task<(RecipeSource Source, string Distribution)> SelectPrepatchOriginalAsync(
-        FullSourceReleaseDescriptor descriptor, StockBaselineManifest prepatch, FullSourceStockPreparation? stockPreparation,
+        FullSourceReleaseDescriptor descriptor, StockBaselineManifest prepatch, RecipeSource? admitted,
         CancellationToken ct, Action<LogMessage>? reportPreparation = null, Guid? installationId = null,
-        StockBaselineManifest? recipeInputs = null)
+        StockBaselineManifest? recipeInputs = null, bool selectedFolderChecked = false)
     {
         using var timing = RecipePerformance.Measure("install-prepatch-original-source");
         ct.ThrowIfCancellationRequested();
-        if (stockPreparation is { ExistingArchive: null, SourceRoot.Length: > 0 })
-        {
-            var admitted = new RecipeSource(stockPreparation.Stock, stockPreparation.SourceRoot);
-            if (MatchPrepatchDistribution(descriptor, prepatch, admitted) is { } admittedDistribution)
-                return (admitted, admittedDistribution);
-        }
+        if (admitted is { Projected: false } && MatchPrepatchDistribution(descriptor, prepatch, admitted) is { } admittedDistribution)
+            return (admitted, admittedDistribution);
 
-        RecipeSource original = await TrySelectedOriginalAsync(descriptor, prepatch, installationId, ct) ??
-            await SelectOriginalAsync();
-
-        async Task<RecipeSource> SelectOriginalAsync()
+        var paths = _os.IsWindows() && !prepatch.HasUnixMetadata && recipeInputs is not null
+            ? PrepatchInputPaths(descriptor, recipeInputs) : null;
+        RecipeSource? original = selectedFolderChecked ? null
+            : await TrySelectedOriginalAsync(descriptor, prepatch, installationId, paths, ct);
+        if (original is null)
         {
             var definitions = BaselineDefinitions(descriptor);
-            if (!_os.IsWindows() || prepatch.HasUnixMetadata || recipeInputs is null)
-                return await SelectBaselineAsync(definitions, ct, reportPreparation: reportPreparation, installationId: installationId);
-
-            // Repairs only need the recipe inputs and the originals read by the embedded patches.
-            var paths = recipeInputs.Files.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (string store in descriptor.PrepatchResources!.Keys)
-            {
-                foreach (var operation in ReadPrepatch(descriptor, store).Operations)
-                {
-                    if (operation.Action == PatchOperation.PatchAction.Patch)
-                        paths.Add(StockBaselineManifest.NormalizePath(operation.FileName.Replace('\\', '/')));
-                }
-            }
-            return await SelectVerifiedBaselineAsync(definitions, ct, null, null, reportPreparation, installationId, paths);
+            original = paths is null
+                ? await SelectBaselineAsync(definitions, ct, reportPreparation: reportPreparation, installationId: installationId)
+                : await SelectVerifiedBaselineAsync(definitions, ct, null, null, reportPreparation, installationId, paths);
         }
         string distribution = MatchPrepatchDistribution(descriptor, prepatch, original)
             ?? throw new InvalidDataException("No pinned storefront prepatch matches the verified original stock contract.");
         return (original, distribution);
     }
 
+    private HashSet<string> PrepatchInputPaths(FullSourceReleaseDescriptor descriptor, StockBaselineManifest recipeInputs)
+    {
+        var paths = recipeInputs.Files.Select(file => file.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The executable identifies the storefront even if the recipe retains it.
+        paths.Add(Ksp2Install.KSP2_EXE_NAME);
+        foreach (string store in descriptor.PrepatchResources!.Keys)
+        {
+            foreach (var (path, operation) in PrepatchOperations(descriptor, store))
+            {
+                if (operation.Action == PatchOperation.PatchAction.Patch)
+                    paths.Add(path);
+            }
+        }
+        return paths;
+    }
+
     private async Task<RecipeSource?> TrySelectedOriginalAsync(FullSourceReleaseDescriptor descriptor,
-        StockBaselineManifest prepatch, Guid? installationId, CancellationToken ct)
+        StockBaselineManifest prepatch, Guid? installationId, IReadOnlySet<string>? paths, CancellationToken ct)
     {
         if (installationId is not { } id || Entry(id) is not { SelectedStockSourceFolder: { } folder } profile ||
             ResolveStockSourceFolder(_fs, folder, InstallRoot(profile)) is not { } root)
             return null;
 
         // Without a recovery ZIP the installed files can be missing or have Redux lengths.
-        // Read length hints from the chosen copy and verify every byte against the pinned hashes.
+        // Derive the complete storefront contract from the pinned hashes and donor length hints.
+        // Only private patch overlays can use a subset of that contract.
         foreach (string distribution in new[] { "Steam", "Epic", "Portable" })
         {
             ct.ThrowIfCancellationRequested();
@@ -540,10 +604,11 @@ public partial class FullSourcePreparationService
             if (definition is null)
                 continue;
             var stock = StockBaselineManifest.FromJson(definition.Manifest);
+            var inputs = paths is null ? stock : PrepatchInputContract(stock, paths);
             try
             {
-                if (await TreeMatchesAsync(root, stock, ct, externalStock: true))
-                    return new RecipeSource(stock, root);
+                if (await TreeMatchesAsync(root, inputs, ct, externalStock: true, identifyStorefront: paths is not null))
+                    return new RecipeSource(stock, root, Projected: paths is not null);
             }
             catch (Exception failure) when (IsUnavailableStockSource(failure))
             {

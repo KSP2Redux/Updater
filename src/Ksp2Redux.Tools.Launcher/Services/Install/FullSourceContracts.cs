@@ -65,8 +65,12 @@ public record FullSourcePreparedTarget(FullSourceReleaseIdentity Identity, Stock
     internal bool MayConsumeSource { get; init; }
 
     internal PreparedStockArchive? PreparedArchive { get; init; }
+    internal (string Path, StockBaselineManifest Stock)? VerifiedBackupSource { get; init; }
 
     internal FileSystemStream? StageLease { get; init; }
+    internal InstallTransactionEngine.ReadPins? StockInputs { get; init; }
+    internal (string Path, StockBaselineManifest Manifest)? VerifiedStage { get; init; }
+    internal (Guid Id, string Root, string OwnershipSha256, FullSourceReleaseIdentity? Release)? ExpectedGeneration { get; init; }
 }
 
 // A private ZIP produced by the same preparation call as the target stage.

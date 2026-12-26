@@ -9,6 +9,11 @@ using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
+// Space follows the live installation even when the selected recipe reads from a different stock folder.
+internal sealed record ManagedInstallBudget(Guid InstallationId, StockBaselineManifest Current,
+    StockBaselineManifest? NewBackup = null, bool Repair = false, string? VerifiedBackupSource = null,
+    StockBaselineManifest? LinuxTarget = null);
+
 public partial class FullSourcePreparationService
 {
     private const long PREPARATION_RESERVE_BYTES = 512L * 1024 * 1024;
@@ -63,12 +68,16 @@ public partial class FullSourcePreparationService
         long working = prepatch is null || cached ? 0
             : prepatch.HasUnixMetadata ? prepatch.TotalBytes : PrepatchWorkingBytes(descriptor, prepatch, baselines);
         bool shared = SameVolume(stages, install);
+        bool stageOnGameDrive = !shared && StageDirectory(stages, id) != stages;
         if (!shared)
-            DiskSpaceService.Check(_space, stages, checked(working + target.TotalBytes + packs + PREPARATION_RESERVE_BYTES),
+        {
+            long cachedStage = stageOnGameDrive ? 0 : target.TotalBytes;
+            DiskSpaceService.Check(_space, stages, checked(working + cachedStage + packs + PREPARATION_RESERVE_BYTES),
                 "Install.Disk.Download", log);
+        }
         // Extraction can reclaim the overlay immediately, but the ZIP remains until extraction succeeds.
         long peak = shared ? checked(working + EstimateSharedPeak(stages, install, target.TotalBytes, archive, packs, transaction))
-            : checked(archive + target.TotalBytes + transaction);
+            : EstimateGamePeak(target.TotalBytes, archive, transaction, stageOnGameDrive);
         long afterRestore = checked(restoreGrowth - legacyZipBytes + peak);
         long required = checked(rollbackBytes + Math.Max(0, Math.Max(restoreGrowth, afterRestore)));
         DiskSpaceService.Check(_space, install, required, "Install.Disk.Install", log);
@@ -81,9 +90,13 @@ public partial class FullSourcePreparationService
         ? StockArchive.CanRenameOnLinux(stages, install)
         : string.Equals(_fs.Path.GetPathRoot(stages), _fs.Path.GetPathRoot(install), StringComparison.OrdinalIgnoreCase);
 
-    private long EstimateTransaction(string install, string storage, StockBaselineManifest current, StockBaselineManifest target,
+    internal long EstimateTransaction(string install, string storage, StockBaselineManifest current, StockBaselineManifest target,
         StockBaselineManifest original, IEnumerable<string>? retained = null)
     {
+        // Portable targets inherit the current modes at apply. Only changed bytes
+        // need new slots. Mode-bearing releases can explicitly change permissions.
+        if (_os.IsNativeUnix() && !target.HasUnixMetadata)
+            current = current.WithoutUnixPermissions();
         var estimate = new InstallTransactionPlan(Guid.NewGuid(), install, At(storage, "estimate-source"),
             At(storage, "estimate-work"), current, target, original,
             new StockBaselineFile(At(install, "uninstall.zip"), 1, new string('0', 64)),
@@ -102,34 +115,56 @@ public partial class FullSourcePreparationService
         return checked(staged + archive + Math.Max(cacheGrowth + PREPARATION_RESERVE_BYTES, transaction + applyGrowth));
     }
 
-    private bool CheckPreparationSpace(string stages, StockBaselineManifest staged, StockBaselineManifest target,
-        long cacheGrowth, FullSourceStockPreparation? stock, FullSourceInstalledBaseline? installed,
+    private static long EstimateGamePeak(long staged, long archive, long transaction, bool stageOnGameDrive) =>
+        checked(staged + Math.Max(archive + transaction, stageOnGameDrive ? PREPARATION_RESERVE_BYTES : 0));
+
+    private bool CheckPreparationSpace(string cacheStages, string stages, StockBaselineManifest staged, StockBaselineManifest target,
+        long cacheGrowth, FullSourceStockPreparation? stock, ManagedInstallBudget? installed,
         Action<LogMessage>? log, CancellationToken ct)
     {
-        long preparation = checked(staged.TotalBytes + cacheGrowth + PREPARATION_RESERVE_BYTES);
+        long cachedStage = stages == cacheStages ? staged.TotalBytes : 0;
+        long preparation = checked(cachedStage + cacheGrowth + PREPARATION_RESERVE_BYTES);
         if ((stock?.InstallationId ?? installed?.InstallationId) is not { } id)
         {
-            DiskSpaceService.Check(_space, stages, preparation, "Install.Disk.Download", log);
+            DiskSpaceService.Check(_space, cacheStages, preparation, "Install.Disk.Download", log);
+            if (stages != cacheStages)
+                DiskSpaceService.Check(_space, stages, checked(staged.TotalBytes + PREPARATION_RESERVE_BYTES), "Install.Disk.Install", log);
             return false;
         }
 
         string install = InstallRoot(Entry(id));
         string storage = At(_fs.Path.GetDirectoryName(install)!, $".redux-fullsource-{id:N}");
         bool createArchive = Entry(id).KeepStockBackup && stock is { ExistingArchive: null } && !HasReusableBackup(install, storage, stock, ct);
-        long archive = createArchive ? EstimateArchiveSpace(stock!.Stock) : 0;
+        var newBackup = createArchive ? stock!.Stock : installed?.NewBackup;
+        long archive = newBackup is null ? 0 : EstimateArchiveSpace(newBackup);
         var filePaths = target.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
-        StockBaselineManifest current = stock?.CurrentOwned ?? installed!.Manifest;
+        StockBaselineManifest current = stock?.CurrentOwned ?? installed!.Current;
         long transaction = EstimateTransaction(install, storage, current, target, stock?.Stock ?? current,
             stock?.RetainedUnownedFiles.Where(filePaths.Contains));
-        if (SameVolume(stages, install))
+        if (installed is { Repair: true } && (_os.IsWindows() || installed.LinuxTarget is not null))
+        {
+            // The published contract cannot describe damage. The repair stage contains only
+            // files that failed the live comparison. Allow for replacements and their undo.
+            long largest = 0;
+            foreach (var file in staged.Files)
+            {
+                var live = _fs.FileInfo.New(At(install, file.Path));
+                if (live.Exists)
+                    transaction = checked(transaction + live.Length + file.Length);
+                largest = Math.Max(largest, file.Length);
+            }
+            transaction = checked(transaction + largest);
+        }
+        if (SameVolume(cacheStages, install))
         {
             long peak = EstimateSharedPeak(stages, install, staged.TotalBytes, archive, cacheGrowth, transaction);
             DiskSpaceService.Check(_space, stages, peak, "Install.Disk.Install", log);
         }
         else
         {
-            DiskSpaceService.Check(_space, stages, preparation, "Install.Disk.Download", log);
-            DiskSpaceService.Check(_space, install, checked(archive + staged.TotalBytes + transaction), "Install.Disk.Install", log);
+            DiskSpaceService.Check(_space, cacheStages, preparation, "Install.Disk.Download", log);
+            DiskSpaceService.Check(_space, install, EstimateGamePeak(staged.TotalBytes, archive, transaction, stages != cacheStages),
+                "Install.Disk.Install", log);
         }
         return createArchive;
     }

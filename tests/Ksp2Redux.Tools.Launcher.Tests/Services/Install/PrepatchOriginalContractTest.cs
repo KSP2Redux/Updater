@@ -86,7 +86,7 @@ public class PrepatchOriginalContractTest
         // The stock-admission step already verified the tree against this contract.
         // Source selection only needs the pinned metadata. The working-copy step checks the bytes.
         const string admittedRoot = @"C:\game";
-        var admission = new FullSourceStockPreparation(stock, admittedRoot, stock, [], []);
+        var admission = new FullSourcePreparationService.RecipeSource(stock, admittedRoot);
         var (selected, distribution) = await service.SelectPrepatchOriginalAsync(descriptor, prepatch, admission,
             CancellationToken.None);
         Assert.That(selected.Root, Is.EqualTo(admittedRoot));

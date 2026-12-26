@@ -257,9 +257,13 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 stepsProgress(1, 1);
                 return;
             }
+            Func<StockBaselineManifest, ManagedInstallBudget>? preflightUpdate = hasCatalog && fullSource is FullSourceInstallationService managed
+                ? target => managed.PreflightManagedInstall(entry.Id, install, installedRelease, target, installPlan.IsFullSourceRepair, ct)
+                : null;
             var (prepared, stock) = preparation is FullSourcePreparationService production
                 ? await production.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log, preflight,
-                    prepareBackup: preflight is not null)
+                    prepareBackup: preflight is not null, preflightUpdate: preflightUpdate,
+                    applyImmediately: preflight is not null || preflightUpdate is not null)
                 : await preparation.FetchSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log);
             try
             {
@@ -584,7 +588,9 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             }
             catch (Exception ex)
             {
-                if (!mutationStarted)
+                // A scoped upgrade restores its independent snapshot. Retrying the
+                // uninstall here could reopen an archive that was just rejected.
+                if (!mutationStarted || (step is UninstallStep && LegacyRestoreScope.Current is not null))
                 {
                     throw;
                 }

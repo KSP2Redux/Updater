@@ -19,7 +19,7 @@ public partial class InstallTransactionEngine
         AccessControlSections.Owner | AccessControlSections.Group | AccessControlSections.Access;
 
     [SupportedOSPlatformGuard("windows")]
-    private bool IsNativeWindows => _fileSystem is Testably.Abstractions.RealFileSystem &&
+    internal bool IsNativeWindows => _fileSystem is Testably.Abstractions.RealFileSystem &&
         RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
 
     // The filesystem abstraction has no ACL-read or security-at-creation API.
@@ -29,14 +29,41 @@ public partial class InstallTransactionEngine
     private byte[] ReadWindowsFileSecurity(string path, StablePathListings? listings = null)
     {
         Safe(path, listings);
-        return FileSystemAclExtensions.GetAccessControl(new FileInfo(path), WINDOWS_SECURITY_SECTIONS)
+        return ReadValidatedWindowsFileSecurity(path);
+    }
+
+    // Only use between a path check and the next mutation boundary.
+    [SupportedOSPlatform("windows")]
+    private static byte[] ReadValidatedWindowsFileSecurity(string path)
+        => FileSystemAclExtensions.GetAccessControl(new FileInfo(path), WINDOWS_SECURITY_SECTIONS)
             .GetSecurityDescriptorBinaryForm();
+
+    [SupportedOSPlatform("windows")]
+    private static byte[]? TryReadWindowsDirectorySecurity(string directory)
+    {
+        try
+        {
+            return FileSystemAclExtensions.GetAccessControl(new DirectoryInfo(directory), WINDOWS_SECURITY_SECTIONS)
+                .GetSecurityDescriptorBinaryForm();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // A directory can allow creation without granting READ_CONTROL. Probe each file there.
+            return null;
+        }
     }
 
     [SupportedOSPlatform("windows")]
     private void RequireWindowsFileSecurity(string path, byte[] expected)
     {
-        if (!WindowsFileSecurityMatches(path, expected))
+        Safe(path);
+        RequireValidatedWindowsFileSecurity(path, expected);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void RequireValidatedWindowsFileSecurity(string path, byte[] expected)
+    {
+        if (!ReadValidatedWindowsFileSecurity(path).AsSpan().SequenceEqual(expected))
             throw new InvalidDataException("Windows owner, group, DACL or descriptor control changed. Evidence retained.");
     }
 
@@ -86,7 +113,6 @@ public partial class InstallTransactionEngine
             VerifyStream(input, output, file, ct, name);
             Mutate($"{name}:flush", () => output.Flush(true));
         });
-        RequireMatch(candidate, file);
         if (sibling is not null)
             Mutate($"{name}:security", () =>
             {
@@ -296,43 +322,82 @@ public partial class InstallTransactionEngine
         }
     }
 
-    private void ValidateWindowsPublicationCandidates(InstallTransactionPlan plan)
+    private List<int>? ValidateWindowsPublicationCandidates(InstallTransactionPlan plan, bool prepared, bool consumesSource)
     {
         if (!HasWindowsPublicationAuthority(plan))
-            return;
+            return null;
+        var candidates = new List<int>();
         foreach (int index in WindowsPublicationIndices(plan))
         {
             string candidate = WindowsPublicationCandidate(plan, index);
             if (!Exists(candidate))
                 continue;
-            string staged = Blob(plan, "target", index);
-            RequireMatch(staged, plan.Target.Files[index]);
-            ValidateRollbackCandidate(candidate, staged, plan.Target.Files[index]);
+            if (prepared)
+                throw new InvalidDataException($"Publication has not started. Unexpected candidate at '{candidate}'.");
+            ValidateWindowsPublicationCandidate(plan, index, candidate, consumesSource);
+            candidates.Add(index);
         }
+        return candidates;
     }
 
-    private void CleanupWindowsPublicationCandidates(InstallTransactionPlan plan)
+    private void ValidateWindowsPublicationCandidate(InstallTransactionPlan plan, int index, string candidate, bool consumesSource)
     {
-        if (!HasWindowsPublicationAuthority(plan))
+        var target = plan.Target.Files[index];
+        RequireAbsent(At(plan.InstallRoot, target.Path));
+        // A direct source may be unavailable or damaged. A complete sibling carries its own proof.
+        if (plan.UsesDirectPublication && Matches(candidate, target))
             return;
-        foreach (int index in WindowsPublicationIndices(plan))
+        string staged = PublicationSource(plan, index);
+        // Archive copies retain the stage until the sibling is complete and verified.
+        if (consumesSource && plan.UsesStockArchiveSource && !Exists(staged))
+        {
+            RequireDirectory(_fileSystem.Path.GetDirectoryName(staged)!);
+            RequireAbsent(staged);
+            RequireMatch(candidate, target);
+            return;
+        }
+        RequireMatch(staged, target);
+        ValidateRollbackCandidate(candidate, staged, target);
+    }
+
+    private void CleanupWindowsPublicationCandidates(InstallTransactionPlan plan, List<int> candidates, bool consumesSource)
+    {
+        foreach (int index in candidates)
         {
             string candidate = WindowsPublicationCandidate(plan, index);
             if (Exists(candidate))
                 Mutate($"cleanup-windows-publication-{index}", () =>
                 {
+                    if (!HasWindowsPublicationAuthority(plan))
+                        throw new InvalidDataException("Missing Windows publication ownership. Evidence retained.");
+                    ValidateWindowsPublicationCandidate(plan, index, candidate, consumesSource);
+                    string staged = PublicationSource(plan, index);
+                    if (consumesSource && !Exists(staged))
+                    {
+                        // Only a complete sibling can pass validation without its source.
+                        // Preserve it at the private name across repeated recovery attempts.
+                        RequireDirectory(_fileSystem.Path.GetDirectoryName(staged)!);
+                        RequireAbsent(staged);
+                        Restoration.StockArchive.PublishFile(_fileSystem, candidate, staged, false);
+                        return;
+                    }
                     _fileSystem.File.Delete(candidate);
                     FlushParent(candidate);
                 });
         }
     }
 
+    private readonly record struct WindowsInheritanceProbe(string Directory, byte[]? ParentSecurity, byte[] FileSecurity);
+
     [SupportedOSPlatform("windows")]
-    private byte[] ProbeWindowsDestinationSecurity(string probe, int index, StablePathListings listings)
+    private WindowsInheritanceProbe ProbeWindowsDestinationSecurity(
+        string directory, string probe, int index, StablePathListings listings)
     {
+        byte[]? parentSecurity = null;
         Mutate($"windows-candidate-{index}:inherit", () =>
         {
             RequireAbsent(probe, listings);
+            parentSecurity = TryReadWindowsDirectorySecurity(directory);
             using FileSystemStream empty = _fileSystem.FileStream.New(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         });
         byte[] inherited = ReadWindowsFileSecurity(probe);
@@ -344,60 +409,103 @@ public partial class InstallTransactionEngine
             _fileSystem.File.Delete(probe);
             FlushParent(probe);
         });
-        return inherited;
+        return new WindowsInheritanceProbe(directory, parentSecurity, inherited);
     }
 
     [SupportedOSPlatform("windows")]
     private void PublishWindowsManagedFile(InstallTransactionPlan plan, string staged, string active,
         Restoration.StockBaselineFile target, Restoration.StockBaselineFile? old, string? undo, int index, CancellationToken ct,
-        StablePathListings listings)
+        StablePathListings listings, ReadPins? pins, ref WindowsInheritanceProbe? lastProbe)
     {
-        if (!HasWindowsPublicationAuthority(plan))
-            throw new InvalidDataException("Windows publication requires qualified candidate ownership.");
-        byte[]? expected = undo is null ? null : ReadWindowsFileSecurity(undo);
-        if (old is null)
-            RequireAbsent(active, listings);
-        string candidate = staged;
-        if (old is null)
+        WindowsInheritanceProbe? probe = null;
+        // A verified archive extraction is disposable too. Move it directly when
+        // it already has exactly the permissions a new file would inherit.
+        if (plan.MovesSourceFile(target) || old is null && plan.UsesStockArchiveSource)
         {
-            string sibling = WindowsPublicationCandidate(plan, index);
-            if (plan.MovesSourceFile(target))
+            string directory = _fileSystem.Path.GetDirectoryName(active)!;
+            probe = lastProbe is { ParentSecurity: not null } cached && cached.Directory == directory
+                ? cached
+                : ProbeWindowsDestinationSecurity(directory, WindowsPublicationCandidate(plan, index), index, listings);
+        }
+
+        string candidate = staged;
+        bool consumesSource = plan.UsesDirectPublication || plan.UsesStockArchiveSource;
+        Mutate($"install-{index}:publish", () =>
+        {
+            // The read handle pins v2, but cannot prevent a conflicting v1 name from appearing.
+            if (_fileSystem.Path.Exists(Work(plan, WINDOWS_PUBLICATION_AUTHORITY)))
+                throw new InvalidDataException("Conflicting Windows ownership versions. Evidence retained.");
+            byte[]? expected = null;
+            if (old is not null)
             {
-                byte[] inherited = ProbeWindowsDestinationSecurity(sibling, index, listings);
-                if (WindowsFileSecurityMatches(staged, inherited))
-                    expected = inherited;
+                expected = ReadWindowsFileSecurity(undo!, listings);
+                RequireMatch(staged, target, listings);
+                RequireValidatedWindowsFileSecurity(staged, expected);
+                // Windows can open a case-only rename by the old spelling. Enumerate the
+                // existing destination again before authorizing an overwrite.
+                RequireMatch(active, old);
+                RequireValidatedWindowsFileSecurity(active, expected);
+            }
+            else if (probe is { } sample)
+            {
+                // A sibling copy leaves the verified source in place until release-stage.
+                RequireMutationMatch(staged, target, pins, listings, releasePin: false);
+                byte[] stagedSecurity = ReadValidatedWindowsFileSecurity(staged);
+                RequireAbsent(active, listings);
+                // Compare the live parent after checking its path. A changed directory must
+                // supply fresh inheritance through a sibling copy, even on the first file.
+                if (sample.ParentSecurity is not null &&
+                    !sample.ParentSecurity.AsSpan().SequenceEqual(TryReadWindowsDirectorySecurity(sample.Directory)))
+                    probe = null;
+                else if (stagedSecurity.AsSpan().SequenceEqual(sample.FileSecurity))
+                    expected = sample.FileSecurity;
             }
             if (expected is null)
             {
-                candidate = sibling;
-                RequireAbsent(candidate);
-                // Files whose staged descriptor differs receive normal inheritance through a real sibling copy.
-                CopyVerified(staged, candidate, target, ct, $"windows-candidate-{index}");
+                candidate = WindowsPublicationCandidate(plan, index);
+                RequireAbsent(candidate, listings);
+                if (consumesSource)
+                {
+                    using (var input = OpenFileSource(staged))
+                        CopyAndFlush(input, candidate, target, ct, $"windows-candidate-{index}");
+                    // Keep the verified sibling read-only until the disposable source
+                    // has been consumed. A complete sibling can then restore that name.
+                    using var held = OpenFileSource(candidate);
+                    VerifyStream(held, null, target, ct);
+                    expected = ReadValidatedWindowsFileSecurity(candidate);
+                    Mutate($"install-{index}:release-stage", () =>
+                    {
+                        RequireAbsent(active, listings);
+                        RequireMutationMatch(staged, target, pins);
+                        _fileSystem.File.Delete(staged);
+                    });
+                    RequireAbsent(staged);
+                    RequireAbsent(active, listings);
+                    RequireWindowsFileSecurity(candidate, expected);
+                }
+                else
+                {
+                    CopyVerified(staged, candidate, target, ct, $"windows-candidate-{index}");
+                    expected = ReadValidatedWindowsFileSecurity(candidate);
+                    RequireAbsent(active, listings);
+                }
             }
-        }
-        expected ??= ReadWindowsFileSecurity(candidate);
-        Mutate($"install-{index}:publish", () =>
-        {
-            RequireMatch(candidate, target);
-            RequireWindowsFileSecurity(candidate, expected);
-            if (old is null)
-                RequireAbsent(active, listings);
-            else
-            {
-                RequireMatch(active, old);
-                RequireWindowsFileSecurity(active, expected);
-            }
+            // Both names were just validated. The native rename cannot copy across volumes.
             Restoration.StockArchive.PublishFile(_fileSystem, candidate, active, old is not null);
-            RequireWindowsFileSecurity(active, expected);
+            RequireValidatedWindowsFileSecurity(active, expected);
+            if (candidate == staged && pins?.Includes(staged) == true)
+                pins.FollowRename(staged, active);
         });
-        if (old is null && candidate != staged)
+        if (old is null)
+            lastProbe = probe;
+        if (old is null && candidate != staged && !consumesSource)
             Mutate($"install-{index}:release-stage", () =>
             {
                 // An unpublished candidate needs the stage for prefix validation. Once the rename
                 // succeeds, rollback can verify and delete the exact new file in the install tree.
                 RequireAbsent(candidate);
                 RequireMatch(active, target);
-                RequireMatch(staged, target);
+                RequireMutationMatch(staged, target, pins);
                 _fileSystem.File.Delete(staged);
                 FlushParent(staged);
             });
@@ -432,6 +540,50 @@ public partial class InstallTransactionEngine
             RequireWindowsFileSecurity(At(plan.InstallRoot, old.Path), ReadWindowsFileSecurity(undo));
         }
     }
+
+    private void CheckWindowsPublicationSource(string source, Restoration.StockBaselineFile file,
+        StablePathListings? listings, ReadPins? pins, CancellationToken ct)
+    {
+        Safe(source, pins?.Includes(source) == true ? null : listings);
+        // A reader can allow hashing but deny the delete access required by a rename.
+        // Check the length and any verified identity on this same handle, keeping the pin for publication.
+        const uint GENERIC_READ = 0x80000000;
+        const uint DELETE = 0x00010000;
+        const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        using SafeFileHandle handle = OpenPath($@"\\?\{source}", GENERIC_READ | DELETE, (uint)FileShare.Read,
+            IntPtr.Zero, (uint)FileMode.Open, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+        if (handle.IsInvalid)
+            throw new IOException($"Cannot open installation source for publication at '{source}'.",
+                new Win32Exception(Marshal.GetLastWin32Error()));
+        if (!CheckLengthAndReadPin(source, file, handle, pins))
+        {
+            using var input = _fileSystem.FileStream.New(handle, FileAccess.Read, 1, false);
+            VerifyStream(input, null, file, ct);
+        }
+    }
+
+    // A read-only handle excludes writes but another reader may lock a range against reads.
+    // Probe the entire range without waiting. If unavailable, let ordinary verification decide.
+    [SupportedOSPlatform("windows")]
+    private static bool CanReadWindowsRange(SafeFileHandle handle, long length)
+    {
+        const uint LOCKFILE_FAIL_IMMEDIATELY = 1;
+        NativeOverlapped start = default;
+        if (!LockFileEx(handle, LOCKFILE_FAIL_IMMEDIATELY, 0, (uint)length, (uint)(length >> 32), ref start))
+            return false;
+        if (!UnlockFileEx(handle, 0, (uint)length, (uint)(length >> 32), ref start))
+            throw new IOException("Unable to release the verification lock.", new Win32Exception(Marshal.GetLastWin32Error()));
+        return true;
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static safe extern bool LockFileEx(SafeFileHandle handle, uint flags, uint reserved, uint low, uint high,
+        ref NativeOverlapped start);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static safe extern bool UnlockFileEx(SafeFileHandle handle, uint reserved, uint low, uint high, ref NativeOverlapped start);
 
     private void ValidateWindowsPathIdentity(string path)
     {

@@ -14,20 +14,22 @@ public partial class StockArchive
     private const int ARCHIVE_READERS = 4;
     private const long LARGE_ARCHIVE_MIN_BYTES = 128L * 1024 * 1024;
 
-    private FileSystemStream OpenVerificationInput(string path, StockBaselineManifest expected, int bufferBytes,
-        out SafeFileHandle? handle)
+    private bool CanUseParallelReaders(int count, long bytes) =>
+        (RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) &&
+        _fileSystem is RealFileSystem &&
+        _zipFileService.GetType() == typeof(ZipFileService) && count >= ARCHIVE_READERS && bytes >= LARGE_ARCHIVE_MIN_BYTES;
+
+    internal FileSystemStream OpenVerificationInput(string path, StockBaselineManifest expected, int bufferBytes,
+        out SafeFileHandle? handle, bool asynchronous = true)
     {
-        const FileOptions options = FileOptions.Asynchronous | FileOptions.SequentialScan;
+        FileOptions options = asynchronous ? FileOptions.Asynchronous | FileOptions.SequentialScan : FileOptions.SequentialScan;
         handle = null;
-        if ((RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) &&
-            _fileSystem is RealFileSystem &&
-            _zipFileService.GetType() == typeof(Services.ZipFileService) &&
-            expected.Files.Count >= ARCHIVE_READERS && expected.TotalBytes >= LARGE_ARCHIVE_MIN_BYTES)
+        if (CanUseParallelReaders(expected.Files.Count, expected.TotalBytes))
         {
             handle = _fileSystem.File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, options);
             try
             {
-                return _fileSystem.FileStream.New(handle, FileAccess.Read, bufferBytes, true);
+                return _fileSystem.FileStream.New(handle, FileAccess.Read, bufferBytes, asynchronous);
             }
             catch
             {
@@ -63,39 +65,90 @@ public partial class StockArchive
         var handles = new List<SafeFileHandle>(ARCHIVE_READERS);
         try
         {
-            for (int index = 0; index < ARCHIVE_READERS; index++)
-            {
-                ct.ThrowIfCancellationRequested();
-                // Each cursor opens the object pinned by the original read-only handle. A changed path
-                // cannot supply a different ZIP to one reader while another reader checks the manifest.
-                SafeFileHandle? reader = ReopenArchiveReader(original);
-                if (reader is null)
-                    return false;
-                handles.Add(reader);
-                if (reader.IsInvalid)
-                    return false;
-            }
+            if (!TryOpenReaders(original, handles, ct))
+                return false;
 
             using var timing = RecipePerformance.Measure("install-archive-entry-parallel");
-            int end = 0;
-            long assignedBytes = 0;
             var workers = new List<Task>(ARCHIVE_READERS);
             using var entries = new FileWorkProgress(InstallProgressMessages.VerifyingStockZipEntries, expected.Files.Count);
-            for (int index = 0; index < ARCHIVE_READERS && end < expected.Files.Count; index++)
+            foreach (var (reader, first, last) in ReaderRanges(handles, expected.Files, expected.TotalBytes))
             {
-                int first = end;
-                long goal = expected.TotalBytes * (index + 1) / ARCHIVE_READERS;
-                do
-                {
-                    assignedBytes += expected.Files[end++].Length;
-                }
-                while (end < expected.Files.Count && (index == ARCHIVE_READERS - 1 || assignedBytes < goal));
-
-                int last = end;
-                SafeFileHandle reader = handles[index];
                 workers.Add(Task.Run(() => VerifyArchiveRange(reader, expected.Files, first, last, entries, ct), ct));
             }
             await Task.WhenAll(workers).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            foreach (SafeFileHandle handle in handles)
+                handle.Dispose();
+        }
+    }
+
+    // Open all cursors on the pinned object before starting work. If reopening is unavailable,
+    // callers can still use the original archive without having written any files.
+    private bool TryOpenReaders(SafeFileHandle original, List<SafeFileHandle> handles, CancellationToken ct)
+    {
+        for (int index = 0; index < ARCHIVE_READERS; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+            SafeFileHandle? reader = ReopenArchiveReader(original);
+            if (reader is null)
+                return false;
+            handles.Add(reader);
+            if (reader.IsInvalid)
+                return false;
+        }
+        return true;
+    }
+
+    private static IEnumerable<(SafeFileHandle Reader, int First, int Last)> ReaderRanges(
+        List<SafeFileHandle> handles, IReadOnlyList<StockBaselineFile> files, long totalBytes)
+    {
+        int end = 0;
+        long assignedBytes = 0;
+        for (int index = 0; index < handles.Count; index++)
+        {
+            int first = end;
+            // Keep one entry per remaining reader and stop at the nearer byte boundary.
+            int limit = files.Count - (handles.Count - index - 1);
+            long goal = totalBytes * (index + 1) / handles.Count;
+            do
+            {
+                assignedBytes += files[end++].Length;
+            }
+            while (end < limit && (index == handles.Count - 1 ||
+                Math.Abs(assignedBytes + files[end].Length - goal) <= Math.Abs(assignedBytes - goal)));
+            yield return (handles[index], first, end);
+        }
+    }
+
+    private bool TryReadPinnedFiles(SafeFileHandle original, IReadOnlyList<StockBaselineFile> files,
+        Action<int, Stream> consume, CancellationToken ct)
+    {
+        long totalBytes = files.Sum(file => file.Length);
+        if (!CanUseParallelReaders(files.Count, totalBytes))
+            return false;
+
+        var handles = new List<SafeFileHandle>(ARCHIVE_READERS);
+        try
+        {
+            if (!TryOpenReaders(original, handles, ct))
+                return false;
+            var options = new ParallelOptions { MaxDegreeOfParallelism = ARCHIVE_READERS, CancellationToken = ct };
+            Parallel.ForEach(ReaderRanges(handles, files, totalBytes), options, (range, state) =>
+            {
+                using var cursor = _fileSystem.FileStream.New(range.Reader, FileAccess.Read, _limits.BufferBytes);
+                using var archive = _zipFileService.NewArchive(cursor, ZipArchiveMode.Read, true);
+                for (int index = range.First; index < range.Last && !state.ShouldExitCurrentIteration; index++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string path = files[index].Path;
+                    var entry = archive.GetEntry(path) ?? throw new InvalidDataException($"ZIP entry is missing: '{path}'.");
+                    using Stream content = entry.Open();
+                    consume(index, content);
+                }
+            });
             return true;
         }
         finally

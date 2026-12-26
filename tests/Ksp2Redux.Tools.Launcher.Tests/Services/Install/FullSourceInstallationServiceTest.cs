@@ -148,7 +148,8 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(coordinator.HasCatalog(fixture.Install), Is.True);
     }
 
-    private static Fixture Create(IFileSystem? fileSystem = null, string? root = null, bool bootBom = false, bool includeD3D12 = false)
+    private static Fixture Create(IFileSystem? fileSystem = null, string? root = null, bool bootBom = false, bool includeD3D12 = false,
+        bool retainOriginal = false)
     {
         IFileSystem fs = fileSystem ?? new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         root ??= @"C:\full-source-disposable";
@@ -176,6 +177,8 @@ public partial class FullSourceInstallationServiceTest
             [Ksp2Install.KSP2_EXE_NAME] = "full source generation three", [BOOT] = (bootBom ? "\uFEFF" : "") + STOCK_BOOT.Replace("stock=exact", "release=three"),
             [BUNDLE] = "full source streaming generation three", ["added.bin"] = "generation three addition", [RETAINED] = "explicit retained bytes"
         };
+        if (retainOriginal)
+            stockFiles.Add(RETAINED, "explicit retained bytes");
         PutTree(fs, install, stockFiles);
         PutTree(fs, stockRoot, stockFiles);
         PutTree(fs, source2, target2Files);
@@ -194,7 +197,10 @@ public partial class FullSourceInstallationServiceTest
             Digest(release2.ToJson()), "test independently pinned authentication receipt two"), release2, source2);
         var target3 = new FullSourcePreparedTarget(new FullSourceReleaseIdentity("release-three", "internal", "3.0.0.1.300",
             Digest(release3.ToJson()), "test independently pinned authentication receipt three"), release3, source3);
-        var preparation = new FullSourceStockPreparation(stock, stockRoot, stock, [RETAINED], ["shared"]);
+        var owned = retainOriginal
+            ? new StockBaselineManifest(stock.BaselineIdentity, stock.Provenance, stock.Files.Where(file => file.Path != RETAINED), stock.Directories)
+            : stock;
+        var preparation = new FullSourceStockPreparation(stock, stockRoot, owned, [RETAINED], ["shared"]);
         var entry = new Ksp2InstallEntry { ExePath = fs.Path.Combine(install, Ksp2Install.KSP2_EXE_NAME), Name = "Disposable", KeepStockBackup = true, DisableGraphicsJobs = true };
         var config = new LauncherConfig(fs.Path.Combine(storage, "test-config.json")) { Ksp2Installs = [entry], ActiveKsp2InstallId = entry.Id };
         var configuration = new Mock<ILauncherConfigService>();

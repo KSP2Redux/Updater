@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Restoration;
 using Testably.Abstractions;
 
@@ -8,6 +9,38 @@ public partial class InstallTransactionEngine
 {
     // Linux and macOS share the native Unix adapter, which branches only at the system calls.
     private bool IsNativeLinux => _fileSystem is RealFileSystem && StockArchive.IsNativeUnixHost;
+
+    // The directory record layout and batched rename barriers are specific to Linux.
+    private bool UsesLinuxKernel => _fileSystem is RealFileSystem && RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
+
+    private void FlushLinuxMoves(InstallTransactionPlan plan, string root)
+    {
+        var parents = plan.Target.Files.Where(plan.MovesSourceFile)
+            .Select(file => _fileSystem.Path.GetDirectoryName(At(root, file.Path))!)
+            .ToHashSet(StringComparer.Ordinal);
+        if (parents.Count == 0)
+            return;
+        using var flush = RecipePerformance.Measure(root == plan.SourceRoot
+            ? "install-transaction-flush-private-moves" : "install-transaction-flush-additions");
+        FlushLinuxParents(Work(plan, "target"), parents);
+    }
+
+    private void FlushLinuxRemovalBatch(InstallTransactionPlan plan, HashSet<string> parents)
+    {
+        using var flush = RecipePerformance.Measure("install-transaction-flush-removals");
+        // Persist the undo names first. No target can be published until the final batch is durable.
+        FlushLinuxParents(Work(plan, "removed"), parents);
+        parents.Clear();
+    }
+
+    private void FlushLinuxParents(string workDirectory, HashSet<string> parents)
+    {
+        foreach (string directory in parents.Prepend(workDirectory))
+        {
+            RequireDirectory(directory);
+            StockArchive.FlushLinuxDirectory(_fileSystem, directory);
+        }
+    }
 
     // Another library may be reached through a link. Resolve it only for protection.
     // The selected installation, sources and writable paths still require canonical paths.
@@ -45,10 +78,14 @@ public partial class InstallTransactionEngine
         return PathsOverlap(path, physical);
     }
 
-    private void ValidateNativePathIdentity(string path, bool readOnlyReference = false)
+    private void ValidateNativePathIdentity(string path, bool readOnlyReference = false, ulong? expectedMount = null)
     {
         if (IsNativeLinux)
-            _ = StockArchive.LinuxIdentity(path, readOnlyReference);
+        {
+            var identity = StockArchive.LinuxIdentity(path, readOnlyReference);
+            if (expectedMount is { } mount && identity.Mount != mount)
+                throw new InvalidDataException($"A disposable stage crosses a mount at '{path}'. Evidence retained.");
+        }
         else
             ValidateWindowsPathIdentity(path);
     }

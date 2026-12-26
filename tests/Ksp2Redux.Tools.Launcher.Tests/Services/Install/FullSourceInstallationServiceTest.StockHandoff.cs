@@ -126,6 +126,879 @@ public partial class FullSourceInstallationServiceTest
         }
     }
 
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task CleanStorefrontReinstall_DetachesOldGenerationAndAcceptsFreshInstall(bool pending, bool keepBackup)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = keepBackup;
+        await Apply(fixture);
+        if (pending)
+        {
+            var interrupted = fixture.Service((operation, after) =>
+            {
+                if (operation == "catalog-pending:publish" && after)
+                    throw new IOException("Interrupted before entering the engine.");
+            });
+            await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted, fixture.Target3, initial: false));
+        }
+        var fs = fixture.Fs;
+        string sibling = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        Put(fs, sibling, "keep.txt", USER_BYTES);
+        RedownloadStock(fixture);
+
+        var restarted = fixture.Service();
+        if (pending)
+            Assert.That(restarted.Reconcile(fixture.Entry.Id), Is.Null);
+        else
+            restarted.EnsureReady(fixture.Install);
+        Assert.That(restarted.HasCatalog(fixture.Install), Is.False);
+        Assert.That(fixture.Entry.LastInstalledVersion, Is.Null);
+        Assert.That(fs.File.ReadAllText(At(fs, sibling, "keep.txt")), Is.EqualTo(USER_BYTES));
+        Preserved(fixture);
+        Generation(fixture, await Apply(fixture, restarted));
+        Preserved(fixture);
+    }
+
+    private static void InterruptAfterReady(string operation, bool after)
+    {
+        if (operation == "operation-ready:publish" && after)
+            throw new IOException("Interrupted before entering the engine.");
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CleanStorefrontReinstall_AfterFirstInstallFailure_ReleasesMissingBackup(bool rolledBack)
+    {
+        Fixture fixture = Create();
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, fixture.Service(InterruptAfterReady)));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.True);
+        if (rolledBack)
+            Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)?.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
+        RedownloadStock(fixture);
+        var restarted = fixture.Service();
+        Assert.That(restarted.Reconcile(fixture.Entry.Id), Is.Null);
+        Generation(fixture, await Apply(fixture, restarted));
+        Preserved(fixture);
+    }
+
+    private static async Task<Fixture> InterruptArchiveFreeInstallWithSharedConfigAsync()
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        Put(fixture.Fs, fixture.Install, "Redux/Config/player.json", USER_BYTES);
+        fixture.Fs.Directory.CreateDirectory(At(fixture.Fs, fixture.Target2.SourceRoot, "Redux/Config"));
+        var original = fixture.Target2.Manifest;
+        var manifest = new StockBaselineManifest(original.BaselineIdentity, original.Provenance,
+            original.Files, original.Directories.Append("Redux/Config"));
+        var target = fixture.Target2 with
+        {
+            Identity = fixture.Target2.Identity with { ManifestSha256 = Digest(manifest.ToJson()) },
+            Manifest = manifest
+        };
+        fixture.Preparation.Setup(service => service.VerifyTargetAsync(target, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, fixture.Service(InterruptAfterReady), target));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        return fixture with { Target2 = target };
+    }
+
+    /// <summary>
+    /// A completed rollback keeps shared settings until a storefront download replaces the game folder.
+    /// </summary>
+    /// <param name="redownload">Whether to replace the folder after rollback.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task StockRedownload_AfterArchiveFreeRollback_AllowsRetryAsync(bool redownload)
+    {
+        Fixture fixture = await InterruptArchiveFreeInstallWithSharedConfigAsync();
+        Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)?.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
+        var restarted = fixture.Service();
+        if (redownload)
+        {
+            RedownloadStock(fixture);
+            Put(fixture.Fs, fixture.Install, "obsolete.bin", "stock obsolete byteS");
+            var incomplete = LiveUseSnapshot(fixture);
+            restarted.EnsureReady(fixture.Install);
+            LiveUseUnchanged(fixture, incomplete);
+            Put(fixture.Fs, fixture.Install, "obsolete.bin", "stock obsolete bytes");
+        }
+
+        restarted.EnsureReady(fixture.Install);
+        bool initial = !restarted.HasCatalog(fixture.Install);
+        if (!redownload)
+            Assert.That(initial, Is.False, "An ordinary rollback must keep the original catalog.");
+        Generation(fixture, await Apply(fixture, restarted, initial: initial));
+        Assert.That(restarted.GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target2.Identity));
+        if (!redownload)
+            Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "Redux/Config/player.json")), Is.EqualTo(USER_BYTES));
+    }
+
+    /// <summary>
+    /// A first install interrupted before the engine starts can roll back while its shared directories still exist.
+    /// A cleared folder must instead wait for complete stock and leave the old transaction intact.
+    /// </summary>
+    /// <param name="redownload">Whether the store replaces the original game folder.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ArchiveFreeFirstInstall_InterruptedBeforeEngine_RecoversAfterRestart(bool redownload)
+    {
+        Fixture fixture = await InterruptArchiveFreeInstallWithSharedConfigAsync();
+        var restarted = fixture.Service();
+        if (!redownload)
+        {
+            var streams = ((Testably.Abstractions.Testing.MockFileSystem)fixture.Fs).Statistics.FileStream;
+            int Reads() => streams[At(fixture.Fs, fixture.Install, BUNDLE)].Methods.Count(call => call.Name == "Read");
+            int previousReads = Reads();
+            int scanned = 0;
+            restarted = fixture.Service((name, after) =>
+            {
+                if (name == "operation-recovered:publish" && !after)
+                    scanned = Reads() - previousReads;
+            });
+            Assert.That(restarted.Reconcile(fixture.Entry.Id)?.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
+            Assert.That(scanned, Is.EqualTo(2), "Read the live bundle to EOF once before recording the unstarted rollback.");
+            Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "Redux/Config/player.json")), Is.EqualTo(USER_BYTES));
+            Preserved(fixture);
+            return;
+        }
+
+        RedownloadStock(fixture);
+        Put(fixture.Fs, fixture.Install, "obsolete.bin", "stock obsolete byteS");
+        var incomplete = LiveUseSnapshot(fixture);
+        Assert.Throws<IOException>(() => restarted.Reconcile(fixture.Entry.Id));
+        LiveUseUnchanged(fixture, incomplete);
+
+        Put(fixture.Fs, fixture.Install, "obsolete.bin", "stock obsolete bytes");
+        Put(fixture.Fs, fixture.Install, "added.bin", USER_BYTES);
+        var conflict = LiveUseSnapshot(fixture);
+        Assert.Throws<IOException>(() => restarted.Reconcile(fixture.Entry.Id));
+        LiveUseUnchanged(fixture, conflict);
+
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, "added.bin"));
+        var before = LiveUseSnapshot(fixture);
+        Assert.That(restarted.Reconcile(fixture.Entry.Id), Is.Null);
+        string retired = fixture.Fs.Directory.EnumerateFiles(fixture.Storage, "*-reinstalled.json", SearchOption.AllDirectories).Single();
+        before[retired] = before[fixture.Head];
+        before.Remove(fixture.Head);
+        Assert.That(LiveUseSnapshot(fixture), Is.EquivalentTo(before));
+        Generation(fixture, await Apply(fixture, restarted));
+    }
+
+    private static async Task<Fixture> RedownloadAfterInterruptedStockHandoffAsync(bool archiveMoved)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        var interrupted = fixture.Service((operation, after) =>
+        {
+            if (operation == "release-stock-backup" && after == archiveMoved)
+                throw new IOException("Interrupted during stock backup handoff.");
+        });
+        await Assert.ThrowsAsync<IOException>(() =>
+            interrupted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.EqualTo(!archiveMoved));
+        RedownloadStock(fixture);
+        return fixture;
+    }
+
+    /// <summary>
+    /// A clean download can replace a committed stock generation whose ZIP was lost with the game folder.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task CleanStorefrontReinstall_AfterStockCommitBeforeBackupMove_ReleasesMissingBackup()
+    {
+        Fixture fixture = await RedownloadAfterInterruptedStockHandoffAsync(archiveMoved: false);
+        byte[] head = fixture.Fs.File.ReadAllBytes(fixture.Head);
+        var restarted = fixture.Service();
+        Put(fixture.Fs, fixture.Install, "obsolete.bin", "stock obsolete byteS");
+        restarted.EnsureReady(fixture.Install);
+        Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+
+        RedownloadStock(fixture);
+        Assert.That(restarted.Reconcile(fixture.Entry.Id), Is.Null);
+        Assert.That(restarted.HasCatalog(fixture.Install), Is.False);
+        string retired = fixture.Fs.Directory.EnumerateFiles(fixture.Storage, "*-reinstalled.json", SearchOption.AllDirectories).Single();
+        Assert.That(fixture.Fs.File.ReadAllBytes(retired), Is.EqualTo(head));
+        Generation(fixture, await Apply(fixture, restarted));
+        Preserved(fixture);
+    }
+
+    /// <summary>
+    /// A retained ZIP still requires the recorded pin even when the store replaced the entire game folder.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task CleanStorefrontReinstall_AfterBackupMove_PreservesConflictingArchive()
+    {
+        Fixture fixture = await RedownloadAfterInterruptedStockHandoffAsync(archiveMoved: true);
+        string archive = fixture.Fs.Directory.EnumerateFiles(fixture.Root, "*-released-stock.zip", SearchOption.AllDirectories).Single();
+        fixture.Fs.File.WriteAllText(archive, USER_BYTES);
+        byte[] head = fixture.Fs.File.ReadAllBytes(fixture.Head);
+
+        var restarted = fixture.Service();
+        restarted.EnsureReady(fixture.Install);
+        Assert.Throws<InvalidDataException>(() => restarted.Reconcile(fixture.Entry.Id));
+        Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+        Assert.That(fixture.Fs.File.ReadAllText(archive), Is.EqualTo(USER_BYTES));
+        Preserved(fixture);
+    }
+
+    /// <summary>
+    /// A failed startup save leaves the old release on record but its settings must stay out of a fresh download.
+    /// </summary>
+    /// <param name="saveRecovers">Whether saving succeeds when startup retries recovery before applying settings.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CleanStorefrontReinstall_StartupSaveFailureLeavesStockBootConfigIntact(bool saveRecovers)
+    {
+        Fixture fixture = Create();
+        var settings = new Dictionary<string, string> { ["enable-directstorage"] = "True" };
+        await Apply(fixture, target: WithBootSettings(fixture, fixture.Target2, settings));
+        var original = Installs(fixture).Installs;
+        original.TryLoadKsp2Install();
+        original.ApplyActiveInstallBootConfig();
+        Assert.That(fixture.Entry.BootConfigOriginals, Contains.Key("enable-directstorage"));
+        RedownloadStock(fixture);
+        byte[] head = fixture.Fs.File.ReadAllBytes(fixture.Head);
+        var config = Mock.Get(fixture.Configuration);
+        config.Setup(service => service.TrySave()).Returns(false);
+        var restarted = Installs(fixture).Installs;
+        restarted.TryLoadKsp2Install();
+        Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+
+        config.Setup(service => service.TrySave()).Returns(saveRecovers);
+        restarted.ApplyActiveInstallBootConfig();
+
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BOOT)), Is.EqualTo(STOCK_BOOT));
+        if (saveRecovers)
+        {
+            Assert.That(fixture.Fs.File.Exists(fixture.Head), Is.False);
+            Assert.That(restarted.Ksp2?.HasManagedCatalog, Is.False);
+            Assert.That(fixture.Entry.BootConfigOriginals, Is.Empty);
+            Assert.That(fixture.Entry.BootConfigReleaseSettings, Is.Null);
+        }
+        else
+        {
+            Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+            Assert.That(fixture.Entry.BootConfigOriginals, Contains.Key("enable-directstorage"));
+            Assert.That(fixture.Entry.BootConfigReleaseSettings, Is.EqualTo(settings));
+        }
+    }
+
+    [Test]
+    public async Task CleanStorefrontReinstall_SaveFailureRetainsAuthorityUntilRetry()
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        RedownloadStock(fixture);
+        fixture.Entry.BootConfigOriginals["gfx-enable-gfx-jobs"] = "1";
+        var version = fixture.Entry.LastInstalledVersion;
+        var head = fixture.Fs.File.ReadAllBytes(fixture.Head);
+        var config = Mock.Get(fixture.Configuration);
+        config.Setup(service => service.TrySave()).Returns(false);
+        Assert.Throws<IOException>(() => fixture.Service().EnsureReady(fixture.Install));
+        Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+        Assert.That(fixture.Entry.LastInstalledVersion, Is.EqualTo(version));
+        Assert.That(fixture.Entry.BootConfigOriginals, Contains.Key("gfx-enable-gfx-jobs"));
+        config.Setup(service => service.TrySave()).Returns(true);
+        fixture.Service().EnsureReady(fixture.Install);
+        Assert.That(fixture.Entry.BootConfigOriginals, Is.Empty);
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BOOT)), Is.EqualTo(STOCK_BOOT));
+        Assert.That(fixture.Service().HasCatalog(fixture.Install), Is.False);
+    }
+
+    /// <summary>Neither side of an interrupted install is complete during a partial stock download.</summary>
+    /// <param name="changed">Whether the original is corrupt or not yet downloaded.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IncompleteStorefrontReinstall_ReportsOriginalInsteadOfAbsentReduxDirectory(bool changed)
+    {
+        Fixture fixture = Create(includeD3D12: true);
+        fixture.Entry.KeepStockBackup = false;
+        var interrupted = fixture.Service(engineFault: (step, after) =>
+        {
+            if (step == "journal-mutating:flush" && after)
+                throw new IOException("Interrupted a first conversion.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted));
+        RedownloadStock(fixture);
+        const string original = "obsolete.bin";
+        if (changed)
+            Put(fixture.Fs, fixture.Install, original, "stock obsolete byteS");
+        else
+            fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, original));
+        var before = LiveUseSnapshot(fixture);
+        var service = fixture.Service();
+        var failure = Assert.Throws<IOException>(() => service.EnsureReady(fixture.Install))!;
+        Assert.That(FullSourceInstallationService.HasRecoveryGuidance(failure), Is.True);
+        Assert.That(failure.Message, Does.Contain(original).And.Not.Contain("D3D12"));
+        LiveUseUnchanged(fixture, before);
+
+        Put(fixture.Fs, fixture.Install, original, "stock obsolete bytes");
+        service.EnsureReady(fixture.Install);
+        Assert.That(service.HasCatalog(fixture.Install), Is.False);
+        Generation(fixture, await Apply(fixture));
+    }
+
+    /// <summary>A leftover Redux addition must not prevent a clean retry after the player removes it.</summary>
+    /// <param name="boundary">The journal record written before the interruption.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase("prepared")]
+    [TestCase("mutating")]
+    [TestCase("committed")]
+    public async Task IncompleteStorefrontReinstall_RemovingConflictAllowsRetry(string boundary)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        var interrupted = fixture.Service(engineFault: (step, after) =>
+        {
+            if (step == $"journal-{boundary}:flush" && after)
+                throw new IOException("Interrupted a first conversion.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted));
+        RedownloadStock(fixture);
+        Put(fixture.Fs, fixture.Install, ADDITION, USER_BYTES);
+        var before = LiveUseSnapshot(fixture);
+        var service = fixture.Service();
+        Assert.Catch(() => service.EnsureReady(fixture.Install));
+        Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, ".redux-transaction.lock")), Is.False);
+        LiveUseUnchanged(fixture, before);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, ADDITION));
+        service.EnsureReady(fixture.Install);
+        Assert.That(service.HasCatalog(fixture.Install), Is.False);
+        Preserved(fixture);
+    }
+
+    /// <summary>A conflict arriving during the game-in-use scan must preserve the previous catalog.</summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task IncompleteStorefrontReinstall_RechecksAdditionsBeforeRelease()
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        RedownloadStock(fixture);
+        byte[] head = fixture.Fs.File.ReadAllBytes(fixture.Head);
+        fixture.GameProcesses.Setup(service => service.IsRunning(fixture.Install)).Returns(() =>
+        {
+            Put(fixture.Fs, fixture.Install, ADDITION, USER_BYTES);
+            return false;
+        });
+        var service = fixture.Service();
+        service.EnsureReady(fixture.Install);
+        Assert.That(service.HasCatalog(fixture.Install), Is.True);
+        Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, ADDITION)), Is.EqualTo(USER_BYTES));
+        fixture.GameProcesses.Setup(mock => mock.IsRunning(fixture.Install)).Returns(false);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, ADDITION));
+        service.EnsureReady(fixture.Install);
+        Assert.That(service.HasCatalog(fixture.Install), Is.False);
+    }
+
+    [Test]
+    public async Task IncompleteStorefrontReinstall_StockRepairRechecksMissingAdditionBeforeLocking()
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync(keepBackup: false);
+        var service = fixture.Service((operation, after) =>
+        {
+            if (operation == "engine-apply" && after)
+                throw new IOException("Interrupted before publishing stock repair.");
+        });
+        await Assert.ThrowsAsync<IOException>(() =>
+            service.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        RedownloadStock(fixture);
+        Put(fixture.Fs, fixture.Install, ADDITION, USER_BYTES);
+        var before = LiveUseSnapshot(fixture);
+        var restarted = fixture.Service();
+        Assert.Throws<InvalidDataException>(() => restarted.EnsureReady(fixture.Install));
+        Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, ".redux-transaction.lock")), Is.False);
+        LiveUseUnchanged(fixture, before);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, ADDITION));
+        restarted.EnsureReady(fixture.Install);
+        Assert.That(restarted.HasCatalog(fixture.Install), Is.False);
+        Preserved(fixture);
+    }
+
+    [Test]
+    public async Task IncompleteStorefrontReinstall_ConflictWhileSavingPreservesOldProfile()
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        RedownloadStock(fixture);
+        var version = fixture.Entry.LastInstalledVersion;
+        fixture.Entry.BootConfigOriginals["gfx-enable-gfx-jobs"] = "1";
+        var before = fixture.Fs.File.ReadAllBytes(fixture.Head);
+        var config = Mock.Get(fixture.Configuration);
+        config.Setup(service => service.TrySave()).Returns(() =>
+        {
+            Put(fixture.Fs, fixture.Install, ADDITION, USER_BYTES);
+            return true;
+        });
+        var restarted = fixture.Service();
+        Assert.Throws<IOException>(() => restarted.EnsureReady(fixture.Install));
+        Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(before));
+        Assert.That(fixture.Entry.LastInstalledVersion, Is.EqualTo(version));
+        Assert.That(fixture.Entry.BootConfigOriginals, Contains.Key("gfx-enable-gfx-jobs"));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, ADDITION)), Is.EqualTo(USER_BYTES));
+        config.Setup(service => service.TrySave()).Returns(true);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, ADDITION));
+        restarted.EnsureReady(fixture.Install);
+        Assert.That(restarted.HasCatalog(fixture.Install), Is.False);
+        Preserved(fixture);
+    }
+
+    /// <summary>Cancellation while saving the stock profile leaves the original catalog and settings in force.</summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task SteamRedownload_CancellationBeforeReleaseRestoresProfileAsync()
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        fixture.Entry.BootConfigOriginals["gfx-enable-gfx-jobs"] = "1";
+        byte[] head = fixture.Fs.File.ReadAllBytes(fixture.Head);
+        string previous = JsonSerializer.Serialize(fixture.Entry);
+        string? saved = null;
+        using var cancellation = new CancellationTokenSource();
+        Mock.Get(fixture.Configuration).Setup(service => service.TrySave()).Returns(() =>
+        {
+            saved = JsonSerializer.Serialize(fixture.Entry);
+            cancellation.Cancel();
+            return true;
+        });
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            RedownloadClearedGameAsync(fixture, fixture.Service(), cancellation.Token));
+
+        Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+        Assert.That(JsonSerializer.Serialize(fixture.Entry), Is.EqualTo(previous));
+        Assert.That(saved, Is.EqualTo(previous));
+        Preserved(fixture);
+    }
+
+    /// <summary>Cancellation during optional cleanup stops deletion without undoing the verified Steam download.</summary>
+    /// <returns>The verification task.</returns>
+    [Test, Platform("Win")]
+    public async Task SteamRedownload_CancellationDuringCleanupKeepsReleasedStockAsync()
+    {
+        Fixture fixture = NativeFixture();
+        fixture.Entry.KeepStockBackup = false;
+        var interrupted = fixture.Service(engineFault: (step, after) =>
+        {
+            if (step == "journal-prepared:flush" && after)
+                throw new IOException("Interrupted a first conversion.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted));
+        var fs = fixture.Fs;
+        byte[] head = fs.File.ReadAllBytes(fixture.Head);
+        string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        string source = fs.Directory.EnumerateDirectories(storage, "*-source").Single();
+        string work = fs.Directory.EnumerateDirectories(storage, "*-work").Single();
+        int SourceFiles() => fs.Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories).Count();
+        int before = SourceFiles();
+        var evidence = LiveUseSnapshot(fixture with { Root = work });
+        using var cancellation = new CancellationTokenSource();
+        var service = fixture.Service(engineFault: (step, after) =>
+        {
+            if (step == "retirement-delete-file" && after)
+                cancellation.Cancel();
+        });
+
+        bool released = await RedownloadClearedGameAsync(fixture, service, cancellation.Token);
+
+        Assert.That(released, Is.True);
+        Assert.That(cancellation.IsCancellationRequested, Is.True);
+        Assert.That(service.HasCatalog(fixture.Install), Is.False);
+        string retired = fs.Directory.EnumerateFiles(fixture.Storage, "*-reinstalled.json", SearchOption.AllDirectories).Single();
+        Assert.That(fs.File.ReadAllBytes(retired), Is.EqualTo(head));
+        Assert.That(SourceFiles(), Is.EqualTo(before - 1));
+        Assert.That(LiveUseSnapshot(fixture with { Root = work }), Is.EquivalentTo(evidence));
+        Preserved(fixture);
+    }
+
+    private static Task<bool> RedownloadClearedGameAsync(Fixture fixture, FullSourceInstallationService service, CancellationToken ct)
+    {
+        fixture.Fs.Directory.Delete(fixture.Install, true);
+        fixture.Fs.Directory.CreateDirectory(fixture.Install);
+        return service.TryRedownloadClearedGameAsync(fixture.Install, _ =>
+        {
+            RedownloadStock(fixture);
+            return Task.CompletedTask;
+        }, ct);
+    }
+
+    /// <summary>Only a verified replacement can release the private files of an interrupted first install.</summary>
+    /// <param name="conflict">An optional reason to keep the original payloads.</param>
+    /// <param name="boundary">The last complete journal state.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(null, "prepared")]
+    [TestCase(null, "committed")]
+    [TestCase(null, "mutating")]
+    [TestCase(null, "rollback-additions")]
+    [TestCase("bad addition record", "rollback-additions")]
+    [TestCase("unknown")]
+    [TestCase("changed")]
+    [TestCase("plan")]
+    [TestCase("authority")]
+    [TestCase("other profile")]
+    [Platform("Win")]
+    public async Task CleanStorefrontReinstall_ReclaimsOnlyVerifiedInterruptedPayloads(string? conflict, string boundary = "mutating")
+    {
+        Fixture fixture = NativeFixture();
+        fixture.Entry.KeepStockBackup = false;
+        var fs = fixture.Fs;
+        int index = fixture.Target2.Manifest.Files.ToList().FindIndex(file => file.Path == ADDITION);
+        string checkpoint = boundary is "mutating" or "rollback-additions" ? $"install-{index}:publish" : $"journal-{boundary}:flush";
+        var interrupted = fixture.Service(engineFault: (step, after) =>
+        {
+            if (step == checkpoint && after)
+                throw new IOException("Interrupted a first conversion.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted));
+        string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        string source = fs.Directory.EnumerateDirectories(storage, "*-source").Single();
+        string work = fs.Directory.EnumerateDirectories(storage, "*-work").Single();
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, ADDITION)), Is.EqualTo(boundary != "prepared"));
+        if (boundary == "rollback-additions")
+        {
+            var recovery = fixture.Service(engineFault: (step, after) =>
+            {
+                if (step == "rollback-additions:flush" && after)
+                    throw new IOException("Interrupted before rollback.");
+            });
+            Assert.Throws<IOException>(() => recovery.Reconcile(fixture.Entry.Id));
+            Assert.That(fs.File.Exists(At(fs, work, "rollback-additions")), Is.True);
+            Assert.That(fs.File.Exists(At(fs, work, "recovery")), Is.False);
+            if (conflict == "bad addition record")
+                Put(fs, work, "rollback-additions", USER_BYTES);
+        }
+        Put(fs, storage, "keep.txt", USER_BYTES);
+        RedownloadStock(fixture);
+        if (conflict == "unknown")
+            Put(fs, source, "keep.txt", USER_BYTES);
+        if (conflict == "changed")
+        {
+            string removed = fs.Directory.EnumerateFiles(At(fs, work, "removed")).First();
+            byte[] bytes = fs.File.ReadAllBytes(removed);
+            bytes[0] ^= 1;
+            fs.File.WriteAllBytes(removed, bytes);
+        }
+        if (conflict == "plan")
+            Put(fs, work, "plan.json", USER_BYTES);
+        if (conflict == "authority")
+            fs.File.Delete(At(fs, work, "windows-publication-v2"));
+        if (conflict == "other profile")
+            fixture.Configuration.Config.Ksp2Installs.Add(new Ksp2InstallEntry { ExePath = At(fs, source, "KSP2_x64.exe") });
+        var before = fs.Directory.EnumerateFiles(storage, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => path, path => Digest(fs.File.ReadAllBytes(path)));
+        var restarted = fixture.Service();
+        if (conflict == "other profile")
+            Assert.Throws<InvalidDataException>(() => restarted.Reconcile(fixture.Entry.Id));
+        else
+            Assert.That(restarted.Reconcile(fixture.Entry.Id), Is.Null);
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, ".redux-transaction.lock")), Is.False);
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, ".redux-transaction.active")), Is.False);
+        Preserved(fixture);
+        if (conflict is not null)
+        {
+            foreach (var (path, digest) in before)
+                Assert.That(Digest(fs.File.ReadAllBytes(path)), Is.EqualTo(digest), path);
+            return;
+        }
+
+        Assert.That(fs.Directory.Exists(source), Is.False);
+        Assert.That(fs.Directory.EnumerateDirectories(work), Is.Empty);
+        foreach (string path in new[] { At(fs, work, "plan.json"), At(fs, work, "journal"), At(fs, storage, "keep.txt") })
+            Assert.That(Digest(fs.File.ReadAllBytes(path)), Is.EqualTo(before[path]));
+        Put(fs, source, "keep.txt", USER_BYTES);
+        Generation(fixture, await Apply(fixture));
+        Assert.That(fs.File.ReadAllText(At(fs, source, "keep.txt")), Is.EqualTo(USER_BYTES));
+    }
+
+    /// <summary>
+    /// A changed sibling profile permits verified stock to replace a pending install but cannot authorize deleting its payloads.
+    /// </summary>
+    /// <param name="retarget">Whether the other profile moved to a different game instead of being removed.</param>
+    /// <param name="beforeEngine">Whether the interruption preceded creation of the transaction work directory.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [Platform("Win")]
+    public async Task StockRedownload_ChangedSiblingProfile_PreservesInterruptedPayloadsAsync(bool retarget, bool beforeEngine)
+    {
+        Fixture fixture = NativeFixture();
+        fixture.Entry.KeepStockBackup = false;
+        var fs = fixture.Fs;
+        Fixture other = Create(fs, At(fs, fixture.Root, "other"));
+        fixture.Configuration.Config.Ksp2Installs.Add(other.Entry);
+        int index = fixture.Target2.Manifest.Files.ToList().FindIndex(file => file.Path == ADDITION);
+        var interrupted = beforeEngine ? fixture.Service(InterruptAfterReady) : fixture.Service(engineFault: (step, after) =>
+        {
+            if (step == $"install-{index}:publish" && after)
+                throw new IOException("Interrupted after publishing a Redux file.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted));
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, ADDITION)), Is.EqualTo(!beforeEngine));
+        string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        Assert.That(fs.Directory.EnumerateDirectories(storage, "*-work").Any(), Is.EqualTo(!beforeEngine));
+        string source = fs.Directory.EnumerateDirectories(storage, "*-source").Single();
+        Assert.That(fs.Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories), Is.Not.Empty);
+        var historical = LiveUseSnapshot(fixture with { Root = storage });
+
+        var installs = Installs(fixture).Installs;
+        if (retarget)
+        {
+            installs.UpdateInstallExePath(other.Entry.Id, At(fs, other.Stock.SourceRoot, Ksp2Install.KSP2_EXE_NAME));
+            other.Entry.BootConfigOriginals["gfx-enable-gfx-jobs"] = "1";
+        }
+        else
+        {
+            installs.RemoveInstall(other.Entry.Id);
+        }
+        var otherFiles = LiveUseSnapshot(other);
+        string otherSettings = JsonSerializer.Serialize(other.Entry);
+        RedownloadStock(fixture);
+        fs.File.Delete(At(fs, fixture.Install, "obsolete.bin"));
+        var incomplete = LiveUseSnapshot(fixture);
+        installs.TryLoadKsp2Install();
+        LiveUseUnchanged(fixture, incomplete);
+
+        Put(fs, fixture.Install, "obsolete.bin", "stock obsolete bytes");
+        var restarted = fixture.Service();
+        byte[] head = fs.File.ReadAllBytes(fixture.Head);
+        Assert.That(restarted.Reconcile(fixture.Entry.Id), Is.Null);
+        Assert.That(restarted.HasCatalog(fixture.Install), Is.False);
+        string retired = fs.Directory.EnumerateFiles(fixture.Storage, "*-reinstalled.json", SearchOption.AllDirectories).Single();
+        Assert.That(fs.File.ReadAllBytes(retired), Is.EqualTo(head));
+        Assert.That(LiveUseSnapshot(fixture with { Root = storage }), Is.EquivalentTo(historical));
+        Generation(fixture, await Apply(fixture, restarted, fixture.Target3));
+        Assert.That(restarted.GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target3.Identity));
+        foreach (var (path, digest) in historical)
+        {
+            Assert.That(Digest(fs.File.ReadAllBytes(path)), Is.EqualTo(digest), path);
+        }
+        Assert.That(LiveUseSnapshot(other), Is.EquivalentTo(otherFiles));
+        Assert.That(fixture.Configuration.Config.Ksp2Installs.Contains(other.Entry), Is.EqualTo(retarget));
+        Assert.That(JsonSerializer.Serialize(other.Entry), Is.EqualTo(otherSettings));
+    }
+
+    private static void RedownloadStock(Fixture fixture)
+    {
+        var fs = fixture.Fs;
+        fs.Directory.Delete(fixture.Install, true);
+        foreach (string directory in fixture.Stock.Stock.Directories)
+            fs.Directory.CreateDirectory(At(fs, fixture.Install, directory));
+        foreach (StockBaselineFile file in fixture.Stock.Stock.Files)
+            Put(fs, fixture.Install, file.Path, fs.File.ReadAllText(At(fs, fixture.Stock.SourceRoot, file.Path)));
+        Put(fs, fixture.Install, BOOT, STOCK_BOOT);
+        Put(fs, fixture.Install, UNKNOWN, USER_BYTES);
+        Put(fs, fixture.Install, RETAINED, "explicit retained bytes");
+        Put(fs, fixture.Install, "retired/user.bin", USER_BYTES);
+    }
+
+    /// <summary>
+    /// An interrupted archive-free restoration must not carry its boot undo record or learned directories into a fresh game.
+    /// </summary>
+    /// <param name="entryPoint">The first operation to see the new folder.</param>
+    /// <param name="previousBackup">Whether an earlier generation released a stock ZIP.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase("install", false)]
+    [TestCase("startup", false)]
+    [TestCase("launch", false)]
+    [TestCase("startup", true)]
+    [TestCase("launch", true)]
+    public async Task CleanStorefrontReinstall_AfterOmittedBackupStockCommit_DetachesBeforeUse(string entryPoint, bool previousBackup)
+    {
+        Fixture fixture = Create(includeD3D12: true);
+        string? released = null;
+        byte[]? originalBackup = null;
+        if (previousBackup)
+        {
+            await Apply(fixture);
+            originalBackup = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+            await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+            released = fixture.Fs.Directory.EnumerateFiles(fixture.Root, "*-released-stock.zip", SearchOption.AllDirectories).Single();
+        }
+        fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockSourceFolder = fixture.Stock.SourceRoot;
+        await Apply(fixture);
+        var original = Installs(fixture).Installs;
+        original.TryLoadKsp2Install();
+        original.ApplyActiveInstallBootConfig();
+        Assert.That(fixture.Entry.BootConfigOriginals, Contains.Key("gfx-enable-gfx-jobs"));
+        Put(fixture.Fs, fixture.Install, "D3D12/user.bin", USER_BYTES);
+        var interrupted = fixture.Service((operation, after) =>
+        {
+            if (operation == "catalog-ownership:publish" && after)
+                throw new IOException("Interrupted after publishing stock.");
+        });
+        await Assert.ThrowsAsync<IOException>(() =>
+            interrupted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        fixture.Entry.StockSourceFolder = null;
+        RedownloadStock(fixture);
+        const string freshBoot = STOCK_BOOT + "gfx-enable-gfx-jobs=1\r\n";
+        Put(fixture.Fs, fixture.Install, BOOT, freshBoot);
+
+        if (entryPoint == "install")
+        {
+            var service = fixture.Service();
+            service.EnsureReady(fixture.Install);
+            Generation(fixture, await Apply(fixture, service, initial: !service.HasCatalog(fixture.Install)));
+            Assert.That(fixture.Entry.BootConfigOriginals, Is.Empty);
+            return;
+        }
+
+        var (installs, guard) = Installs(fixture);
+        if (entryPoint == "launch")
+        {
+            using var lease = guard.AcquireLaunchLease(fixture.Install);
+        }
+        else
+        {
+            installs.TryLoadKsp2Install();
+            installs.ApplyActiveInstallBootConfig();
+        }
+
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BOOT)), Is.EqualTo(freshBoot));
+        Assert.That(fixture.Fs.File.Exists(fixture.Head), Is.False);
+        Assert.That(fixture.Entry.BootConfigOriginals, Is.Empty);
+        Generation(fixture, await Apply(fixture));
+        if (released is not null)
+            Assert.That(fixture.Fs.File.ReadAllBytes(released), Is.EqualTo(originalBackup));
+    }
+
+    private static async Task InterruptUpdateAsync(Fixture fixture, bool afterEngine)
+    {
+        var interrupted = fixture.Service((operation, after) =>
+        {
+            if (operation == "engine-apply" && after == afterEngine)
+                throw new IOException("Interrupted during the update.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted, fixture.Target3, initial: false));
+    }
+
+    /// <summary>
+    /// Opening the launcher partway through a download must leave the folder eligible for detachment when it finishes.
+    /// </summary>
+    /// <param name="afterEngine">Whether a pending update reached the engine, or null for a published release.</param>
+    /// <param name="hasExe">Whether the store has downloaded the executable.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(null, false)]
+    [TestCase(null, true)]
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task IncompleteStorefrontReinstall_StartupAllowsDownloadToFinish(bool? afterEngine, bool hasExe)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        if (afterEngine is { } completed)
+        {
+            await InterruptUpdateAsync(fixture, completed);
+        }
+        byte[] head = fixture.Fs.File.ReadAllBytes(fixture.Head);
+        RedownloadStock(fixture);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, "obsolete.bin"));
+        if (!hasExe)
+        {
+            fixture.Fs.File.Delete(fixture.Entry.ExePath);
+        }
+
+        var installs = Installs(fixture).Installs;
+        installs.TryLoadKsp2Install();
+        installs.ApplyActiveInstallBootConfig();
+        Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, ".redux-transaction.lock")), Is.False);
+        Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BOOT)), Is.EqualTo(STOCK_BOOT));
+
+        Put(fixture.Fs, fixture.Install, "obsolete.bin", "stock obsolete bytes");
+        if (!hasExe)
+        {
+            Put(fixture.Fs, fixture.Install, Ksp2Install.KSP2_EXE_NAME, "original stock executable");
+        }
+        installs.TryLoadKsp2Install();
+        installs.ApplyActiveInstallBootConfig();
+        Assert.That(installs.Ksp2?.HasManagedCatalog, Is.False);
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BOOT)), Is.EqualTo(STOCK_BOOT));
+        Generation(fixture, await Apply(fixture));
+    }
+
+    /// <summary>
+    /// Recovery can still verify either side of an interrupted update when the lock file is gone.
+    /// </summary>
+    /// <param name="afterEngine">Whether the engine already committed the target.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task MissingTransactionLock_RecoversCompleteManagedGeneration(bool afterEngine)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        await InterruptUpdateAsync(fixture, afterEngine);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, ".redux-transaction.lock"));
+
+        var restarted = fixture.Service();
+        restarted.EnsureReady(fixture.Install);
+        var target = afterEngine ? fixture.Target3 : fixture.Target2;
+        Assert.That(restarted.GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(target.Identity));
+        Generation(fixture, restarted.Reconcile(fixture.Entry.Id)!);
+    }
+
+    /// <summary>
+    /// A damaged managed install can still be selected for repair while boot writes are deferred.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task MissingTransactionLock_DamagedReleaseStillAllowsExplicitRepair()
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, ".redux-transaction.lock"));
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, BUNDLE));
+
+        var installs = Installs(fixture).Installs;
+        installs.TryLoadKsp2Install();
+        installs.ApplyActiveInstallBootConfig();
+        Assert.That(installs.Ksp2?.ManagedRelease, Is.EqualTo(fixture.Target2.Identity));
+        string boot = At(fixture.Fs, fixture.Install, BOOT);
+        Assert.That(fixture.Fs.File.ReadAllText(boot), Is.EqualTo(STOCK_BOOT));
+
+        Generation(fixture, await Apply(fixture, initial: false, repair: true));
+        installs.ApplyActiveInstallBootConfig();
+        Assert.That(fixture.Fs.File.ReadAllText(boot), Is.EqualTo(STOCK_BOOT + "gfx-enable-gfx-jobs=0\r\n"));
+    }
+
+    [TestCase("corrupt")]
+    [TestCase("addon")]
+    [TestCase("lock")]
+    [TestCase("zip")]
+    public async Task IncompleteStorefrontReinstall_KeepsItsGeneration(string state)
+    {
+        Fixture fixture = await RestoreStockOutsideLauncherAsync(keepBackup: state == "zip", clean: state != "addon");
+        if (state != "lock")
+            fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, ".redux-transaction.lock"));
+        if (state == "corrupt")
+            Put(fixture.Fs, fixture.Install, "obsolete.bin", "stock obsolete byteS");
+        var service = fixture.Service();
+        var before = LiveUseSnapshot(fixture);
+        service.EnsureReady(fixture.Install);
+        Assert.That(service.HasCatalog(fixture.Install), Is.True);
+        Assert.That(LiveUseSnapshot(fixture), Is.EquivalentTo(before));
+    }
+
     private static async Task<Fixture> RestoreStockOutsideLauncherAsync(bool keepBackup = true, bool clean = true)
     {
         Fixture fixture = Create(includeD3D12: true);

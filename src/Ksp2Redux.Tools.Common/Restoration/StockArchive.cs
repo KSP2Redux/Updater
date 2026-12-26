@@ -8,6 +8,7 @@ using System.Text;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Common.Transactions;
+using Microsoft.Win32.SafeHandles;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Common.Restoration;
@@ -546,7 +547,8 @@ public partial class StockArchive
 
     // The caller holds the exact, previously fully verified archive. Each opened file must still
     // be checked against its independent contract when staging it.
-    internal PinnedEntries OpenPinnedEntries(Stream input, StockBaselineManifest expected, CancellationToken ct)
+    internal PinnedEntries OpenPinnedEntries(Stream input, StockBaselineManifest expected, CancellationToken ct,
+        SafeFileHandle? original = null)
     {
         byte[] manifestBytes = ValidateContract(expected);
         ValidateArchiveStream(input, expected, ct);
@@ -555,7 +557,7 @@ public partial class StockArchive
         try
         {
             var entries = InspectCanonicalEntries(archive, expected, manifestBytes, ct, out var legacyBootConfig);
-            return new PinnedEntries(archive, entries, legacyBootConfig);
+            return new PinnedEntries(this, original, archive, entries, legacyBootConfig);
         }
         catch
         {
@@ -564,10 +566,14 @@ public partial class StockArchive
         }
     }
 
-    internal sealed class PinnedEntries(IZipArchive archive, Dictionary<string, IZipArchiveEntry> entries,
-        StockBaselineFile? legacyBootConfig) : IDisposable
+    internal sealed class PinnedEntries(StockArchive owner, SafeFileHandle? original, IZipArchive archive,
+        Dictionary<string, IZipArchiveEntry> entries, StockBaselineFile? legacyBootConfig) : IDisposable
     {
         internal Stream Open(StockBaselineFile file) => entries[file.Path].Open();
+
+        // The transaction verifies each stream against its selected stock file while writing the private slot.
+        internal bool TryReadParallel(IReadOnlyList<StockBaselineFile> files, Action<int, Stream> consume, CancellationToken ct) =>
+            original is not null && owner.TryReadPinnedFiles(original, files, consume, ct);
 
         internal Dictionary<string, string>? ReadBootConfig()
         {

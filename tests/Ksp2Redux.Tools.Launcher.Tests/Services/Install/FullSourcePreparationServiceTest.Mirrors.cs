@@ -8,9 +8,10 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
-    private static Fixture PublicRecipe(PatchDownloadSource source, string channel = CHANNEL)
+    private static Fixture PublicRecipe(PatchDownloadSource source, string channel = CHANNEL, Fixture? fixture = null)
     {
-        Fixture fixture = Create();
+        fixture ??= Create();
+        fixture.SuppliedFeed = null;
         fixture.Config.Feeds = [new LauncherConfig().Feeds.Single(feed => feed.Filename == $"manifest-{channel}.json")];
         fixture.FeedChannel = channel;
         fixture.Config.PatchDownloadSource = source;

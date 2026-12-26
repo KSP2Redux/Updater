@@ -606,9 +606,14 @@ public partial class InstallTransactionEngineTest
     [TestCase(false, "windows-candidate-1:inherit")]
     [TestCase(false, "windows-candidate-1:release-probe")]
     [TestCase(false, "install-1:publish")]
+    [TestCase(true, null, true)]
+    [TestCase(true, "windows-candidate-1:write", true)]
+    [TestCase(true, "install-1:publish", true)]
+    [TestCase(true, "install-1:release-stage", true)]
     [Platform("Win")]
     [SupportedOSPlatform("windows")]
-    public void WindowsOwnedNewFile_UsesDirectRenameOnlyWithMatchingInheritance(bool differentAcl, string? interruption)
+    public void WindowsOwnedNewFile_UsesDirectRenameOnlyWithMatchingInheritance(bool differentAcl, string? interruption,
+        bool directPublication = false)
     {
         var (fs, originalPlan, root, expectedSecurity) = WindowsSecurityFixture();
         string active = fs.Path.Combine(originalPlan.InstallRoot, "new.bin");
@@ -616,7 +621,7 @@ public partial class InstallTransactionEngineTest
         var plan = new InstallTransactionPlan(originalPlan.TransactionId, originalPlan.InstallRoot,
             originalPlan.SourceRoot, fs.Path.Combine(root, "owned-work"), originalPlan.Current, originalPlan.Target,
             originalPlan.Stock, originalPlan.Archive, useChangedFileStaging: true, useMovedFileUndo: true,
-            useOwnedSourceStaging: true);
+            useOwnedSourceStaging: true, useDirectPublication: directPublication);
         try
         {
             if (differentAcl)

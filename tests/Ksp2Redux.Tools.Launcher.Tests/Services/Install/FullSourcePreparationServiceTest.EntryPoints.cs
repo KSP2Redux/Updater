@@ -191,16 +191,29 @@ public partial class FullSourcePreparationServiceTest
 
         using var output = new StringWriter();
         var services = Services(fixture);
-        InvalidDataException? failure;
+        string error;
         if (explicitCli)
         {
             var context = new CliContext(services, new CliOutput(output, isJson: true));
-            failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await new FullSourceCommand().RunWithContextAsync(
-                context, new FullSourceSettings
-                {
-                    Operation = repair ? "repair" : "apply", Release = RELEASE_ID, Channel = CHANNEL,
-                    Install = fixture.Entry.Id.ToString()
-                }));
+            var settings = new FullSourceSettings
+            {
+                Operation = repair ? "repair" : "apply", Release = RELEASE_ID, Channel = CHANNEL,
+                Install = fixture.Entry.Id.ToString()
+            };
+            if (repair)
+            {
+                var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    new FullSourceCommand().RunWithContextAsync(context, settings));
+                error = failure.Message;
+            }
+            else
+            {
+                int exit = await new FullSourceCommand().RunWithContextAsync(context, settings);
+                Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
+                using var result = System.Text.Json.JsonDocument.Parse(output.ToString());
+                error = result.RootElement.GetProperty("error").GetString()!;
+                Assert.That(error, Does.Contain(WEM).And.Contain(fixture.Install).And.Contain("Steam"));
+            }
         }
         else
         {
@@ -209,11 +222,12 @@ public partial class FullSourcePreparationServiceTest
                 FullSourceReleaseId = RELEASE_ID, FullSourceVersion = VERSION, FullSourceChannel = CHANNEL,
                 FullSourceFeed = fixture.Config.Feeds.Single().SnapshotAuthority(), IsFullSourceRepair = repair
             };
-            failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await services.GetRequiredService<IInstallPlanService>()
+            var failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await services.GetRequiredService<IInstallPlanService>()
                 .ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+            error = failure.Message;
         }
 
-        Assert.That(failure!.Message, Does.Contain(repair ? "requires independently verified stock and ownership" : "complete trusted original stock"));
+        Assert.That(error, Does.Contain(repair ? "requires independently verified stock and ownership" : "Verify the original game"));
         Assert.That(fixture.Requests, Is.Empty, "Initial stock verification must precede any artifact request.");
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "uninstall.zip")), Is.False);

@@ -8,34 +8,6 @@ public partial class FullSourcePreparationService
 {
     private const string TRASH_FOLDER = "trash";
 
-    internal async Task DiscardPreparedStageAsync(string root, StockBaselineManifest manifest, CancellationToken ct)
-    {
-        await _gate.WaitAsync(ct);
-        try
-        {
-            using var lease = Lease();
-            TryDiscardPreparationTree(root, "stages", manifest);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    private void TryDiscardPreparationTree(string root, string folder, StockBaselineManifest manifest)
-    {
-        try
-        {
-            RequireCacheChild(root, folder);
-            if (_fs.Directory.Exists(root) && FullSourceInstallationService.HasExactSourceLayout(_fs, root, manifest, CancellationToken.None))
-                Discard(root, folder);
-        }
-        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
-        {
-            // An unverifiable or busy cache remains available for inspection.
-        }
-    }
-
     // Previous launchers kept a full normalized tree. Retire only independently
     // verified files, even if a damaged sibling made the tree unusable.
     internal async Task RetireCachedInputsAsync(StockBaselineManifest contract,

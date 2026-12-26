@@ -36,7 +36,14 @@ public sealed class InstallCleanupQueue(ILogService log)
                 }
                 catch (Exception failure)
                 {
-                    log.Error($"Payload cleanup for installation {installationId} did not finish. Recovery evidence was retained.", failure);
+                    try
+                    {
+                        log.Error($"Payload cleanup for installation {installationId} did not finish. Recovery evidence was retained.", failure);
+                    }
+                    catch (Exception)
+                    {
+                        // A broken log must not fault the queue. Later jobs already own open files.
+                    }
                 }
             });
             _pending[installationId] = _tail;

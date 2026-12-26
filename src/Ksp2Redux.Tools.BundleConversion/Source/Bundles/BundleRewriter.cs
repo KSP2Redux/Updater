@@ -1,3 +1,4 @@
+using System.Buffers;
 using AssetsTools.NET;
 using LZ4ps;
 
@@ -124,7 +125,7 @@ internal static class BundleRewriter
     /// <param name="entries">The directory entries, with streams holding their contents.</param>
     /// <param name="compress">True for LZ4HC blocks, false to store every block uncompressed.</param>
     /// <param name="useK4os">True for standalone pinned HC6 encoding, false for legacy AssetsTools encoding.</param>
-    /// <param name="workers">Worker count from one to 64, or zero to use at most 32 logical cores.</param>
+    /// <param name="workers">Maximum pending HC6 blocks from one to 64, or zero for the automatic limit.</param>
     // Laid out the way Unity writes bundles: header, block list at the front padded to 16 bytes,
     // then 128 KiB blocks. The block list itself is stored uncompressed so its size is known before
     // the data is written, which lets it be patched in place afterwards instead of buffering the data.
@@ -195,67 +196,12 @@ internal static class BundleRewriter
             throw new InvalidOperationException("The bundle data offset does not match the header layout.");
         }
 
-        // Read shared source streams serially. Only independent block encoding runs in parallel.
-        int concurrency = workers > 0 ? workers : Math.Min(Environment.ProcessorCount, 32);
+        // Keep another block ready per core while a slower block holds up ordered writes.
+        int cores = Environment.ProcessorCount;
+        int concurrency = workers > 0 ? workers : cores == 1 ? 1 : Math.Min(cores * 2, 64);
         if (concurrency < 1 || concurrency > 64)
             throw new ArgumentOutOfRangeException(nameof(workers));
-        var pending = new Queue<(byte[] Bytes, AssetBundleBlockInfo Block)>();
-        void FlushBlocks()
-        {
-            var batch = pending.ToArray();
-            var encoded = new byte[batch.Length][];
-            using (RecipePerformance.Measure("hc6-batch-encode-wall"))
-            Parallel.For(0, batch.Length, new ParallelOptions { MaxDegreeOfParallelism = concurrency },
-                index => encoded[index] = Encode(batch[index].Bytes, batch[index].Bytes.Length, useK4os));
-            for (int index = 0; index < batch.Length; index++)
-            {
-                WriteEncoded(output, batch[index].Bytes, batch[index].Bytes.Length, batch[index].Block, encoded[index]);
-            }
-            pending.Clear();
-        }
-        void Emit(byte[] bytes, int length, AssetBundleBlockInfo block)
-        {
-            if (!compress || !useK4os)
-            {
-                WriteBlock(output, bytes, length, block, compress);
-                return;
-            }
-            var copy = new byte[length];
-            Buffer.BlockCopy(bytes, 0, copy, 0, length);
-            pending.Enqueue((copy, block));
-            if (pending.Count == concurrency * 2)
-                FlushBlocks();
-        }
-        var buffer = new byte[BLOCK_SIZE];
-        var filled = 0;
-        var blockIndex = 0;
-        foreach (var entry in entries)
-        {
-            var content = entry.Value;
-            content.Position = 0;
-            int read;
-            while ((read = content.Read(buffer, filled, BLOCK_SIZE - filled)) > 0)
-            {
-                filled += read;
-                if (filled == BLOCK_SIZE)
-                {
-                    Emit(buffer, filled, blocks[blockIndex++]);
-                    filled = 0;
-                }
-            }
-        }
-
-        if (filled > 0)
-        {
-            Emit(buffer, filled, blocks[blockIndex++]);
-        }
-
-        FlushBlocks();
-
-        if (blockIndex != blockCount)
-        {
-            throw new InvalidOperationException($"Wrote {blockIndex} blocks, expected {blockCount}.");
-        }
+        WriteBlocks(output, entries, blocks, compress, useK4os, concurrency);
 
         header.FileStreamHeader.TotalFileSize = output.Position;
         var rewrittenInfo = Serialize(info);
@@ -276,36 +222,129 @@ internal static class BundleRewriter
         output.Flush();
     }
 
-    private static void WriteBlock(Stream output, byte[] buffer, int length, AssetBundleBlockInfo block, bool compress)
+    private static void WriteBlocks(Stream output, IReadOnlyList<KeyValuePair<AssetBundleDirectoryInfo, Stream>> entries,
+        AssetBundleBlockInfo[] blocks, bool compress, bool useK4os, int concurrency)
     {
-        var compressed = compress ? Encode(buffer, length, false) : [];
-        WriteEncoded(output, buffer, length, block, compressed);
-    }
+        // Only the caller touches the shared streams. Each HC6 worker owns a pair of buffers
+        // until the caller consumes its result in order and reuses the slot.
+        int window = compress && useK4os ? Math.Min(concurrency, blocks.Length) : 0;
+        var slots = new (byte[] Raw, byte[] Encoded, int Length, Task<int>? Size)[window];
+        int pending = 0;
+        int written = 0;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(BLOCK_SIZE);
 
-    private static byte[] Encode(byte[] bytes, int length, bool useK4os)
-    {
-        if (!useK4os)
-            return LZ4Codec.Encode32HC(bytes, 0, length);
+        void WriteNext()
+        {
+            ref var slot = ref slots[written % window];
+            int size;
+            using (RecipePerformance.Measure("hc6-ordered-wait"))
+                size = slot.Size!.GetAwaiter().GetResult();
+            slot.Size = null;
+            WriteEncoded(output, slot.Raw, slot.Length, blocks[written++], slot.Encoded, size);
+            pending--;
+        }
+
+        void Emit(int length)
+        {
+            if (written + pending >= blocks.Length)
+                throw new InvalidDataException("The input exceeds the declared bundle block count.");
+            if (!compress || !useK4os)
+            {
+                byte[] bytes = compress ? LZ4Codec.Encode32HC(buffer, 0, length) : Array.Empty<byte>();
+                WriteEncoded(output, buffer, length, blocks[written++], bytes, bytes.Length);
+                return;
+            }
 #if UNITY_EDITOR
-        throw new NotSupportedException("HC6 publication requires the standalone .NET tools.");
+            throw new NotSupportedException("HC6 publication requires the standalone .NET tools.");
 #else
-        var result = new byte[K4os.Compression.LZ4.LZ4Codec.MaximumOutputSize(length)];
-        int size = K4os.Compression.LZ4.LZ4Codec.Encode(bytes, 0, length, result, 0, result.Length,
-            K4os.Compression.LZ4.LZ4Level.L06_HC);
-        if (size <= 0)
-            throw new InvalidDataException("HC6 block encoding failed.");
-        Array.Resize(ref result, size);
-        return result;
+            if (pending == window)
+                WriteNext();
+            ref var slot = ref slots[(written + pending) % window];
+            int capacity = K4os.Compression.LZ4.LZ4Codec.MaximumOutputSize(length);
+            byte[] encoded = slot.Encoded ??= ArrayPool<byte>.Shared.Rent(capacity);
+            if (window == 1)
+            {
+                int size = EncodeHc6(buffer, length, encoded, capacity);
+                WriteEncoded(output, buffer, length, blocks[written++], encoded, size);
+                return;
+            }
+
+            // Swap in a free read buffer instead of copying the entire block. Task.Run uses
+            // the default scheduler even if the caller occupies a limited scheduler's only slot.
+            byte[] raw = buffer;
+            buffer = slot.Raw ?? ArrayPool<byte>.Shared.Rent(BLOCK_SIZE);
+            slot.Raw = raw;
+            slot.Length = length;
+            slot.Size = Task.Run(() => EncodeHc6(raw, length, encoded, capacity));
+            pending++;
 #endif
+        }
+
+        try
+        {
+            int filled = 0;
+            foreach (var entry in entries)
+            {
+                Stream content = entry.Value;
+                content.Position = 0;
+                int read;
+                while ((read = content.Read(buffer, filled, BLOCK_SIZE - filled)) > 0)
+                {
+                    filled += read;
+                    if (filled == BLOCK_SIZE)
+                    {
+                        Emit(filled);
+                        filled = 0;
+                    }
+                }
+            }
+            if (filled > 0)
+                Emit(filled);
+            while (pending > 0)
+            {
+                WriteNext();
+            }
+            if (written != blocks.Length)
+                throw new InvalidOperationException($"Wrote {written} blocks, expected {blocks.Length}.");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            foreach (var slot in slots)
+            {
+                try
+                {
+                    slot.Size?.GetAwaiter().GetResult();
+                }
+                catch (Exception) when (slot.Size is { IsCompleted: true })
+                {
+                    // Observe outstanding faults without masking the original read, encode or write failure.
+                }
+                if (slot.Raw is not null)
+                    ArrayPool<byte>.Shared.Return(slot.Raw);
+                if (slot.Encoded is not null)
+                    ArrayPool<byte>.Shared.Return(slot.Encoded);
+            }
+        }
     }
 
-    private static void WriteEncoded(Stream output, byte[] buffer, int length, AssetBundleBlockInfo block, byte[] compressed)
+#if !UNITY_EDITOR
+    private static int EncodeHc6(byte[] raw, int length, byte[] encoded, int capacity)
+    {
+        int size = K4os.Compression.LZ4.LZ4Codec.Encode(raw, 0, length, encoded, 0, capacity,
+            K4os.Compression.LZ4.LZ4Level.L06_HC);
+        return size > 0 ? size : throw new InvalidDataException("HC6 block encoding failed.");
+    }
+#endif
+
+    private static void WriteEncoded(Stream output, byte[] buffer, int length, AssetBundleBlockInfo block,
+        byte[] compressed, int size)
     {
         using var writeTime = RecipePerformance.Measure("bundle-output-write-io");
-        if (compressed.Length > 0 && compressed.Length < length)
+        if (size > 0 && size < length)
         {
-            output.Write(compressed, 0, compressed.Length);
-            block.CompressedSize = (uint)compressed.Length;
+            output.Write(compressed, 0, size);
+            block.CompressedSize = (uint)size;
             block.Flags = LZ4HC_BLOCK;
         }
         else

@@ -1,7 +1,8 @@
 # Original backup adoption and legacy upgrades
 
-Existing full-source catalogs retain their immutable original stock archive across
-updates, repairs and uninstall. A complete canonical uninstall.zip can also be
+Stock backup retention defaults to off for new profiles. Existing choices are preserved.
+When enabled the catalog pins the original
+stock archive across updates and repairs. A complete canonical uninstall.zip can also be
 adopted after verification against the selected publisher-pinned stock contract.
 If the recorded ZIP has been deleted, repair can rebuild it from a verified stock
 folder when backup retention is enabled. Repair preserves a ZIP that exists but
@@ -9,15 +10,36 @@ fails verification. On Linux, donor file contents must match the recorded hashes
 The launcher applies the recorded permission bits to restored files and directories
 and leaves the donor's permissions alone. A partial legacy ZIP cannot serve as a canonical archive.
 
+For large restores on Windows and Linux, up to four independent readers open
+the same verified archive handle. Each reads a contiguous range of requested
+files and checks their lengths and hashes during extraction. If independent
+readers are unavailable, extraction uses the original stream. All readers stop
+before rollback copies or cancellation cleanup start. A cancelled extraction
+checks incomplete files against the held archive even if its name changed.
+
+When restoring a ZIP on Windows, newly added files can move from the verified
+extraction directory directly into place if the owner, group, access rules and
+descriptor control match the destination's inheritance. Otherwise the launcher
+copies into the destination directory, verifies that copy and consumes the
+extracted file before the final rename. A restart can distinguish both cases
+from an unrelated file that appeared before publication.
+
 A feed-selected legacy upgrade is one install-plan job. InstallPlanService invokes
 the existing UninstallStep through IInstallPlanService, then prepares and applies
 a fresh full-source generation. FullSourceInstallationService holds its exclusive
 coordinator lease throughout uninstall, preparation and application. GUI and CLI
 use that same plan route; launch reservations fail while it holds the lease.
 
-An upgrade from a legacy release preserves the current `Redux/Config` directory.
-Legacy uninstall requires its snapshot before it reverts BundleConversion through its journal and unrecorded-edit
-scan before restoring uninstall.zip, removes legacy additions and preserves mods.
+An upgrade from a legacy release preserves the current `Redux/Config` directory,
+mod folders and BepInEx. If a live or archived loader conflicts with BepInEx,
+the upgrade stops before uninstall. After a successful upgrade, files from the
+rollback snapshot that cannot be identified as game content or a surviving
+copy are kept separately. The launcher logs the preserved folder for review.
+Legacy uninstall first checks that its snapshot covers the files it will remove.
+It reverts BundleConversion through its journal and unrecorded-edit scan, then
+restores uninstall.zip. Parking a directory or preference removes permission to
+replace that path, including its descendants. Unexpected arrivals stop cleanup.
+Only successfully extracted ZIP entries can be replaced during restoration.
 Initial preparation requires the restored installation to match the complete pinned
 stock contract before downloading the release recipe. It never downloads replacement
 stock to repair a failed legacy restoration. A handled failure restores the previous

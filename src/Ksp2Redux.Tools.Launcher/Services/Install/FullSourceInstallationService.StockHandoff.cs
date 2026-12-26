@@ -12,6 +12,7 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 public partial class FullSourceInstallationService
 {
     private const string RELEASED_STOCK_HEAD_SUFFIX = "-released-stock.json";
+    private const string REINSTALLED_HEAD_SUFFIX = "-reinstalled.json";
 
     /// <inheritdoc />
     public (long SnapshotDelta, long InstallGrowth) EstimateStockHandoff(Guid installationId, string root,
@@ -153,6 +154,8 @@ public partial class FullSourceInstallationService
     private FullSourceInstallationStatus? ResumeStockHandoffLocked(Ksp2InstallEntry entry)
     {
         Catalog? catalog = ReadCatalog(entry);
+        if (catalog is not null && TryReleaseReinstalledStockLocked(entry, catalog, CancellationToken.None))
+            return null;
         if (catalog is not { Pending: null, Release: null, LastResult: InstallTransactionResult.Committed, Archive: { } archive } ||
             Exists(archive.Path) || !Exists(ReleasedStockArchivePath(entry, catalog.Stock)))
             return null;
@@ -161,6 +164,241 @@ public partial class FullSourceInstallationService
 
         EnsureMutationAllowed(entry);
         return FinishStockHandoffLocked(entry, catalog, message => _log.Info(message.English), CancellationToken.None);
+    }
+
+    // Steam can refill an empty game folder without granting legacy patch or restore access.
+    // Keep the old head until the downloaded files satisfy the entire original contract.
+    internal async Task<bool> TryRedownloadClearedGameAsync(string root, Func<StockBaselineManifest?, Task> download, CancellationToken ct)
+    {
+        if (EntryAt(root) is not { } entry)
+            return false;
+        if (!HasCatalog(root))
+        {
+            // A profile can point to a new location after stock handoff. Only the
+            // original folder needs protection from an ordinary Steam resume.
+            if (Occupied())
+            {
+                string directory = CatalogRoot(entry);
+                if (!_fs.Directory.Exists(directory) ||
+                    !_fs.Directory.EnumerateFileSystemEntries(directory, "*" + REINSTALLED_HEAD_SUFFIX)
+                        .Concat(_fs.Directory.EnumerateFileSystemEntries(directory, "*" + RELEASED_STOCK_HEAD_SUFFIX))
+                        .Any(path => string.Equals(Read<Catalog>(path).InstallRoot, root, RootComparison)))
+                    return false;
+                throw Loc.Message("Install.StockSource.Empty").ToException(message => new IOException(message));
+            }
+            // Carry the empty-folder requirement through the network lookup. There is
+            // no active stock contract, so the downloader also keeps its legacy checks.
+            ct.ThrowIfCancellationRequested();
+            await download(null).ConfigureAwait(false);
+            return true;
+        }
+        if (_cleanup is not null)
+            await _cleanup.ForInstallation(entry.Id).WaitAsync(ct).ConfigureAwait(false);
+        using var lease = Lock(entry);
+        if (Occupied())
+            throw Loc.Message("Install.StockSource.Empty").ToException(message => new IOException(message));
+        if (!_os.IsWindows() || ReadCatalog(entry) is not { } catalog || !_fs.Directory.Exists(catalog.StorageRoot) ||
+            !CanReleaseReinstalledStock(entry, catalog, out _, clearedBySteam: true))
+            throw Loc.Message("Install.Profile.RestoreStockFirst").ToException(message => new IOException(message));
+        if (_gameProcesses.IsRunning(root))
+            throw Loc.Message("Install.Error.GameRunningOrUnknown").ToException(message => new IOException(message));
+
+        ct.ThrowIfCancellationRequested();
+        await download(Manifest(catalog.Stock)).ConfigureAwait(false);
+        if (!TryReleaseReinstalledStockLocked(entry, catalog, ct, clearedBySteam: true))
+            throw FullSourcePreparationService.StockRecoveryMessage(root, null)
+                .ToException(message => new IOException(message) { Data = { [RECOVERY_GUIDANCE] = true } });
+        return true;
+
+        bool Occupied() => Exists(root) && (!_fs.Directory.Exists(root) || _fs.Directory.EnumerateFileSystemEntries(root).Any());
+    }
+
+    private bool HasInstallationEvidence(string root) =>
+        Exists(At(root, ".redux-transaction.lock")) || Exists(At(root, ".redux-transaction.active")) ||
+        Exists(At(root, "uninstall.zip")) || Exists(At(root, StockBaselineManifest.MANIFEST_PATH));
+
+    private bool HasMissingRetainedPaths(InstallTransactionPlan plan) =>
+        HasMissingRetainedPaths(plan.InstallRoot, plan.ExistingUnownedDirectories, plan.RetainedUnownedFiles);
+
+    private bool HasMissingRetainedPaths(string root, IEnumerable<string> directories, IEnumerable<string> files) =>
+        directories.Any(path => !_fs.Directory.Exists(At(root, path))) ||
+        files.Any(path => !_fs.File.Exists(At(root, path)));
+
+    // Stock repair only observes the Redux additions still on disk. A missing
+    // file can return later without appearing in either transaction manifest.
+    private void RequireNoReappearedAdditions(Catalog catalog, StockBaselineManifest stock, InstallTransactionPlan? plan = null)
+    {
+        var stockPaths = stock.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+        foreach (StockBaselineFile file in Manifest(catalog.Ownership).Files)
+        {
+            if (!stockPaths.Contains(file.Path) && plan?.CurrentFile(file.Path) is null && Exists(At(catalog.InstallRoot, file.Path)))
+                throw ModifiedReduxFile(At(catalog.InstallRoot, file.Path));
+        }
+    }
+
+    private bool RequiresUnmarkedRecoveryCheck(InstallTransactionPlan plan, Catalog catalog, Operation operation)
+    {
+        string root = plan.InstallRoot;
+        if (HasInstallationEvidence(root))
+            return false;
+
+        // Recovery creates a persistent lock before it checks the files. A partial download
+        // must stay unmarked so the next startup can recognize the completed stock tree.
+        if (HasMissingRetainedPaths(plan))
+            throw new IOException("The installation is incomplete. Recovery evidence was preserved.");
+        if (operation.IsStockRepair)
+            RequireNoReappearedAdditions(catalog, plan.Target, plan);
+        return true;
+    }
+
+    private static bool IsCommittedStockHandoff(Catalog catalog) =>
+        catalog is { Pending: null, Release: null, LastResult: InstallTransactionResult.Committed } &&
+        (catalog.Archive is not null || catalog.BackupOmitted);
+
+    // A released ZIP can belong to an earlier generation that used the same stock contract.
+    private bool HasReinstallBlocker(Ksp2InstallEntry entry, Catalog catalog) =>
+        HasInstallationEvidence(catalog.InstallRoot) ||
+        (IsCommittedStockHandoff(catalog) && catalog.Archive is not null && Exists(ReleasedStockArchivePath(entry, catalog.Stock)));
+
+    private bool CanReleaseReinstalledStock(Ksp2InstallEntry entry, Catalog catalog, out Operation? pending, bool clearedBySteam)
+    {
+        pending = null;
+        if (HasReinstallBlocker(entry, catalog) || catalog.LegacyStored is not null)
+            return false;
+        // Waiting here could deadlock the queue on our coordinator lease. Falling through
+        // to rollback could mark a clean replacement before the old job finishes.
+        if (_cleanup?.ForInstallation(entry.Id).IsCompleted == false)
+            throw Loc.Message("Install.Cleanup.RecoveryBusy")
+                .ToException(message => new IOException(message) { Data = { [RECOVERY_GUIDANCE] = true } });
+
+        // A cleared folder may have lost its ZIP before handoff or never had one.
+        // A moved ZIP still belongs to normal handoff recovery, including its pin check.
+        if (IsCommittedStockHandoff(catalog))
+        {
+            RequireCompletedStockRestoration(entry, catalog);
+            return true;
+        }
+
+        pending = catalog.Pending is null ? null : ReadOperationContracts(entry, catalog);
+        if (catalog.Release is not null || (catalog.LastResult == InstallTransactionResult.RolledBack && catalog.Archive is not null))
+            return true;
+        // A previous first-install rollback may still remember the player's shared directories.
+        // Keep an ordinary retry on its original catalog while those paths are present.
+        bool missingAfterRollback = catalog is { Pending: null, LastResult: InstallTransactionResult.RolledBack, BackupOmitted: true } &&
+            HasMissingRetainedPaths(catalog.InstallRoot, catalog.UnownedDirectories, catalog.RetainedFiles);
+        if ((clearedBySteam || missingAfterRollback) && catalog is { ExistingBackup: null, BackupToRemove: null } &&
+            catalog.Ownership.AsSpan().SequenceEqual(OwnedManifest(Manifest(catalog.Stock), catalog.RetainedFiles.ToHashSet(StringComparer.Ordinal))))
+            return true;
+        // Before the engine starts, an archive-free install still looks like stock. Prefer
+        // ordinary rollback unless the old plan requires shared paths that disappeared.
+        return pending is not null && (pending.Archive is not null || Exists(pending.WorkRoot) ||
+            !ProtectedRootsStillConfigured(entry, pending) ||
+            (pending is { Phase: "ready", BackupOmitted: true, Release: not null } &&
+             HasMissingRetainedPaths(BuildPlan(entry, catalog, pending))));
+    }
+
+    private static byte[] OwnedManifest(StockBaselineManifest target, HashSet<string> retained) =>
+        new StockBaselineManifest(target.BaselineIdentity, target.Provenance,
+            target.Files.Where(file => !retained.Contains(file.Path)), target.Directories,
+            target.HasUnixMetadata ? target.UnixDirectoryModes : null).ToJson();
+
+    private bool TryReleaseReinstalledStockLocked(Ksp2InstallEntry entry, Catalog catalog, CancellationToken ct, bool clearedBySteam = false)
+    {
+        // A missing lock is only a reason to look for a fresh game. Verify it before detaching.
+        if (!_fs.File.Exists(entry.ExePath) || !CanReleaseReinstalledStock(entry, catalog, out var pending, clearedBySteam))
+            return false;
+
+        string root = catalog.InstallRoot;
+        var stock = Manifest(catalog.Stock);
+        var originals = stock.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+        // A pending target includes the player's retained files. They were never Redux additions.
+        originals.UnionWith(catalog.RetainedFiles);
+        var additions = Manifest(catalog.Ownership).Files.Concat(pending is null ? [] : Manifest(pending.Target).Files)
+            .Select(file => file.Path).Where(path => !originals.Contains(path)).Distinct(StringComparer.Ordinal).ToArray();
+        bool HasAdditions() => additions.Any(path => Exists(At(root, path)));
+        if (HasAdditions())
+            return false;
+        try
+        {
+            VerifyTree(root, stock, ct, managedInstall: true);
+        }
+        catch (Exception failure) when (IsManagedFileMismatch(failure))
+        {
+            // No Redux additions remain. If neither side of the pending transaction can
+            // match, preserve the original stock error instead of probing both trees again.
+            bool CannotMatch(byte[] contract) => contract.AsSpan().SequenceEqual(catalog.Stock) ||
+                Manifest(contract).Files.Any(file => !originals.Contains(file.Path));
+            if (pending is not null && CannotMatch(pending.Current) && CannotMatch(pending.Target))
+                throw FullSourcePreparationService.StockRecoveryMessage(root, failure.Data[MISMATCH_PATH] as string)
+                    .ToException(message => new IOException(message, failure) { Data = { [RECOVERY_GUIDANCE] = true } });
+            return false;
+        }
+
+        // The old journal cannot restore files into a new storefront installation.
+        EnsureMutationAllowed(entry);
+        string head = HeadPath(entry);
+        string retired = At(CatalogRoot(entry), $"{Guid.NewGuid():N}{REINSTALLED_HEAD_SUFFIX}");
+        _engine.ValidateControlledPath(retired);
+        RequirePublishedBytes(head, catalog);
+        ct.ThrowIfCancellationRequested();
+        if (HasReinstallBlocker(entry, catalog) || HasAdditions())
+            return false;
+        // Save first. A failed save must leave the old head available for another attempt
+        // instead of applying stale boot settings to a newly downloaded game on restart.
+        var profile = _configuration.Config.Ksp2Installs.Single(candidate => candidate.Id == entry.Id);
+        var previous = (profile.LastInstalledVersion, profile.BootConfigOriginals, profile.BootConfigReleaseSettings);
+        profile.LastInstalledVersion = null;
+        profile.BootConfigOriginals = [];
+        profile.BootConfigReleaseSettings = null;
+        bool saved = false;
+        try
+        {
+            saved = _configuration.TrySave();
+            if (!saved)
+                throw Loc.Message("Install.Restore.SaveStockSettingsFailed").ToException(message => new IOException(message));
+            // Saving can invoke callbacks. Check the live catalog and folder one last time.
+            RequirePublishedBytes(head, catalog);
+            if (HasReinstallBlocker(entry, catalog) || HasAdditions())
+                throw Loc.Message("Install.Update.GenerationChanged").ToException(message => new IOException(message));
+            ct.ThrowIfCancellationRequested();
+            StockArchive.PublishFile(_fs, head, retired, overwrite: false);
+        }
+        catch
+        {
+            if (Exists(head))
+            {
+                (profile.LastInstalledVersion, profile.BootConfigOriginals, profile.BootConfigReleaseSettings) = previous;
+                if (saved && !_configuration.TrySave())
+                    _log.Warn(Loc.Message("Install.Restore.SaveStockSettingsFailed").English);
+            }
+            throw;
+        }
+        _log.Info($"Verified a clean reinstall of the original game at '{root}'. The previous install record is at '{retired}'.");
+        // Only the caller that detached this head can reclaim its abandoned first install.
+        // An archived head must never authorize deletion of files recreated later.
+        if (catalog is { Release: null, LastTransaction: null, Archive: null } &&
+            pending is { Phase: "ready", DirectPublication: true, BackupOmitted: true, Release: not null, IsRepair: false } &&
+            pending.Current.AsSpan().SequenceEqual(catalog.Stock))
+        {
+            try
+            {
+                // The head is already archived. Cancellation can only stop cleanup now.
+                ct.ThrowIfCancellationRequested();
+                if (!ProtectedRootsStillConfigured(entry, pending))
+                {
+                    _log.Warn($"Retained files for interrupted install {pending.TransactionId:N} because another installation changed.");
+                    return true;
+                }
+                _engine.DiscardInterruptedInstallPayloads(BuildPlan(entry, catalog, pending), SourceContract(catalog, pending), ct);
+                _log.Info($"Removed temporary files from interrupted first install {pending.TransactionId:N}.");
+            }
+            catch (Exception failure) when (failure is IOException or InvalidDataException or UnauthorizedAccessException ||
+                (failure is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                _log.Warn($"Could not finish cleanup of '{pending.SourceRoot}' and '{pending.WorkRoot}'. {failure.Message}");
+            }
+        }
+        return true;
     }
 
     private FullSourceInstallationStatus FinishStockHandoffLocked(Ksp2InstallEntry entry, Catalog catalog,
@@ -347,14 +585,17 @@ public partial class FullSourceInstallationService
         return directories;
     }
 
+    private Catalog RequireReleasedStockHead(Ksp2InstallEntry entry, byte[] stock) =>
+        ReadReleasedStockHead(entry, stock)
+        ?? throw new InvalidDataException("The retained stock archive has no matching release metadata. Evidence retained.");
+
     private StockBaselineFile? TryReuseReleasedStockArchive(Ksp2InstallEntry entry, byte[] stock, CancellationToken ct)
     {
         string retainedPath = ReleasedStockArchivePath(entry, stock);
         if (!Exists(retainedPath))
             return null;
 
-        Catalog previous = ReadReleasedStockHead(entry, stock)
-            ?? throw new InvalidDataException("The retained stock archive has no matching release metadata. Evidence retained.");
+        Catalog previous = RequireReleasedStockHead(entry, stock);
         StockBaselineFile archive = previous.Archive! with { Path = _fs.Path.Combine(Root(entry), "uninstall.zip") };
         Boundary("reuse-released-stock-backup", () =>
         {

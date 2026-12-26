@@ -416,6 +416,234 @@ public partial class FullSourcePreparationServiceTest
     private static string At(IFileSystem fs, string root, string path) => fs.Path.Combine(root, path.Replace('/', fs.Path.DirectorySeparatorChar));
     private static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
+    private static (Fixture Fixture, StockBaselineManifest Target) CreatePackFixture()
+    {
+        Fixture fixture = Create();
+        fixture.Config.MaxConcurrentChunkDownloads = 2;
+        var fs = fixture.Fs;
+        string root = At(fs, fixture.Root, "pack-target");
+        var target = PutManifest(fs, root, RELEASE_ID, new Dictionary<string, byte[]>
+        {
+            [Ksp2Install.KSP2_EXE_NAME] = [1], ["a.bin"] = [2], ["b.bin"] = [3], ["both.bin"] = [2, 3], ["last.bin"] = [4]
+        });
+        string artifact = At(fs, fixture.Root, "multiple-packs");
+        var pipeline = new ReleaseRecipePipeline(fs, _ => { });
+        var publication = pipeline.Publish(root, target, [new ReleaseRecipeSourceTree(fixture.StockRoot, fixture.Stock, [])], artifact);
+        var manifest = pipeline.Inspect(artifact, publication.ArtifactSha256, publication.TargetManifestSha256);
+        // Packs 1 and 2 have identical bytes with different chunk boundaries.
+        byte[][] bodies = [[1], [2, 3], [2, 3], [4]];
+        manifest.Packs.Clear();
+        for (int i = 0; i < bodies.Length; i++)
+        {
+            Put(fs, artifact, $"pack-{i:D6}.bin", bodies[i]);
+            manifest.Packs.Add(new ReleaseRecipePack(bodies[i].Length, Digest(bodies[i])));
+        }
+        void Locate(string path, int pack, int offset = 0)
+        {
+            int index = manifest.Variants.Single().Files.Single(file => file.Path == path).PayloadChunks.Single();
+            manifest.Chunks[index] = manifest.Chunks[index] with { PackIndex = pack, Offset = offset };
+        }
+        Locate(Ksp2Install.KSP2_EXE_NAME, 0);
+        Locate("a.bin", 1);
+        Locate("b.bin", 1, 1);
+        Locate("both.bin", 2);
+        Locate("last.bin", 3);
+        byte[] marker = JsonSerializer.SerializeToUtf8Bytes(manifest);
+        Put(fs, artifact, "release.json", marker);
+        fixture.Artifact = artifact;
+        fixture.Patch = pipeline.CreateFeedEntry(artifact, publication with { ArtifactSha256 = Digest(marker) }, RELEASE_ID, CHANNEL, VERSION,
+            "https://fixture.test/build/release.json", "https://fixture-backup.test/build/release.json",
+            [new FullSourceBaselineDefinition(fixture.Stock.ToJson(), [])], DateTime.UtcNow);
+        return (fixture, target);
+    }
+
+    [Test]
+    public async Task PackDownloads_RefillTheFreeSlotWhileAnotherTransferWaits()
+    {
+        var (fixture, target) = CreatePackFixture();
+        var fs = fixture.Fs;
+        string second = At(fs, fixture.Storage, $"full-source-preparation-v1/downloads/patches/{Digest([2, 3])}.patch");
+        bool secondFinished = false;
+        var third = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var progress = new List<(long Bytes, long Total)>();
+        fixture.Transport.Setup(service => service.DownloadFileAsync(It.IsAny<FeedInfo>(),
+                It.Is<string>(url => url.EndsWith(".bin")), 0, It.IsAny<CancellationToken>()))
+            .Returns(async (FeedInfo _, string url, long offset, CancellationToken ct) =>
+            {
+                if (url.EndsWith("pack-000003.bin", StringComparison.Ordinal))
+                {
+                    secondFinished = fs.File.Exists(second);
+                    third.TrySetResult();
+                }
+                if (url.EndsWith("pack-000000.bin", StringComparison.Ordinal))
+                    await third.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                return fixture.Response(url, offset);
+            });
+        var plan = await SelectedPlan(fixture);
+        var (prepared, _) = await fixture.Preparation.FetchSelectedPlanAsync(plan, fixture.Entry.Id, false, null,
+            CancellationToken.None, (bytes, total) => progress.Add((bytes, total)));
+        AssertTree(fs, prepared.SourceRoot, target);
+        Assert.That(secondFinished, Is.True, "The first pack was still blocked. Only one other transfer was allowed.");
+        fixture.Transport.Verify(service => service.DownloadFileAsync(It.IsAny<FeedInfo>(),
+            It.Is<string>(url => url.EndsWith(".bin")), 0, It.IsAny<CancellationToken>()), Times.Exactly(3));
+        Assert.That(progress.Select(item => item.Bytes), Is.Ordered);
+        Assert.That(progress[^1], Is.EqualTo((fixture.Patch.Size + 4, fixture.Patch.Size + 4)));
+    }
+
+    [TestCase("success")]
+    [TestCase("failure")]
+    [TestCase("cancel")]
+    public async Task PackDownloads_BuildPrivateFilesBeforeTheLastTransferFinishes(string outcome)
+    {
+        var (fixture, target) = CreatePackFixture();
+        fixture.Entry.KeepStockBackup = false;
+        var fs = fixture.Fs;
+        string stages = At(fs, fixture.Storage, "full-source-preparation-v1/stages");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool fail = outcome == "failure";
+        fixture.Transport.Setup(service => service.DownloadFileAsync(It.IsAny<FeedInfo>(),
+                It.Is<string>(url => url.EndsWith("pack-000003.bin")), 0, It.IsAny<CancellationToken>()))
+            .Returns(async (FeedInfo _, string url, long offset, CancellationToken ct) =>
+            {
+                started.TrySetResult();
+                await release.Task.WaitAsync(ct);
+                if (fail)
+                    throw new HttpRequestException("Missing pack", null, HttpStatusCode.NotFound);
+                return fixture.Response(url, offset);
+            });
+        var plan = await SelectedPlan(fixture);
+        async Task<FullSourcePreparedTarget> PrepareAsync(CancellationToken ct) =>
+            (await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id, false, null,
+                ct, (_, _) => { }, _ => { }, applyImmediately: true)).Target;
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var built = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var clock = new InstallProgressClock(_ => { }, sample =>
+        {
+            if (sample.Total == target.Files.Count && sample.Completed == target.Files.Count - 1 &&
+                sample.Caption.StartsWith("Building game files", StringComparison.Ordinal))
+                built.TrySetResult();
+        });
+        using var context = clock.Enter();
+        Task<FullSourcePreparedTarget> preparation = PrepareAsync(stop.Token);
+        try
+        {
+            // The blocked pack supplies last.bin. Wait for the preceding files to finish writing.
+            await Task.WhenAny(Task.WhenAll(started.Task, built.Task), preparation).WaitAsync(TimeSpan.FromSeconds(8), stop.Token);
+            if (preparation.IsCompleted)
+                await preparation;
+            string both = fs.Directory.EnumerateFiles(stages, "both.bin", SearchOption.AllDirectories).Single();
+            Assert.That(fs.File.ReadAllBytes(both), Is.EqualTo(new byte[] { 2, 3 }));
+            AssertTree(fs, fixture.Install, fixture.Stock);
+            Assert.That(fs.Directory.EnumerateFiles(stages, "last.bin", SearchOption.AllDirectories), Is.Empty);
+        }
+        finally
+        {
+            if (outcome == "cancel")
+                await stop.CancelAsync();
+            release.TrySetResult();
+        }
+        if (outcome == "failure")
+            await Assert.ThrowsAsync<PatchDownloadException>(async () => await preparation);
+        if (outcome == "cancel")
+            await Assert.CatchAsync<OperationCanceledException>(async () => await preparation);
+        if (outcome != "success")
+        {
+            AssertTree(fs, fixture.Install, fixture.Stock);
+            Assert.That(fs.Directory.EnumerateFileSystemEntries(stages), Is.Empty);
+            fail = false;
+            preparation = PrepareAsync(CancellationToken.None);
+        }
+        var prepared = await preparation;
+        try
+        {
+            AssertTree(fs, prepared.SourceRoot, target);
+        }
+        finally
+        {
+            await fixture.Preparation.ReleaseStageAsync(prepared);
+        }
+    }
+
+    [Test]
+    public async Task PackDownloads_CancelDuringPrivateWriteRetiresOnlyTheOwnedFiles()
+    {
+        var (fixture, target) = CreatePackFixture();
+        fixture.Entry.KeepStockBackup = false;
+        var fs = (MockFileSystem)fixture.Fs;
+        string stages = At(fs, fixture.Storage, "full-source-preparation-v1/stages");
+        var plan = await SelectedPlan(fixture);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        bool opened = false;
+        bool startedNext = false;
+        async Task<FullSourcePreparedTarget> PrepareAsync(CancellationToken ct) =>
+            (await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id, false, null,
+                ct, (_, _) => { }, _ => { }, applyImmediately: true)).Target;
+
+        using (fs.Intercept.Creating(FileSystemTypes.File, _ =>
+        {
+            opened = true;
+            stop.Cancel();
+        }, "a.bin"))
+        using (fs.Intercept.Creating(FileSystemTypes.File, _ => startedNext = true, "b.bin"))
+            await Assert.CatchAsync<OperationCanceledException>(async () => await PrepareAsync(stop.Token));
+
+        Assert.That(opened, Is.True);
+        Assert.That(startedNext, Is.False);
+        AssertTree(fs, fixture.Install, fixture.Stock);
+        Assert.That(fs.Directory.EnumerateFileSystemEntries(stages), Is.Empty);
+        var retry = await PrepareAsync(CancellationToken.None);
+        try
+        {
+            AssertTree(fs, retry.SourceRoot, target);
+        }
+        finally
+        {
+            await fixture.Preparation.ReleaseStageAsync(retry);
+        }
+    }
+
+    [Test]
+    public async Task PackDownloads_FailureCancelsTheOtherTransferBeforeRetry()
+    {
+        var (fixture, target) = CreatePackFixture();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool fail = true;
+        bool canceled = false;
+        fixture.Transport.Setup(service => service.DownloadFileAsync(It.IsAny<FeedInfo>(),
+                It.Is<string>(url => url.EndsWith(".bin")), 0, It.IsAny<CancellationToken>()))
+            .Returns(async (FeedInfo _, string url, long offset, CancellationToken ct) =>
+            {
+                if (fail && url.EndsWith("pack-000000.bin", StringComparison.Ordinal))
+                {
+                    started.TrySetResult();
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                    }
+                    finally
+                    {
+                        canceled = ct.IsCancellationRequested;
+                    }
+                }
+                if (fail && url.EndsWith("pack-000001.bin", StringComparison.Ordinal))
+                {
+                    await started.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    throw new HttpRequestException("Missing pack", null, HttpStatusCode.NotFound);
+                }
+                return fixture.Response(url, offset);
+            });
+        var plan = await SelectedPlan(fixture);
+        await Assert.ThrowsAsync<PatchDownloadException>(async () => await fixture.Preparation.FetchSelectedPlanAsync(
+            plan, fixture.Entry.Id, false, null, CancellationToken.None));
+        Assert.That(canceled, Is.True);
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+        fail = false;
+        var (prepared, _) = await fixture.Preparation.FetchSelectedPlanAsync(plan, fixture.Entry.Id, false, null, CancellationToken.None);
+        AssertTree(fixture.Fs, prepared.SourceRoot, target);
+    }
+
     /// <summary>The install log distinguishes local preparation from pack downloads and reconstruction.</summary>
     [Test]
     public async Task FreshInstallReportsLocalPreparationBetweenManifestAndPacks()
@@ -1160,6 +1388,22 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fixture.Fs.File.ReadAllBytes(At(fixture.Fs, fixture.Install, "uninstall.zip")), Is.EqualTo(partial));
     }
 
+    [Test]
+    public async Task StockMatching_ReportsDamageAgainstTheMatchingStorefront()
+    {
+        Fixture fixture = Create();
+        var other = new StockBaselineManifest("other-storefront", fixture.Stock.Provenance,
+            fixture.Stock.Files.Select(file => file.Path == Ksp2Install.KSP2_EXE_NAME
+                ? file with { Sha256 = Digest("other executable"u8.ToArray()) } : file),
+            fixture.Stock.Directories);
+        fixture.Patch.FullSource!.Baselines.Insert(0, new(other.ToJson(), []));
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, WEM));
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            fixture.Preparation.FetchStockAsync(fixture.Entry.Id, CancellationToken.None));
+        Assert.That(failure!.Message, Does.Contain(WEM).And.Not.Contain(Ksp2Install.KSP2_EXE_NAME));
+        Assert.That(fixture.Requests, Is.Empty);
+    }
+
     /// <summary>
     /// A stock installation matches with any boot.config or none, and any other changed file still fails.
     /// </summary>
@@ -1183,6 +1427,7 @@ public partial class FullSourcePreparationServiceTest
         var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, CancellationToken.None));
         Assert.That(failure!.Data.Contains("FullSourceStockMismatch"), Is.True);
+        Assert.That(failure.Message, Does.Contain(WEM).And.Contain(fixture.Install));
     }
 
     /// <summary>

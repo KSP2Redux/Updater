@@ -66,6 +66,11 @@ public class StockBaselineManifest
     /// </summary>
     public long TotalBytes { get; }
 
+    /// <summary>Project the same files and directories onto a portable byte contract.</summary>
+    internal StockBaselineManifest WithoutUnixPermissions() => HasUnixMetadata
+        ? new StockBaselineManifest(BaselineIdentity, Provenance, Files.Select(file => file with { UnixMode = null }), Directories)
+        : this;
+
     /// <summary>
     /// Gets the boot.config entry that parsing dropped, or null when the parsed contract did not list one.
     /// </summary>

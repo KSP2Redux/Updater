@@ -16,7 +16,7 @@ public partial class FullSourceInstallationService
         string PlanSha256, byte[] Source, bool EngineStorageWasAbsent);
     private record PreparingSourceRetirement(int FormatVersion, string OperationSha256, string SourceSha256);
     private record PendingPayloadRetirement(InstallTransactionPlan Plan, InstallTransactionResult Result,
-        StockBaselineManifest Source, string AuthorityDigest, bool EngineStorageWasAbsent);
+        StockBaselineManifest Source, string AuthorityDigest, bool EngineStorageWasAbsent, bool GenerationJustVerified);
 
     private bool CanRetirePayloads => _os.IsWindows() || (_os.IsNativeUnix() && _fs is RealFileSystem);
 
@@ -90,18 +90,19 @@ public partial class FullSourceInstallationService
     }
 
     private bool RetireCompletedPayloadsLocked(Ksp2InstallEntry entry, CancellationToken ct, bool generationJustVerified = false,
-        Action<LogMessage>? progress = null)
+        Action<LogMessage>? progress = null, bool retainDamagedAdditions = false, InstallTransactionEngine.ReadPins? removalPins = null)
     {
         Catalog? catalog = ReadCatalog(entry);
         PendingPayloadRetirement? pending = PreparePayloadRetirementLocked(entry, catalog, ct, generationJustVerified);
+        bool retired = false;
         if (pending is not null)
         {
             EnsureMutationAllowed(entry);
-            CompletePayloadRetirement(pending, ct, progress);
+            retired = CompletePayloadRetirement(pending, ct, progress, retainDamagedAdditions, removalPins);
         }
         if (catalog is not null)
             RetirePreparingSourcesLocked(entry, catalog, ct);
-        return pending is not null;
+        return retired;
     }
 
     private PendingPayloadRetirement? PreparePayloadRetirementLocked(Ksp2InstallEntry entry, CancellationToken ct,
@@ -212,7 +213,8 @@ public partial class FullSourceInstallationService
             plan = new InstallTransactionPlan(id, Root(entry), operation.SourceRoot, operation.WorkRoot,
                 Manifest(operation.Current), target, Manifest(catalog.Stock), operation.Archive,
                 retainedFiles, unownedDirectories, operation.ProtectedRoots, operation.ChangedFileStaging,
-                operation.StockArchiveSource, operation.MovedFileUndo, operation.OwnedSourceStaging, operation.BackupOmitted);
+                operation.StockArchiveSource, operation.MovedFileUndo, operation.OwnedSourceStaging, operation.BackupOmitted,
+                operation.DirectPublication);
         }
         if (Digest(planBytes) != operation.PlanDigest)
             throw new InvalidDataException("Terminal plan differs from the independently saved operation pin.");
@@ -250,6 +252,7 @@ public partial class FullSourceInstallationService
         }
         var authority = new RetirementAuthority(1, headBytes,
             Digest(JsonSerializer.SerializeToUtf8Bytes(operation, JSON_OPTIONS)), plan.GetDigest(), source.ToJson(), storageWasAbsent);
+        bool fresh = generationJustVerified && persisted is null;
         if (persisted is null)
             Write(receipt, authority, "retirement-authority");
         persisted = Read<RetirementAuthority>(receipt);
@@ -257,7 +260,7 @@ public partial class FullSourceInstallationService
                 .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(authority, JSON_OPTIONS)))
             throw new InvalidDataException("Retirement authority conflicts with its published head. Evidence retained.");
         return new PendingPayloadRetirement(plan, result, source,
-            Digest(JsonSerializer.SerializeToUtf8Bytes(authority, JSON_OPTIONS)), storageWasAbsent);
+            Digest(JsonSerializer.SerializeToUtf8Bytes(authority, JSON_OPTIONS)), storageWasAbsent, fresh);
     }
 
     private void RetirePreparingSourcesLocked(Ksp2InstallEntry entry, Catalog catalog, CancellationToken ct)
@@ -315,12 +318,12 @@ public partial class FullSourceInstallationService
             if (Digest(operation.Target) != release.ManifestSha256)
                 throw new InvalidDataException("The retained source has no matching release contract.");
         }
-        else if (!operation.BackupOmitted || operation.Archive is not null || operation.IsRepair ||
-                 operation.SparseSourceStaging || operation.OwnedSourceStaging || !operation.Target.AsSpan().SequenceEqual(catalog.Stock))
+        else if (!operation.IsExternalStockRestore || !operation.Target.AsSpan().SequenceEqual(catalog.Stock))
         {
             // An external restore stages the complete original game from the recorded stock contract.
             return;
         }
+        ValidateStaging(operation);
         StockBaselineManifest contract;
         try
         {
@@ -340,7 +343,8 @@ public partial class FullSourceInstallationService
         _log.Info($"Retired an unused preparation source for transaction {id:N}.");
     }
 
-    private void CompletePayloadRetirement(PendingPayloadRetirement pending, CancellationToken ct, Action<LogMessage>? progress = null)
+    private bool CompletePayloadRetirement(PendingPayloadRetirement pending, CancellationToken ct,
+        Action<LogMessage>? progress = null, bool retainDamagedAdditions = false, InstallTransactionEngine.ReadPins? removalPins = null)
     {
         if (_cleanup is not null)
         {
@@ -352,11 +356,17 @@ public partial class FullSourceInstallationService
             }
         }
         // The published archive was verified against stock. The engine holds those exact bytes during deletion.
-        _engine.RetireTerminalPayloads(pending.Plan, pending.Result, pending.Source,
+        if (!_engine.TryRetireTerminalPayloads(pending.Plan, pending.Result, pending.Source,
             pending.AuthorityDigest, ct, pending.EngineStorageWasAbsent,
-            progress is null ? null : text => progress(InstallProgressLocalization.KnownMessage(text)));
+            progress is null ? null : text => progress(InstallProgressLocalization.KnownMessage(text)), retainDamagedAdditions,
+            pending.GenerationJustVerified, removalPins))
+        {
+            _log.Warn($"Verified rollback of {pending.Plan.TransactionId}. Retained the transaction because a private addition changed in '{pending.Plan.SourceRoot}'.");
+            return false;
+        }
         progress?.Invoke(Loc.Message("Install.Cleanup.Complete"));
         _log.Info($"Verified terminal payload retirement for transaction {pending.Plan.TransactionId}.");
+        return true;
     }
 
     private static string[] ReadPlanPaths(JsonElement root, string property)

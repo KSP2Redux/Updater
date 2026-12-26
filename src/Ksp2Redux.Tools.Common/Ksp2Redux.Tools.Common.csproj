@@ -28,6 +28,7 @@
     <ItemGroup>
         <ProjectReference Include="..\Ksp2Redux.Tools.BundleConversion\Ksp2Redux.Tools.BundleConversion.csproj" />
         <InternalsVisibleTo Include="Ksp2Redux.Tools.Launcher" />
+        <InternalsVisibleTo Include="Ksp2Redux.Tools.Launcher.Tests" />
     </ItemGroup>
 
 </Project>

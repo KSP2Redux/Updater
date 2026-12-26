@@ -72,6 +72,14 @@ public partial class FullSourceInstallationServiceTest
             Convert.ToHexString(SHA256.HashData(target.ToJson())), "fixture:explicit-native-linux-authority");
         var prepared = new FullSourcePreparedTarget(identity, target, source);
         var baseline = new FullSourceStockPreparation(stock, original, stock, [], [], entry.Id, identity);
+        // A bad private input should never instruct the player to change directory permissions.
+        string privateFolder = fs.Path.Combine(source, "Redux");
+        StockArchive.ApplyUnixPermissions(fs, privateFolder, 448);
+        var invalidInput = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Coordinator().ApplyAsync(entry.Id, prepared, baseline, false, _ => { }, CancellationToken.None));
+        Assert.That(invalidInput!.Data.Contains(FullSourceInstallationService.RECOVERY_GUIDANCE), Is.False);
+        Assert.That(Coordinator().HasCatalog(game), Is.False);
+        StockArchive.ApplyUnixPermissions(fs, privateFolder, target.UnixDirectoryModes["Redux"]);
         await Coordinator((step, after) =>
         {
             if (step != "engine-apply" || !after)

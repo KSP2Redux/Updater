@@ -11,12 +11,11 @@ public partial class FullSourcePreparationService
 {
     private async Task<(StockBaselineManifest Target, PreparedStockArchive? Archive)> ReconstructWithBackupAsync(
         string stage, (string SourceRoot, StockBaselineManifest Stock)? backup,
-        Func<CancellationToken, StockBaselineManifest> reconstruct, Action<bool> reportStart, Action<LogMessage>? progress,
+        Func<CancellationToken, Task<StockBaselineManifest>> reconstruct, Action<LogMessage>? progress,
         CancellationToken ct)
     {
-        reportStart(backup.HasValue);
         if (backup is not { } source)
-            return (await Task.Run(() => reconstruct(ct), ct), null);
+            return (await reconstruct(ct), null);
 
         using var timing = RecipePerformance.Measure("install-overlapped-backup-and-reconstruction");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -24,7 +23,7 @@ public partial class FullSourcePreparationService
         string archivePath = stage + ".zip";
         _paths.ValidateControlledPath(archivePath);
         var archive = new StockArchive(_fs, _zip, availableSpace: _space.GetAvailableFreeSpace, compressEntries: _os.IsWindows());
-        var targetTask = Task.Run(() => reconstruct(token), token);
+        var targetTask = reconstruct(token);
         var archiveTask = Task.Run(async () =>
         {
             using var background = InstallProgressClock.EnterBackground();
@@ -36,9 +35,9 @@ public partial class FullSourcePreparationService
         try
         {
             Task first = await Task.WhenAny(targetTask, archiveTask);
-            if (!first.IsCompletedSuccessfully)
-                await stop.CancelAsync();
-            if (first == archiveTask && archiveTask.IsCompletedSuccessfully && !targetTask.IsCompleted)
+            // Preserve the original failure, including whether a failed download can switch mirrors.
+            await first;
+            if (first == archiveTask && !targetTask.IsCompleted)
                 progress?.Invoke(Loc.Message("Install.Preparation.BackupVerifiedBuildingFiles"));
             await Task.WhenAll(targetTask, archiveTask);
             ct.ThrowIfCancellationRequested();
@@ -54,12 +53,15 @@ public partial class FullSourcePreparationService
             }
             catch (Exception) { }
             if (archiveTask.IsCompletedSuccessfully)
-            {
-                try { await DiscardPreparedArchiveAsync(stage, archiveTask.Result); }
-                catch (Exception cleanupFailure) { failure.Data["PreparedArchiveCleanupFailure"] = cleanupFailure; }
-            }
+                await DiscardFailedArchiveAsync(stage, archiveTask.Result, failure);
             throw;
         }
+    }
+
+    private async Task DiscardFailedArchiveAsync(string stage, PreparedStockArchive archive, Exception failure)
+    {
+        try { await DiscardPreparedArchiveAsync(stage, archive); }
+        catch (Exception cleanupFailure) { failure.Data["PreparedArchiveCleanupFailure"] = cleanupFailure; }
     }
 
     private (string SourceRoot, StockBaselineManifest Stock)? SelectParallelBackup(string stage, long stageBytes,
@@ -93,7 +95,7 @@ public partial class FullSourcePreparationService
 
     internal void ValidatePreparedArchivePath(string stage, PreparedStockArchive archive)
     {
-        RequireCacheChild(stage, "stages");
+        RequireStage(stage);
         if (archive.Pin.Path != stage + ".zip")
             throw new InvalidDataException("The recovery ZIP is outside its prepared release stage.");
         _paths.ValidateControlledPath(archive.Pin.Path);

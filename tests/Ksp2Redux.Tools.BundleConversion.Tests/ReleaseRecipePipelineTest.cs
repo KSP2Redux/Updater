@@ -67,6 +67,28 @@ public class ReleaseRecipePipelineTest
         Assert.That(_fileSystem.File.ReadAllBytes(BASELINE + @"\old.bin"), Is.EqualTo(old));
     }
 
+    /// <summary>Adjacent literals from different outputs share a read, even after a backwards seek.</summary>
+    [Test]
+    public void AdjacentLiteralChunksReuseBufferedPackReads()
+    {
+        var baseline = WriteContract(BASELINE, ("old.bin", [0]));
+        var entries = Enumerable.Range(1, 32)
+            .Select(i => (Path: $"{i:D2}.bin", Bytes: Enumerable.Repeat((byte)i, 2048).ToArray())).ToList();
+        entries.Add(("repeat.bin", entries[1].Bytes));
+        var target = WriteContract(TARGET, entries.ToArray());
+        var release = Publish(target, baseline);
+        var manifest = ReadManifest();
+        Assert.That(manifest.Packs, Has.Count.EqualTo(1));
+        Assert.That(manifest.Chunks, Has.Count.EqualTo(entries.Count - 1));
+        var streams = _fileSystem.Statistics.FileStream;
+        int Reads() => streams[ARTIFACT + @"\pack-000000.bin"].Methods.Count(call => call.Name == "Read");
+        int before = Reads();
+        Prepare(release, baseline);
+        Assert.That(Reads() - before, Is.Positive.And.LessThan(entries.Count / 2));
+        foreach (var file in entries)
+            Assert.That(_fileSystem.File.ReadAllBytes(STAGE + @"\" + file.Path), Is.EqualTo(file.Bytes));
+    }
+
     /// <summary>
     /// Store incompressible chunks raw, split packs at their bound and stage across pack boundaries.
     /// </summary>

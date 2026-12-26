@@ -24,15 +24,20 @@ public partial class FullSourceInstallationService
         return completed;
     }
 
-    private string RequireStockFolder(Ksp2InstallEntry entry, Catalog catalog, CancellationToken ct)
+    private string RequireStockFolder(Ksp2InstallEntry entry, Catalog catalog, CancellationToken ct,
+        (string Path, StockBaselineManifest Stock)? verifiedSource = null)
     {
         StockBaselineManifest stock = Manifest(catalog.Stock);
         string install = Root(entry);
         try
         {
-            if (entry.StockSourceFolder is { } folder && !Overlaps(folder, install) && _fs.Directory.Exists(folder))
+            // Cleanup may retire old temporary copies before staging the selected original.
+            if (entry.StockSourceFolder is { } folder && _fs.Directory.Exists(folder) && !Overlaps(folder, install) &&
+                !Overlaps(folder, StorageRoot(entry)) && !Overlaps(folder, CatalogRoot(entry)))
             {
-                VerifyTree(folder, stock, ct, externalStock: true);
+                // Archive creation hashes every input as it is added, including after a long preparation.
+                if (verifiedSource is not { } prior || prior.Path != folder || !prior.Stock.ToJson().AsSpan().SequenceEqual(catalog.Stock))
+                    VerifyTree(folder, stock, ct, externalStock: true);
                 return folder;
             }
         }

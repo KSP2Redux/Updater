@@ -106,6 +106,11 @@ public partial class SteamDownloadViewModel : ViewModelBase
             {
                 _installService.SetActiveInstall(_installService.AddInstall(exePath, "KSP2 (Steam download)").Id);
             }
+            else if (_installService.ActiveEntry?.Id == existing.Id)
+            {
+                _installService.TryLoadKsp2Install();
+                _installService.NotifyInstallChanged(existing.Id);
+            }
             else
             {
                 _installService.SetActiveInstall(existing.Id);

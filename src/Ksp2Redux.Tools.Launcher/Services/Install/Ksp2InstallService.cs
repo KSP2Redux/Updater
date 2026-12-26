@@ -318,6 +318,12 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
 
             // A refused legacy transaction can still own boot.config even when game code can be read.
             installationStateService.EnsureLaunchAllowed(root);
+            // Recovery can detach a clean reinstall after startup cached the old Redux release.
+            if (ksp2.HasManagedCatalog && fullSource?.HasCatalog(root) == false)
+            {
+                TryLoadKsp2Install();
+                return;
+            }
             if (ksp2.Distribution == Distribution.Redux)
                 bootConfig.Apply(entry);
             else if (entry.BootConfigOriginals.Count != 0 || entry.BootConfigReleaseSettings is not null)
