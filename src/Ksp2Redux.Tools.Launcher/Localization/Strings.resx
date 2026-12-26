@@ -137,6 +137,10 @@ https://ksp2redux.org</value>
     <value>INSTALL</value>
     <comment>Label of the big button that installs a version. Write it in capital letters. The button has room for about 8 characters, a longer word is shrunk until it is hard to read, so use a short word or an abbreviation.</comment>
   </data>
+  <data name="Sidebar.DowngradeButton" xml:space="preserve">
+    <value>DOWNGRADE</value>
+    <comment>Main button for installing an older version. Use capital letters.</comment>
+  </data>
   <data name="Sidebar.UpdateButton" xml:space="preserve">
     <value>UPDATE</value>
     <comment>Label of the big button that updates the installed version. Write it in capital letters. The button has room for about 8 characters, a longer word is shrunk until it is hard to read, so use a short word or an abbreviation.</comment>
@@ -1130,6 +1134,16 @@ If this install includes KSP2.app, you can turn on Launch natively in Settings. 
   <data name="Home.StopGame.Title" xml:space="preserve">
     <value>Stop KSP2</value>
     <comment>Title of the Yes/No box that asks whether to stop the running game.</comment>
+  </data>
+  <data name="Home.Downgrade.Title" xml:space="preserve">
+    <value>Downgrade Redux?</value>
+    <comment>Confirmation before installing an older version.</comment>
+  </data>
+  <data name="Home.Downgrade.Message" xml:space="preserve">
+    <value>Downgrade from {0} to {1}?
+
+The older version may fail to load newer saves or erase progress when you save again. Back up your campaigns before continuing.</value>
+    <comment>{0} is the installed version and {1} is the selected older version.</comment>
   </data>
   <data name="Home.StopGame.Message" xml:space="preserve">
     <value>Stop the game? Anything unsaved is lost.</value>

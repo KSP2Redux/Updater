@@ -25,11 +25,15 @@ public class VersionSelectionTest
     [TestCase("stable", null, "0.2.8.5.103184", true, "v0.2.8.5.103184")]
     [TestCase("beta", "26w41a", "0.2.8.5.103184", false, "26w41a")]
     [TestCase("beta", null, "0.2.8.5.103184", false, "v0.2.8.5.103184-snapshot")]
-    [TestCase("stable", null, "0.2.9.0.104880", false, "v0.2.8.5.103184-snapshot")]
+    [TestCase("stable", null, "0.2.8.4.999999", false, "v0.2.8.5.103184-snapshot")]
+    [TestCase("stable", null, "0.2.8.5.99999", false, "v0.2.8.5.103184-snapshot")]
+    [TestCase("stable", null, "0.2.8.5.103185", false, "v0.2.8.5.103184-snapshot", OtherChannel)]
+    [TestCase("stable", null, "0.2.9.0.1", false, "v0.2.8.5.103184-snapshot", OtherChannel)]
+    [TestCase("stable", null, "0.2.9.0.1", false, "v0.2.8.5.103184-snapshot", DefaultChannel, true)]
     [TestCase(null, null, "0.2.8.5.103184", false, "v0.2.8.5.103184-snapshot")]
     public void InstalledVersion_UsesMatchingPublishedMetadata(
         string? publishedChannel, string? label, string publishedVersion, bool publishToBothChannels,
-        string expectedDisplay)
+        string expectedDisplay, string expectedChannel = DefaultChannel, bool alreadySwitched = false)
     {
         TestAppBuilder.OperatingSystemService.Setup(o => o.IsLinux()).Returns(false);
         TestHelpers.MockKsp2StockSteamInstall();
@@ -68,7 +72,9 @@ public class VersionSelectionTest
             });
 
         // Feed order must not make a promoted build keep its snapshot suffix.
-        TestAppBuilder.ServiceProvider.GetRequiredService<ILauncherConfigService>().Config.Feeds.Reverse();
+        var config = TestAppBuilder.ServiceProvider.GetRequiredService<ILauncherConfigService>().Config;
+        config.AutoSwitchedToStable = alreadySwitched;
+        config.Feeds.Reverse();
         var window = new MainWindow
         {
             DataContext = TestAppBuilder.ServiceProvider.GetRequiredService<MainWindowViewModel>()
@@ -84,9 +90,8 @@ public class VersionSelectionTest
             .Single(version => version.Channel == "installed");
         var installService = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>();
 
-        if (publishedChannel == OtherChannel)
-            Assert.That(installService.ActiveEntry!.ReleaseChannel, Is.EqualTo(DefaultChannel),
-                "Discovering stable builds should not move an existing snapshot installation to another channel.");
+        Assert.That(installService.ActiveEntry!.ReleaseChannel, Is.EqualTo(expectedChannel));
+        Assert.That(config.AutoSwitchedToStable, Is.EqualTo(alreadySwitched || expectedChannel == OtherChannel));
 
         Assert.Multiple(() =>
         {
@@ -131,7 +136,7 @@ public class VersionSelectionTest
             {
                 Channel = f.Filename.Split('-', '.')[1],
                 GeneratedAt = new DateTime(2020, 1, 4),
-                Patches = [],
+                Patches = [patch],
                 SchemaVersion = 1
             });
 
@@ -161,7 +166,9 @@ public class VersionSelectionTest
         // Simulate a settings-page change to the active install (e.g. toggling "disable graphics jobs"),
         // which fires ActiveInstallChanged - this used to silently reset the version dropdown.
         var ksp2InstallService = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>();
-        var activeEntryId = ksp2InstallService.ActiveEntry!.Id;
+        Assert.That(ksp2InstallService.ActiveEntry!.ReleaseChannel, Is.EqualTo(DefaultChannel),
+            "A stock installation should keep its selected channel when Stable is available.");
+        var activeEntryId = ksp2InstallService.ActiveEntry.Id;
         ksp2InstallService.UpdateInstallDisableGraphicsJobs(activeEntryId, true);
         Dispatcher.UIThread.RunJobs();
 
