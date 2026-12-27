@@ -28,17 +28,12 @@ public static class ReleaseManifestValidator
     }
 
     /// <summary>
-    /// Reject a recipe publication that could replace a legacy launcher feed.
+    /// The feed schema whose Omni entries name a hosted descriptor. Schema 3 feeds carry the whole descriptor inline.
     /// </summary>
-    /// <param name="path">The intended repository-relative destination.</param>
-    /// <exception cref="InvalidDataException">Thrown when the destination is not a separate recipe feed.</exception>
-    public static void RequireRecipeFeedPath(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !path.EndsWith(".v3.json", StringComparison.OrdinalIgnoreCase) ||
-            path.Split('/') is { Length: > 32 } || path.Split('/').Any(segment =>
-                string.IsNullOrWhiteSpace(segment) || segment is "." or ".." || segment.Contains('\\')))
-            throw new InvalidDataException("Full-source publication requires a separate .v3.json recipe feed. Legacy feeds cannot be rewritten.");
-    }
+    /// <remarks>
+    /// Launchers without support for it name the unsupported schema instead of misreading an Omni entry as a broken patch.
+    /// </remarks>
+    public const int OMNI_SCHEMA = 4;
 
     /// <summary>
     /// The maximum serialized size of an authenticated online release feed.
@@ -79,7 +74,7 @@ public static class ReleaseManifestValidator
 
     private static void Validate(ReleaseManifest manifest, bool hosted, bool requireUnixMetadata)
     {
-        if (manifest.SchemaVersion is < 1 or > 3)
+        if (manifest.SchemaVersion is < 1 or > OMNI_SCHEMA)
             throw new InvalidDataException(
                 $"Release manifest schema {manifest.SchemaVersion} is not supported. Update the KSP2 Redux launcher.");
 
@@ -95,15 +90,14 @@ public static class ReleaseManifestValidator
         {
             if (patch is null || patch.Requires is null)
                 throw new InvalidDataException("A release patch or its requirements are missing.");
-            if (patch.FullSource is { } descriptor)
-            {
-                if (manifest.SchemaVersion < 3 || descriptor.Channel != manifest.Channel)
-                    throw new InvalidDataException("Full-source releases require schema 3 and their containing channel.");
-                // Legacy base and delta routes may share a version. A recipe must be unambiguous
-                // by version in the picker and by release ID during repair.
-                if (!releases.Add(descriptor.ReleaseId) || !versions.Add(patch.Version))
-                    throw new InvalidDataException("The release feed repeats an Omni release ID or version.");
-            }
+            if (patch.FullSource is { } descriptor && (manifest.SchemaVersion < 3 || descriptor.Channel != manifest.Channel))
+                throw new InvalidDataException("Full-source releases require schema 3 and their containing channel.");
+            if (patch.Omni is not null && manifest.SchemaVersion < OMNI_SCHEMA)
+                throw new InvalidDataException("Hosted Omni descriptors require release manifest schema 4.");
+            // Legacy base and delta routes may share a version. A recipe must be unambiguous
+            // by version in the picker and by release ID during repair.
+            if (patch.ReleaseId is { } releaseId && (!releases.Add(releaseId) || !versions.Add(patch.Version)))
+                throw new InvalidDataException("The release feed repeats an Omni release ID or version.");
             if (manifest.SchemaVersion == 1 && patch.Chunks is not null)
                 throw new InvalidDataException("Chunked patches require release manifest schema 2.");
             ValidatePatch(patch, hosted, requireUnixMetadata);
@@ -120,6 +114,11 @@ public static class ReleaseManifestValidator
 
     private static void ValidatePatch(ReleasePatch patch, bool hosted, bool requireUnixMetadata)
     {
+        if (patch.Omni is { } reference)
+        {
+            ValidateReference(patch, reference);
+            return;
+        }
         if (patch.FullSource is { } descriptor)
         {
             ValidateFullSource(patch, descriptor, hosted, requireUnixMetadata);
@@ -178,6 +177,20 @@ public static class ReleaseManifestValidator
                version.Revision >= 0 && version.ToString() == value[..separator] &&
                uint.TryParse(value.AsSpan(separator + 1), out uint build) &&
                build.ToString(System.Globalization.CultureInfo.InvariantCulture) == value[(separator + 1)..];
+    }
+
+    private static void ValidateReference(ReleasePatch patch, FullSourceReleaseReference reference)
+    {
+        if (patch.FullSource is not null || patch.Url is not null || patch.Chunks is not null || !patch.Requires.IsBasePatch ||
+            patch.Size is <= 0 or > ReleaseRecipePipeline.MAX_MANIFEST_BYTES || !IsSha256(patch.ChecksumSha256) ||
+            !IsCanonicalGameVersion(patch.Version) ||
+            string.IsNullOrWhiteSpace(reference.ReleaseId) || reference.ReleaseId.Length > 4096 ||
+            !IsSha256(reference.TargetManifestSha256) || !IsSha256(reference.NormalizedTargetManifestSha256) ||
+            reference.DownloadBytes < patch.Size || reference.DownloadBytes > 128L * 1024 * 1024 * 1024 ||
+            reference.DescriptorSize is <= 0 or > FullSourceReleaseReference.MAX_DESCRIPTOR_BYTES || !IsSha256(reference.DescriptorSha256))
+            throw new InvalidDataException("Invalid Omni release identity or transport bounds.");
+        ValidateArtifactUrl(reference.R2DescriptorUrl, FullSourceReleaseReference.DESCRIPTOR_NAME);
+        ValidateArtifactUrl(reference.GitHubDescriptorUrl, FullSourceReleaseReference.DESCRIPTOR_NAME);
     }
 
     private static void ValidateFullSource(ReleasePatch patch, FullSourceReleaseDescriptor descriptor, bool hosted, bool requireUnixMetadata)

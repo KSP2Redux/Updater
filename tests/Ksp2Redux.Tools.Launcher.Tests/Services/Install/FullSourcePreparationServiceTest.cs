@@ -84,6 +84,9 @@ public partial class FullSourcePreparationServiceTest
         internal bool Offline;
         internal string FeedChannel = CHANNEL;
         internal ReleaseManifest? SuppliedFeed;
+        internal bool DescriptorsOffline;
+        internal readonly Dictionary<string, byte[]> Descriptors = [];
+        internal readonly List<string> DescriptorReads = [];
         internal Func<string, long, CancellationToken, HttpResponseMessage>? ResponseOverride;
         internal readonly List<(string Url, long Offset)> Requests = [];
 
@@ -136,9 +139,18 @@ public partial class FullSourcePreparationServiceTest
                         throw new HttpRequestException("Injected fixture authority is offline.");
                     // Clone each fetch so mutations cannot turn a prior local object into authority.
                     return Task.FromResult(new TrustedReleaseManifest(JsonSerializer.Deserialize<ReleaseManifest>(
-                        JsonSerializer.SerializeToUtf8Bytes(Feed()))!, AUTHORITY));
+                        JsonSerializer.SerializeToUtf8Bytes(Published()))!, AUTHORITY));
                 });
-            Transport.Setup(service => service.GetManifest(It.IsAny<FeedInfo>())).ReturnsAsync(() => Feed());
+            Transport.Setup(service => service.GetDescriptorAsync(It.IsAny<FeedInfo>(), It.IsAny<FullSourceReleaseReference>(), It.IsAny<CancellationToken>()))
+                .Returns((FeedInfo _, FullSourceReleaseReference reference, CancellationToken ct) =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (Offline || DescriptorsOffline)
+                        throw new HttpRequestException("Injected fixture descriptor is offline.");
+                    DescriptorReads.Add(reference.ReleaseId);
+                    return Task.FromResult(reference.Read(Descriptors[reference.DescriptorSha256]));
+                });
+            Transport.Setup(service => service.GetManifest(It.IsAny<FeedInfo>())).ReturnsAsync(() => Published());
             Transport.Setup(service => service.DownloadFileAsync(It.IsAny<FeedInfo>(), It.IsAny<string>(),
                     It.IsAny<long>(), It.IsAny<CancellationToken>()))
                 .Returns((FeedInfo _, string url, long offset, CancellationToken ct) =>
@@ -157,6 +169,20 @@ public partial class FullSourcePreparationServiceTest
         }
 
         internal ReleaseManifest Feed() => SuppliedFeed ?? new() { SchemaVersion = 3, Channel = FullPlayer?.Channel ?? FeedChannel, GeneratedAt = DateTime.UtcNow, Patches = [Patch] };
+
+        // Serve releases the way the uploader publishes them. A supplied feed stays as given, which covers
+        // the inline descriptors of older feeds.
+        internal ReleaseManifest Published() => SuppliedFeed ?? Feed() with { SchemaVersion = 4, Patches = [Host(Patch)] };
+
+        internal ReleasePatch Host(ReleasePatch patch)
+        {
+            if (patch.FullSource is null)
+                return patch;
+            var (entry, json) = FullSourceReleaseReference.Create(patch, "https://fixture.test/build/descriptor.json",
+                "https://fixture-backup.test/build/descriptor.json");
+            Descriptors[entry.Omni!.DescriptorSha256] = json;
+            return entry;
+        }
 
         internal FullSourceInstallationService Coordinator(Action<string, bool>? fault = null,
             Action<string, bool>? engineFault = null, IBootConfigSettingsService? bootConfig = null) => new(Fs,

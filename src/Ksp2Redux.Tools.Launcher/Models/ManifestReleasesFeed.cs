@@ -71,7 +71,7 @@ public class ManifestReleasesFeed(
     {
         if (_manifest?.Patches is null) yield break;
 
-        // Keep every route in the graph. In the picker, the recipe takes precedence over legacy duplicates.
+        // Keep every route in the graph. The picker shows each version once.
         foreach (var release in _manifest.Patches.DistinctBy(patch => patch.Version))
         {
             var version = release.ParseVersion();
@@ -105,7 +105,7 @@ public class ManifestReleasesFeed(
             return fullSource;
 
         var patchesByOutput = _manifest.Patches
-            .Where(p => !string.IsNullOrWhiteSpace(p.Version) && p.FullSource is null)
+            .Where(p => !string.IsNullOrWhiteSpace(p.Version) && p.ReleaseId is null)
             .GroupBy(p => p.Version, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
@@ -186,13 +186,15 @@ public class ManifestReleasesFeed(
     internal InstallPlan? GetFullSourcePlan(GameVersion version, bool repair)
     {
         string targetVersion = $"{version.VersionNumber}.{version.BuildNumber}";
-        var descriptor = _manifest?.Patches.SingleOrDefault(patch => patch.Version == targetVersion && patch.FullSource is not null)?.FullSource;
-        return descriptor is null ? null : new InstallPlan
+        var release = _manifest?.Patches.SingleOrDefault(patch => patch.Version == targetVersion && patch.ReleaseId is not null);
+        return release is null ? null : new InstallPlan
         {
-            FullSourceReleaseId = descriptor.ReleaseId, FullSourceChannel = CurrentChannel,
-            FullSourceVersion = targetVersion, FullSourceDownloadBytes = descriptor.DownloadBytes,
-            FullSourceFeed = feed.SnapshotAuthority(), FullSourceManifestSha256 = IdentityDigest(descriptor),
-            FullSourcePublishedManifestSha256 = descriptor.TargetManifestSha256,
+            FullSourceReleaseId = release.ReleaseId, FullSourceChannel = CurrentChannel,
+            FullSourceVersion = targetVersion,
+            FullSourceDownloadBytes = release.Omni?.DownloadBytes ?? release.FullSource!.DownloadBytes,
+            FullSourceFeed = feed.SnapshotAuthority(),
+            FullSourceManifestSha256 = release.Omni?.NormalizedTargetManifestSha256 ?? IdentityDigest(release.FullSource!),
+            FullSourcePublishedManifestSha256 = release.Omni?.TargetManifestSha256 ?? release.FullSource!.TargetManifestSha256,
             IsFullSourceRepair = repair
         };
     }

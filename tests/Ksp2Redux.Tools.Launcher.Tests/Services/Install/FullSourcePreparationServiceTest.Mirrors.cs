@@ -8,6 +8,24 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    /// <summary>
+    /// A channel can list many releases, so another release's missing file list must not block this one.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task HostedDescriptor_IsReadOnlyForTheSelectedRelease()
+    {
+        Fixture fixture = Create();
+        var selected = fixture.Host(fixture.Patch);
+        var other = selected with { Version = "2.0.0.1.199", Omni = selected.Omni! with { ReleaseId = "other", DescriptorSha256 = new string('0', 64) } };
+        fixture.SuppliedFeed = fixture.Feed() with { SchemaVersion = 4, Patches = [other, selected] };
+        var prepared = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+        await fixture.Coordinator().ApplyAsync(fixture.Entry.Id, prepared,
+            await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
+        Assert.That(fixture.DescriptorReads, Is.Not.Empty.And.All.EqualTo(RELEASE_ID));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+    }
+
     private static Fixture PublicRecipe(PatchDownloadSource source, string channel = CHANNEL, Fixture? fixture = null)
     {
         fixture ??= Create();
@@ -37,6 +55,8 @@ public partial class FullSourcePreparationServiceTest
     [TestCase(PatchDownloadSource.R2, "release.json", "beta")]
     [TestCase(PatchDownloadSource.R2, "manifest", "stable")]
     [TestCase(PatchDownloadSource.GitHub, "manifest", "beta")]
+    [TestCase(PatchDownloadSource.R2, "descriptor.json", "beta")]
+    [TestCase(PatchDownloadSource.GitHub, "descriptor.json", "stable")]
     [TestCase(PatchDownloadSource.R2, "pack-000000.bin", "stable")]
     [TestCase(PatchDownloadSource.GitHub, "release.json", "stable")]
     [TestCase(PatchDownloadSource.GitHub, "pack-000000.bin", "beta")]
@@ -47,6 +67,7 @@ public partial class FullSourcePreparationServiceTest
         InstallPlan plan = await SelectedPlan(fixture);
         Task InstallAsync() => service.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
         fixture.Offline = filename == "manifest";
+        fixture.DescriptorsOffline = filename == "descriptor.json";
         fixture.ResponseOverride = (url, offset, _) => new Uri(url).Segments.Last() == filename
             ? new HttpResponseMessage(HttpStatusCode.NotFound) : fixture.Response(url, offset);
 
@@ -56,7 +77,7 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
 
         fixture.Config.PatchDownloadSource = source.GetAlternate();
-        fixture.Offline = false;
+        fixture.Offline = fixture.DescriptorsOffline = false;
         fixture.Requests.Clear();
         fixture.ResponseOverride = null;
         var selected = fixture.Patch;
@@ -68,7 +89,7 @@ public partial class FullSourcePreparationServiceTest
         fixture.Patch = selected;
         await InstallAsync();
         string alternate = source == PatchDownloadSource.R2 ? selected.FullSource!.GitHubArtifactUrl : selected.FullSource!.R2ArtifactUrl;
-        string expectedFile = filename == "manifest" ? "release.json" : filename;
+        string expectedFile = filename is "manifest" or "descriptor.json" ? "release.json" : filename;
         Assert.That(fixture.Requests.Select(request => request.Url), Does.Contain(new Uri(new Uri(alternate), expectedFile).AbsoluteUri));
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
     }

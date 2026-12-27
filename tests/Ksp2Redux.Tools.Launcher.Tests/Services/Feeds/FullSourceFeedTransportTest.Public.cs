@@ -12,12 +12,15 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Feeds;
 
 public partial class FullSourceFeedTransportTest
 {
-    private static (ReleaseManifest Legacy, ReleaseManifest Recipes) PublicManifests(string channel)
+    private const string LEGACY_VERSION = "0.2.9.0.109473";
+
+    /// <summary>One channel document with an Omni release and the legacy base and delta patches of an older build.</summary>
+    private static (ReleaseManifest Feed, byte[] Descriptor) PublicFeed(string channel)
     {
         var published = DateTime.UnixEpoch;
         var legacy = new ReleasePatch
         {
-            Version = "0.2.9.0.109473", Label = "26w47a", Requires = new PatchRequirement(),
+            Version = LEGACY_VERSION, Label = "26w47a", Requires = new PatchRequirement(),
             Url = "https://fixture.test/base.patch", Size = 25, ChecksumSha256 = new string('1', 64),
             ReleasedAt = published
         };
@@ -29,19 +32,18 @@ public partial class FullSourceFeedTransportTest
         byte[] stock = new StockBaselineManifest("stock", "test", files).ToJson();
         byte[] target = new StockBaselineManifest("target", "test", files).ToJson();
         const string version = "0.2.9.0.110201";
-        var recipe = legacy with
+        var (omni, descriptor) = FullSourceReleaseReference.Create(legacy with
         {
             Version = version, Label = "26w50a", Url = null, ReleasedAt = published.AddDays(1),
             FullSource = new FullSourceReleaseDescriptor("omni", channel, version, target,
                 Convert.ToHexString(SHA256.HashData(target)), "https://fixture.test/release.json",
                 "https://mirror.test/release.json", [new FullSourceBaselineDefinition(stock, [])], 100)
-        };
-        var manifest = new ReleaseManifest
+        }, "https://fixture.test/descriptor.json", "https://mirror.test/descriptor.json");
+        return (new ReleaseManifest
         {
-            SchemaVersion = 2, Channel = channel, GeneratedAt = published,
-            Patches = [legacy, legacy with { Size = 3, Requires = new PatchRequirement { Version = "0.2.9.0.109196" } }]
-        };
-        return (manifest, manifest with { SchemaVersion = 3, GeneratedAt = recipe.ReleasedAt, Patches = [recipe] });
+            SchemaVersion = 4, Channel = channel, GeneratedAt = omni.ReleasedAt,
+            Patches = [omni, legacy, legacy with { Size = 3, Requires = new PatchRequirement { Version = "0.2.9.0.109196" } }]
+        }, descriptor);
     }
 
     private static HttpResponseMessage JsonFeed(ReleaseManifest manifest) =>
@@ -53,39 +55,16 @@ public partial class FullSourceFeedTransportTest
     [TestCase("stable", PatchDownloadSource.R2, false)]
     public async Task PublicChannel_MacOffersOnlyReleasesItCanInstall(string channel, PatchDownloadSource source, bool nativeAdapter)
     {
-        var (legacy, recipes) = PublicManifests(channel);
+        var (published, _) = PublicFeed(channel);
         var os = new Mock<IOperatingSystemService>();
         os.Setup(host => host.IsMacOS()).Returns(true);
         os.Setup(host => host.IsNativeMacOS()).Returns(nativeAdapter);
         var configured = new LauncherConfig().Feeds.Single(feed => feed.Filename == $"manifest-{channel}.json");
-        var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
-        var provider = Service(new Handler
-        {
-            Respond = request =>
-            {
-                string path = request.RequestUri!.AbsolutePath;
-                requests.Enqueue(path);
-                return JsonFeed(path.EndsWith(".v3.json", StringComparison.Ordinal) ? recipes : legacy);
-            }
-        }, source: source, os: os.Object);
+        var provider = Service(new Handler { Respond = _ => JsonFeed(published) }, source: source, os: os.Object);
         var feed = new ManifestReleasesFeed(provider, Mock.Of<ILogService>(), "downloads", configured);
         Assert.That(await feed.UpdateManifest(), Is.True);
-        GameVersion latest = feed.GetLatestVersion()!;
-        if (!nativeAdapter)
-        {
-            Assert.That(latest.Label, Is.EqualTo("26w47a"));
-            Assert.That(requests.Count, Is.EqualTo(1));
-            return;
-        }
-
-        GameVersion old = legacy.Patches[0].ParseVersion();
-        Assert.That(latest.Label, Is.EqualTo("26w50a"));
-        Assert.That(feed.GetPatchListToVersion(old, latest).FullSourceReleaseId, Is.EqualTo("omni"));
-        Assert.That(feed.GetFullSourcePlan(latest, repair: true)!.IsFullSourceRepair, Is.True);
-        Assert.That(feed.GetPatchListToVersion(latest, old, fromManagedInstall: true).RestoreManagedStock, Is.True);
-        var fresh = await provider.GetTrustedManifestAsync(configured, CancellationToken.None);
-        Assert.That(fresh.Authority, Does.EndWith($"/manifest-{channel}.v3.json"));
-        Assert.That(requests.Count(path => path.EndsWith(".v3.json", StringComparison.Ordinal)), Is.EqualTo(2));
+        Assert.That(feed.GetVersionsByReleaseDate().Select(version => version.Label),
+            Is.EqualTo(nativeAdapter ? new[] { "26w47a", "26w50a" } : new[] { "26w47a" }));
     }
 
     [TestCase("beta", PatchDownloadSource.R2)]
@@ -93,157 +72,136 @@ public partial class FullSourceFeedTransportTest
     [TestCase("stable", PatchDownloadSource.R2)]
     [TestCase("stable", PatchDownloadSource.GitHub)]
     [Platform("Win,Linux")]
-    public async Task PublicChannel_ListsBothFormatsAndRechecksOnlyTheRecipeAuthority(string channel, PatchDownloadSource source)
+    public async Task PublicChannel_PlansBothFormatsFromOneFile(string channel, PatchDownloadSource source)
     {
-        var (legacy, recipes) = PublicManifests(channel);
+        var (published, _) = PublicFeed(channel);
         string origin = source == PatchDownloadSource.R2 ? LauncherConfig.R2_MANIFEST_BASE_URL : LauncherConfig.GITHUB_MANIFEST_BASE_URL;
-        string originalUrl = $"{origin}/manifest-{channel}.json";
-        string recipeUrl = $"{origin}/manifest-{channel}.v3.json";
+        string url = $"{origin}/manifest-{channel}.json";
         var configured = new LauncherConfig().Feeds.Single(feed => feed.Filename == $"manifest-{channel}.json");
-        var requests = new System.Collections.Concurrent.ConcurrentQueue<string>();
-        var handler = new Handler
+        var requests = new List<string>();
+        var provider = Service(new Handler
         {
             Respond = request =>
             {
-                string url = request.RequestUri!.AbsoluteUri;
-                requests.Enqueue(url);
+                requests.Add(request.RequestUri!.AbsoluteUri);
                 Assert.That(request.Headers.Authorization, Is.Null);
-                if (url == originalUrl) return JsonFeed(legacy);
-                Assert.That(url, Is.EqualTo(recipeUrl));
-                return JsonFeed(recipes);
+                return JsonFeed(published);
             }
-        };
-        var provider = Service(handler, source: source);
+        }, source: source);
         var feed = new ManifestReleasesFeed(provider, Mock.Of<ILogService>(), "downloads", configured);
         Assert.That(await feed.UpdateManifest(), Is.True, feed.LastUpdateException?.Message);
-        Assert.That(feed.GetAllVersions().Select(v => v.Label), Is.EquivalentTo(new[] { "26w47a", "26w50a" }));
-        GameVersion old = legacy.Patches[0].ParseVersion();
+        GameVersion old = published.Patches[1].ParseVersion();
         GameVersion latest = feed.GetLatestVersion()!;
         Assert.That(latest.Label, Is.EqualTo("26w50a"));
         InstallPlan upgrade = feed.GetPatchListToVersion(old, latest);
         Assert.That(upgrade.FullSourceReleaseId, Is.EqualTo("omni"));
+        Assert.That(upgrade.FullSourceDownloadBytes, Is.EqualTo(100));
+        Assert.That(upgrade.FullSourceManifestSha256, Is.EqualTo(published.Patches[0].Omni!.NormalizedTargetManifestSha256));
         Assert.That(upgrade.FullSourceFeed!.HasSameAuthority(configured), Is.True);
         Assert.That(feed.GetFullSourcePlan(latest, repair: true)!.IsFullSourceRepair, Is.True);
         var downgrade = feed.GetPatchListToVersion(latest, old, fromManagedInstall: true);
         Assert.That(downgrade.RestoreManagedStock, Is.True);
         Assert.That(downgrade.DownloadRequests.Single().Patch.Size, Is.EqualTo(25));
-        var earlier = legacy.Patches[0].ParseVersion();
+        var earlier = published.Patches[1].ParseVersion();
         earlier.BuildNumber = "109196";
         var delta = feed.GetPatchListToVersion(earlier, old);
         Assert.That(delta.DownloadRequests.Single().Patch.Size, Is.EqualTo(3));
 
-        recipes.Patches.Clear();
+        published.Patches.Clear();
         var fresh = await provider.GetTrustedManifestAsync(configured, CancellationToken.None);
-        Assert.That(fresh.Authority, Is.EqualTo($"online-https:{recipeUrl}"));
+        Assert.That(fresh.Authority, Is.EqualTo($"online-https:{url}"));
         Assert.That(fresh.Manifest.Patches, Is.Empty);
-        Assert.That(requests, Is.EquivalentTo(new[] { originalUrl, recipeUrl, recipeUrl }));
-        Assert.That(configured.GetManifestUrl(source), Is.EqualTo(originalUrl));
-    }
-
-    [Test]
-    [Platform("Win,Linux")]
-    public async Task PublicChannel_RecipeWinsForSameBuildAndMalformedRefreshPreservesTheWorkingList()
-    {
-        var (legacy, recipes) = PublicManifests("beta");
-        var original = legacy.Patches[0];
-        var recipe = recipes.Patches.Single();
-        legacy.Patches.Insert(0, original with { Version = recipe.Version, Label = "duplicate" });
-        var handler = new Handler
-        {
-            Respond = request => JsonFeed(request.RequestUri!.AbsolutePath.EndsWith(".v3.json", StringComparison.Ordinal)
-                ? recipes : legacy)
-        };
-        var configured = new LauncherConfig().Feeds.Single(feed => feed.Filename == "manifest-beta.json");
-        var feed = new ManifestReleasesFeed(Service(handler), Mock.Of<ILogService>(), "downloads", configured);
-        Assert.That(await feed.UpdateManifest(), Is.True);
-        Assert.That(feed.GetVersionsByReleaseDate().Select(v => v.Label), Is.EqualTo(new[] { original.Label, recipe.Label }));
-        Assert.That(feed.GetFullSourcePlan(feed.GetLatestVersion()!)?.FullSourceReleaseId, Is.EqualTo("omni"));
-
-        legacy.Patches.Add(original with { Version = "incomplete" });
-        Assert.That(await feed.UpdateManifest(), Is.False);
-        Assert.That(feed.GetLatestVersion()?.Label, Is.EqualTo(recipe.Label));
+        Assert.That(requests, Is.EqualTo(new[] { url, url }));
     }
 
     [TestCase("missing")]
     [TestCase("server error")]
     [TestCase("wrong channel")]
-    [TestCase("wrong schema")]
+    [TestCase("newer schema")]
+    [TestCase("invalid legacy build")]
     [TestCase("invalid build")]
     [TestCase("duplicate release")]
     [TestCase("duplicate version")]
-    [TestCase("legacy in recipes")]
     [Platform("Win,Linux")]
-    public async Task PublicChannel_OnlyAnUnpublishedRecipeListFallsBackToLegacy(string scenario)
+    public async Task PublicChannel_InvalidRefreshKeepsTheWorkingList(string scenario)
     {
-        var (legacy, recipes) = PublicManifests("beta");
-        var recipe = recipes.Patches.Single();
-        var handler = new Handler
-        {
-            Respond = request =>
-            {
-                if (!request.RequestUri!.AbsolutePath.EndsWith(".v3.json", StringComparison.Ordinal))
-                    return JsonFeed(legacy);
-                return scenario switch
-                {
-                    "missing" => new HttpResponseMessage(HttpStatusCode.NotFound),
-                    "server error" => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
-                    "wrong channel" => JsonFeed(recipes with { Channel = "stable", Patches = [] }),
-                    "wrong schema" => JsonFeed(legacy),
-                    "invalid build" => JsonFeed(recipes with { Patches = [recipe with
-                    {
-                        Version = "1.0.0.0.-0", FullSource = recipe.FullSource! with { Version = "1.0.0.0.-0" }
-                    }] }),
-                    "duplicate release" => JsonFeed(recipes with { Patches = [recipe, recipe with
-                    {
-                        Version = "1.0.0.0.1", FullSource = recipe.FullSource! with { Version = "1.0.0.0.1" }
-                    }] }),
-                    "duplicate version" => JsonFeed(recipes with { Patches = [recipe, recipe with
-                    {
-                        FullSource = recipe.FullSource! with { ReleaseId = "other" }
-                    }] }),
-                    _ => JsonFeed(recipes with { Patches = [legacy.Patches[0]] })
-                };
-            }
-        };
-        var provider = Service(handler);
+        var (published, _) = PublicFeed("beta");
+        var omni = published.Patches[0];
+        ReleaseManifest With(ReleasePatch extra) => published with { Patches = [.. published.Patches, extra] };
+        HttpResponseMessage current = JsonFeed(published);
+        var provider = Service(new Handler { Respond = _ => current });
         var configured = new LauncherConfig().Feeds.Single(feed => feed.Filename == "manifest-beta.json");
         var feed = new ManifestReleasesFeed(provider, Mock.Of<ILogService>(), "downloads", configured);
-        Assert.That(await feed.UpdateManifest(), Is.EqualTo(scenario == "missing"));
-        if (scenario == "missing")
-            Assert.That(feed.GetLatestVersion()!.Label, Is.EqualTo("26w47a"));
-        else
-            Assert.That(feed.GetAllVersions(), Is.Empty);
+        Assert.That(await feed.UpdateManifest(), Is.True);
+
+        HttpResponseMessage Broken() => scenario switch
+        {
+            "missing" => new HttpResponseMessage(HttpStatusCode.NotFound),
+            "server error" => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+            "wrong channel" => JsonFeed(published with { Channel = "stable" }),
+            "newer schema" => JsonFeed(published with { SchemaVersion = 5 }),
+            "invalid legacy build" => JsonFeed(With(published.Patches[1] with { Version = "incomplete" })),
+            "invalid build" => JsonFeed(With(omni with { Version = "1.0.0.0.-0", Omni = omni.Omni! with { ReleaseId = "other" } })),
+            "duplicate release" => JsonFeed(With(omni with { Version = "1.0.0.0.1" })),
+            _ => JsonFeed(With(omni with { Omni = omni.Omni! with { ReleaseId = "other" } }))
+        };
+        current = Broken();
+        Assert.That(await feed.UpdateManifest(), Is.False);
+        Assert.That(feed.GetFullSourcePlan(feed.GetLatestVersion()!)?.FullSourceReleaseId, Is.EqualTo("omni"));
+        current = Broken();
         Assert.That(async () => await provider.GetTrustedManifestAsync(configured, CancellationToken.None), Throws.Exception);
     }
 
-    [TestCase("duplicate version")]
-    [TestCase("duplicate release")]
-    [TestCase("noncanonical")]
-    public async Task CustomMirror_BadRecipeCannotReplaceTheLastUsableFeed(string problem)
+    [TestCase(PatchDownloadSource.R2, "https://fixture.test/descriptor.json")]
+    [TestCase(PatchDownloadSource.GitHub, "https://mirror.test/descriptor.json")]
+    public async Task HostedDescriptor_IsReadOnceFromTheSelectedMirrorAndVerified(PatchDownloadSource source, string url)
     {
-        var (_, recipes) = PublicManifests("beta");
-        var original = recipes.Patches.Single();
-        var configured = new FeedInfo { R2ManifestUrl = "https://custom.test/recipes.json" };
-        var handler = new Handler { Respond = _ => JsonFeed(recipes) };
-        var feed = new ManifestReleasesFeed(Service(handler), Mock.Of<ILogService>(), "downloads", configured);
-        Assert.That(await feed.UpdateManifest(), Is.True);
-
-        string newVersion = problem switch
+        var (published, json) = PublicFeed("beta");
+        var reference = published.Patches[0].Omni!;
+        byte[] body = [.. json];
+        body[^2] ^= 1;
+        var requests = new List<string>();
+        var provider = Service(new Handler
         {
-            "duplicate version" => original.Version,
-            "noncanonical" => "0.2.09.0.110202",
-            _ => "0.2.9.0.110202"
-        };
-        recipes.Patches.Add(original with
-        {
-            Version = newVersion, ReleasedAt = original.ReleasedAt.AddDays(1),
-            FullSource = original.FullSource! with
+            Respond = request =>
             {
-                Version = newVersion, ReleaseId = problem == "duplicate release" ? original.FullSource!.ReleaseId : "next"
+                requests.Add(request.RequestUri!.AbsoluteUri);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) };
+            }
+        }, source: source);
+        Assert.That(async () => await provider.GetDescriptorAsync(new FeedInfo(), reference, CancellationToken.None), Throws.Exception);
+
+        body = json;
+        var first = await provider.GetDescriptorAsync(new FeedInfo(), reference, CancellationToken.None);
+        Assert.That(first.ReleaseId, Is.EqualTo("omni"));
+        Assert.That(await provider.GetDescriptorAsync(new FeedInfo(), reference with { }, CancellationToken.None), Is.SameAs(first));
+        Assert.That(requests, Is.EqualTo(new[] { url, url }));
+
+        // The feed decides what a descriptor must be, so a changed entry never reuses the last one.
+        Assert.That(async () => await provider.GetDescriptorAsync(new FeedInfo(), reference with { ReleaseId = "other" }, CancellationToken.None),
+            Throws.TypeOf<InvalidDataException>());
+        Assert.That(requests, Has.Count.EqualTo(3));
+    }
+
+    [Test]
+    public async Task HostedDescriptor_InAPrivateRepositoryUsesItsToken()
+    {
+        var (published, json) = PublicFeed("internal");
+        const string release = "https://github.com/fixture/authority/releases/download/recipe-v1/descriptor.json";
+        var reference = published.Patches[0].Omni! with { R2DescriptorUrl = release, GitHubDescriptorUrl = release };
+        const string asset = "https://api.github.com/repos/fixture/authority/releases/assets/1";
+        var provider = Service(new Handler
+        {
+            Respond = request =>
+            {
+                Assert.That(request.Headers.Authorization?.Parameter, Is.EqualTo(LoopbackReleaseServer.TEST_TOKEN));
+                byte[] body = request.RequestUri!.AbsoluteUri == asset ? json
+                    : JsonSerializer.SerializeToUtf8Bytes(new { assets = new[] { new { name = "descriptor.json", url = asset } } });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) };
             }
         });
-        Assert.That(await feed.UpdateManifest(), Is.False);
-        Assert.That(feed.GetFullSourcePlan(feed.GetLatestVersion()!)?.FullSourceReleaseId, Is.EqualTo(original.FullSource!.ReleaseId));
+        var descriptor = await provider.GetDescriptorAsync(LoopbackFeed(), reference, CancellationToken.None);
+        Assert.That(descriptor.ReleaseId, Is.EqualTo("omni"));
     }
 
     [TestCase(null, false)]
@@ -264,7 +222,7 @@ public partial class FullSourceFeedTransportTest
     [Test]
     public async Task CustomMirror_DoesNotProbeAnUnconfiguredSibling()
     {
-        var (legacy, _) = PublicManifests("beta");
+        var (published, _) = PublicFeed("beta");
         var configured = new LauncherConfig().Feeds.Single(feed => feed.Filename == "manifest-beta.json");
         configured.R2ManifestUrl = "https://custom.test/manifest-beta.json";
         var handler = new Handler
@@ -272,11 +230,11 @@ public partial class FullSourceFeedTransportTest
             Respond = request =>
             {
                 Assert.That(request.RequestUri!.AbsoluteUri, Is.EqualTo(configured.R2ManifestUrl));
-                return JsonFeed(legacy);
+                return JsonFeed(published);
             }
         };
         var provider = Service(handler);
-        Assert.That((await provider.GetManifest(configured))!.SchemaVersion, Is.EqualTo(2));
-        Assert.That((await provider.GetTrustedManifestAsync(configured, CancellationToken.None)).Manifest.SchemaVersion, Is.EqualTo(2));
+        Assert.That((await provider.GetManifest(configured))!.SchemaVersion, Is.EqualTo(4));
+        Assert.That((await provider.GetTrustedManifestAsync(configured, CancellationToken.None)).Manifest.SchemaVersion, Is.EqualTo(4));
     }
 }

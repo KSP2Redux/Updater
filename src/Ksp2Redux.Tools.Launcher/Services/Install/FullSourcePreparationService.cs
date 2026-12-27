@@ -41,9 +41,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     private readonly ReleaseRecipePipeline _pipeline;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    private record AuthorityRelease(FeedInfo Feed, ReleasePatch Patch, string Authority)
+    private record AuthorityRelease(FeedInfo Feed, ReleasePatch Patch, string Authority, string Channel)
     {
-        internal FullSourceReleaseDescriptor Descriptor => Patch.FullSource!;
+        // A listed release can still name its hosted descriptor. ReadDescriptorAsync reads it for a selected release.
+        internal FullSourceReleaseDescriptor Descriptor => Patch.FullSource
+            ?? throw new InvalidOperationException("The release descriptor has not been read.");
         internal IReadOnlyList<byte[]> TrustedStageManifests { get; init; } = [];
         internal RecipeArtifact? LegacyRecipe { get; init; }
         internal InstallTransactionEngine.ReadPins? VerifiedInputs { get; init; }
@@ -880,7 +882,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     public async Task<FullSourceStockPreparation> FetchStockAsync(Guid installationId, CancellationToken ct)
     {
         EnsureSupported();
-        return await PrepareStockAsync(installationId, await ReleasesAsync(ct), ct);
+        var releases = new List<AuthorityRelease>();
+        foreach (var release in await ReleasesAsync(ct))
+        {
+            releases.Add(await ReadDescriptorAsync(release, ct));
+        }
+        return await PrepareStockAsync(installationId, releases, ct);
     }
 
     /// <inheritdoc />
@@ -1143,17 +1150,41 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 throw new PatchDownloadException(source, $"Could not load the {source} release manifest.", failure);
             }
         }
-        AuthorityRelease[] matches = releases.Where(release => release.Descriptor.ReleaseId == releaseId &&
-            release.Descriptor.Channel == channel).ToArray();
+        AuthorityRelease[] matches = releases.Where(release => release.Patch.ReleaseId == releaseId &&
+            release.Channel == channel).ToArray();
         if (matches.Length == 0)
             throw Loc.Message("Install.Release.Unavailable", releaseId, ReleaseChannels.DisplayName(channel))
                 .ToException(message => new InvalidDataException(message));
         if (matches.Length != 1)
             throw new InvalidDataException("The requested release and channel do not identify one fresh configured-authority entry.");
-        return matches[0] with
+        AuthorityRelease selected = await ReadDescriptorAsync(matches[0], ct);
+        return selected with
         {
-            TrustedStageManifests = releases.Select(release => release.Descriptor.TargetManifest).ToArray()
+            // Stage cleanup is optional, so it does not download the descriptors of the other releases.
+            TrustedStageManifests = releases.Where(release => release != matches[0] && release.Patch.FullSource is not null)
+                .Append(selected).Select(release => release.Descriptor.TargetManifest).ToArray()
         };
+    }
+
+    private async Task<AuthorityRelease> ReadDescriptorAsync(AuthorityRelease release, CancellationToken ct)
+    {
+        if (release.Patch.Omni is not { } reference)
+            return release;
+        var source = _configuration.Config.PatchDownloadSource;
+        try
+        {
+            var descriptor = await _feeds.GetDescriptorAsync(release.Feed, reference, ct);
+            var patch = release.Patch with { Omni = null, FullSource = descriptor };
+            ValidateAuthority(new ReleaseManifest
+            {
+                SchemaVersion = 3, Channel = release.Channel, GeneratedAt = patch.ReleasedAt, Patches = [patch]
+            }, release.Authority);
+            return release with { Patch = patch };
+        }
+        catch (Exception failure) when (release.Feed.PublicChannel is not null && IsUnavailable(failure, ct))
+        {
+            throw new PatchDownloadException(source, $"Could not load the {source} release details.", failure);
+        }
     }
 
     private static bool IsUnavailable(Exception failure, CancellationToken ct) =>
@@ -1186,12 +1217,17 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         TrustedReleaseManifest trusted = await _feeds.GetTrustedManifestAsync(feed, ct);
         if (string.IsNullOrWhiteSpace(trusted.Authority) || trusted.Authority.Length > 4096)
             throw new InvalidDataException("The configured feed returned no authority evidence.");
-        if (trusted.Authority.StartsWith("online-https:", StringComparison.Ordinal))
-            ReleaseManifestValidator.ValidateHosted(trusted.Manifest, _os.IsNativeUnix());
+        ValidateAuthority(trusted.Manifest, trusted.Authority);
+        return trusted.Manifest.Patches.Where(patch => patch.ReleaseId is not null)
+            .Select(patch => new AuthorityRelease(feed, patch, trusted.Authority, trusted.Manifest.Channel)).ToList();
+    }
+
+    private void ValidateAuthority(ReleaseManifest manifest, string authority)
+    {
+        if (authority.StartsWith("online-https:", StringComparison.Ordinal))
+            ReleaseManifestValidator.ValidateHosted(manifest, _os.IsNativeUnix());
         else
-            ReleaseManifestValidator.Validate(trusted.Manifest);
-        return trusted.Manifest.Patches.Where(patch => patch.FullSource is not null)
-            .Select(patch => new AuthorityRelease(feed, patch, trusted.Authority)).ToList();
+            ReleaseManifestValidator.Validate(manifest);
     }
 
     internal async Task<RecipeSource> SelectBaselineAsync(IReadOnlyList<FullSourceBaselineDefinition> definitions,

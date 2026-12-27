@@ -61,13 +61,6 @@ if (hasFullSource)
     tag = $"recipe-v{uploadManifest.Version}";
 bool isDeleteOnly = !isMigration && !hasFullSource && uploadManifest.Patches is not { Count: > 0 };
 bool isPublicChannel = uploadManifest.Channel is "stable" or "beta";
-bool isRecipeFeed = uploadManifest.File.EndsWith(".v3.json", StringComparison.OrdinalIgnoreCase);
-if (isRecipeFeed)
-{
-    ReleaseManifestValidator.RequireRecipeFeedPath(uploadManifest.File);
-    if (!hasFullSource && !isDeleteOnly)
-        throw new InvalidOperationException("Legacy patch assets cannot be published to a recipe feed.");
-}
 if (hasFullSource && (isMigration || uploadManifest.Patches is { Count: > 0 }))
     throw new InvalidOperationException("Upload a full-source publication separately from legacy patches and migration.");
 var fullSource = hasFullSource ? FullSourceUpload.Read(uploadManifest, manifestPath, repoOwner, repoName, tag) : null;
@@ -105,7 +98,7 @@ var github = new GitHubClient(new ProductHeaderValue("Ksp2Redux.Tools.Uploader")
 };
 // Octokit enforces separate client and request timeouts. Keep both limits aligned for large uploads.
 github.SetRequestTimeout(TimeSpan.FromSeconds(600));
-if ((hasFullSource || isRecipeFeed) && !isPublicChannel && !(await github.Repository.Get(repoOwner, repoName)).Private)
+if (hasFullSource && !isPublicChannel && !(await github.Repository.Get(repoOwner, repoName)).Private)
     throw new InvalidOperationException("Internal recipe publication requires a private repository.");
 string workingDirectory = Path.Combine(Path.GetTempPath(), $"ksp2redux-upload-{Guid.NewGuid():N}");
 Directory.CreateDirectory(workingDirectory);
@@ -117,15 +110,16 @@ try
     {
         feedFile = await GetFeedFileAsync(github, repoOwner, repoName, uploadManifest);
     }
-    catch (NotFoundException) when (fullSource is not null)
+    catch (NotFoundException) when (fullSource is not null && !isPublicChannel)
     {
+        // A public feed always exists. Creating one would hide its older releases behind a mistyped name.
         feedFile = null;
     }
     string? existingJson = feedFile?.Content;
     if (feedFile is null)
         existingJson = JsonSerializer.Serialize(new ReleaseManifest
         {
-            SchemaVersion = 3, Channel = uploadManifest.Channel!, GeneratedAt = DateTime.UtcNow, Patches = []
+            SchemaVersion = ReleaseManifestValidator.OMNI_SCHEMA, Channel = uploadManifest.Channel!, GeneratedAt = DateTime.UtcNow, Patches = []
         });
     else if (string.IsNullOrEmpty(existingJson))
     {
@@ -135,15 +129,10 @@ try
     }
     var feedJson = JsonSerializer.Deserialize<ReleaseManifest>(existingJson!)
                    ?? throw new InvalidDataException("Failed to parse the existing release manifest.");
+    ReleaseManifestValidator.Validate(feedJson);
     uploadManifest.ValidateFeedDestination(feedJson);
-    string? preparedSourceFeed = fullSource?.PrepareFeed(feedJson, uploadManifest.RetainBetaReleases, uploadManifest.File);
-    // The rolling internal feed outgrew the GitHub Contents and Blob APIs, so it travels by Git push. Check Git and
-    // the branch before any release asset is published.
-    GitFeedPublisher? gitFeed = fullSource is not null && FullSourceUpload.UsesGitFeedPublication(uploadManifest.Channel, uploadManifest.File)
-        ? new GitFeedPublisher(GitFeedPublisher.GitHubRemote(repoOwner, repoName), uploadManifest.Branch, uploadToken)
-        : null;
-    if (gitFeed is not null)
-        await gitFeed.PreflightAsync();
+    // Settle conflicts and retention before any release asset is published.
+    List<ReleasePatch> removed = fullSource?.AddTo(feedJson, uploadManifest.RetainBetaReleases) ?? [];
     var additions = new List<ReleasePatch>();
     Release? release = null;
     List<ReleaseAsset> existingAssets = [];
@@ -194,9 +183,10 @@ try
             {
                 if (!published.TryGetValue(asset.Name, out var remote))
                     throw new InvalidDataException($"Published GitHub release is missing {asset.Name}.");
-                VerifyFullSourceDownloadPath(remote, fullSource, asset);
+                VerifyFullSourceDownloadPath(remote, fullSource.GitHubPrefix, asset);
             }
         }
+        await HostInlineDescriptorsAsync(github, repoOwner, repoName, feedJson, workingDirectory);
     }
     if (isMigration)
     {
@@ -249,17 +239,15 @@ try
         });
     }
 
-    List<ReleasePatch> removed = [];
-    if (preparedSourceFeed is null)
-    {
+    if (fullSource is null)
         removed = uploadManifest.ApplyRetention(feedJson, additions);
-        feedJson.GeneratedAt = DateTime.UtcNow;
-        if (isPublicChannel || feedJson.Patches.Any(patch => patch.Chunks is not null))
-            feedJson.SchemaVersion = Math.Max(feedJson.SchemaVersion, 2);
-        ReleaseManifestValidator.Validate(feedJson);
-        preparedSourceFeed = JsonSerializer.Serialize(feedJson, new JsonSerializerOptions { WriteIndented = true });
-    }
-    string feedContent = preparedSourceFeed;
+    feedJson.GeneratedAt = DateTime.UtcNow;
+    if (feedJson.Patches.Any(patch => patch.Omni is not null))
+        feedJson.SchemaVersion = ReleaseManifestValidator.OMNI_SCHEMA;
+    else if (isPublicChannel || feedJson.Patches.Any(patch => patch.Chunks is not null))
+        feedJson.SchemaVersion = Math.Max(feedJson.SchemaVersion, 2);
+    ReleaseManifestValidator.ValidateHosted(feedJson);
+    string feedContent = JsonSerializer.Serialize(feedJson, new JsonSerializerOptions { WriteIndented = true });
 
     if (uploadManifest.StageOnly)
     {
@@ -297,18 +285,10 @@ try
         return 0;
     }
 
-    uploadManifest.ValidateFeedDestination(feedJson);
     string message = isDeleteOnly ? $"Cleanup for label {uploadManifest.Label}" : $"Update for release {uploadManifest.Version}";
     string feedCommit;
-    if (gitFeed is not null)
+    if (feedFile is null)
     {
-        ReleaseManifestValidator.RequireRecipeFeedPath(uploadManifest.File);
-        feedCommit = await gitFeed.PublishAsync(uploadManifest.File, new UTF8Encoding(false).GetBytes(feedContent),
-            feedFile?.Sha, message);
-    }
-    else if (feedFile is null)
-    {
-        ReleaseManifestValidator.RequireRecipeFeedPath(uploadManifest.File);
         var created = await github.Repository.Content.CreateFile(repoOwner, repoName, uploadManifest.File,
             new CreateFileRequest(message, feedContent, uploadManifest.Branch));
         feedCommit = created.Commit.Sha;
@@ -346,6 +326,10 @@ try
                 .Where(key => key is not null && !activeKeys.Contains(key))
                 .Select(key => key!);
             await r2.DeleteObjectsAsync(retiredKeys, CancellationToken.None);
+            foreach (var retired in removed.Where(patch => patch.ReleaseId is not null))
+            {
+                await r2.DeletePrefixAsync(FullSourceUpload.GetR2Prefix("beta", retired), CancellationToken.None);
+            }
         }
         await r2.ReportUsageAsync(CancellationToken.None);
     }
@@ -384,7 +368,7 @@ static async Task UploadFullSourceAsync(GitHubClient github, Release release, Li
     foreach (var asset in publication.Assets)
     {
         if (existing.TryGetValue(asset.Name, out var remote))
-            await VerifyFullSourceAssetAsync(github, remote, publication, asset, release.Draft);
+            await VerifyFullSourceAssetAsync(github, remote, publication.GitHubPrefix, asset, release.Draft);
     }
     foreach (var asset in publication.Assets)
     {
@@ -394,17 +378,36 @@ static async Task UploadFullSourceAsync(GitHubClient github, Release release, Li
         if (existing.ContainsKey(asset.Name))
             continue;
         var uploaded = await UploadExactAssetAsync(github, release, existingAssets, asset.Path, asset.Name, asset.Size);
-        await VerifyFullSourceAssetAsync(github, uploaded, publication, asset, release.Draft);
+        await VerifyFullSourceAssetAsync(github, uploaded, publication.GitHubPrefix, asset, release.Draft);
     }
 }
 
-static async Task VerifyFullSourceAssetAsync(GitHubClient github, ReleaseAsset remote, FullSourceUpload publication,
+// Releases published before hosted descriptors carry their file lists in the feed. Host each list beside its own
+// release and keep the small entry, so the feed has one format. A rerun finds and verifies the uploaded files.
+static async Task HostInlineDescriptorsAsync(GitHubClient github, string owner, string repo, ReleaseManifest feed, string workingDirectory)
+{
+    for (int index = 0; index < feed.Patches.Count; index++)
+    {
+        if (feed.Patches[index].FullSource is null)
+            continue;
+        string directory = Path.Combine(workingDirectory, $"descriptor-{index}");
+        Directory.CreateDirectory(directory);
+        var (entry, asset, tag, prefix) = FullSourceUpload.HostInlineDescriptor(feed.Patches[index], owner, repo, directory);
+        var release = await github.Repository.Release.Get(owner, repo, tag);
+        var assets = (await github.Repository.Release.GetAllAssets(owner, repo, release.Id)).ToList();
+        var remote = await UploadExactAssetAsync(github, release, assets, asset.Path, asset.Name, asset.Size);
+        await VerifyFullSourceAssetAsync(github, remote, prefix, asset, release.Draft);
+        feed.Patches[index] = entry;
+    }
+}
+
+static async Task VerifyFullSourceAssetAsync(GitHubClient github, ReleaseAsset remote, string githubPrefix,
     FullSourceUpload.Asset local, bool draft)
 {
     if (remote.Size != local.Size || remote.Name != local.Name)
         throw new InvalidDataException($"GitHub release asset {local.Name} differs from the prepared name or length.");
     if (!draft)
-        VerifyFullSourceDownloadPath(remote, publication, local);
+        VerifyFullSourceDownloadPath(remote, githubPrefix, local);
     if (!Uri.TryCreate(remote.Url, UriKind.Absolute, out var url) || url.Scheme != "https" || url.Host != "api.github.com")
         throw new InvalidDataException("Unexpected GitHub asset metadata endpoint.");
     var response = await github.Connection.Get<FullSourceAssetIdentity>(url, null);
@@ -412,10 +415,10 @@ static async Task VerifyFullSourceAssetAsync(GitHubClient github, ReleaseAsset r
         throw new InvalidDataException($"GitHub release asset {local.Name} differs from the prepared SHA-256.");
 }
 
-static void VerifyFullSourceDownloadPath(ReleaseAsset remote, FullSourceUpload publication, FullSourceUpload.Asset local)
+static void VerifyFullSourceDownloadPath(ReleaseAsset remote, string githubPrefix, FullSourceUpload.Asset local)
 {
     if (remote.Size != local.Size ||
-        !string.Equals(remote.BrowserDownloadUrl, publication.GitHubPrefix + local.Name, StringComparison.OrdinalIgnoreCase))
+        !string.Equals(remote.BrowserDownloadUrl, githubPrefix + local.Name, StringComparison.OrdinalIgnoreCase))
         throw new InvalidDataException($"GitHub release asset {local.Name} differs from the prepared path or length.");
 }
 
@@ -447,7 +450,7 @@ static async Task<List<ReleasePatch>> MigrateLegacyPatchesAsync(
     using var http = new HttpClient();
     foreach (var patch in patches)
     {
-        if (patch.Chunks is not null || patch.FullSource is not null)
+        if (patch.Chunks is not null || patch.ReleaseId is not null)
         {
             migrated.Add(patch);
             continue;

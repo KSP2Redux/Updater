@@ -144,19 +144,23 @@ dotnet build          # build everything
 dotnet test           # run the test suite
 ```
 
-Public Omni builds use `manifest-beta.v3.json` and `manifest-stable.v3.json` on both
-mirrors. Keep the legacy feeds and their assets available for older launchers and
-explicit downgrades. A missing companion feed is expected before the first Omni
-publication. Installation and repair always recheck the selected recipe online.
+Each channel has one release feed that lists every build it offers, legacy patches and
+Omni builds together. The public feeds are `manifest-beta.json` and `manifest-stable.json`
+on both mirrors. An Omni entry is a short `omni` reference to `descriptor.json`, which is
+hosted beside the release's packs and holds its complete file lists. The entry pins the
+size and SHA-256 of that file. The launcher reads it only for the build being installed
+or repaired, and always rechecks the build against a fresh copy of the feed.
 
-The uploader publishes the private rolling `internal` feed `Manifest.Develop.v3.json` with a
-Git push over HTTPS. This supports feeds larger than the GitHub Contents API accepts.
-The uploader needs `git` on the PATH and checks it and the branch before any
-release asset is uploaded. The push is a normal fast-forward of one commit that changes
-only the feed. It fails if the feed changed since the uploader read it, and it retries on
-a moved branch so unrelated commits stay. When the feed would pass the launcher's 64 MiB
-limit, the oldest entries leave the feed, as few as needed. The entry being published is
-never removed and the entry before it goes last. Hosted release assets stay.
+The first Omni build raises a feed to schema 4. Launchers before 0.6.5.5 cannot read that
+schema and must be updated before they can list or install builds from the channel, older
+ones included. Do not publish an Omni build to a channel before that launcher is released.
+A new launcher still reads schema 3 feeds, where the file lists were inside the feed. The
+uploader moves those lists to each entry's own GitHub release the next time it publishes.
+
+Before the first Omni build on a public channel, its feed must exist and every legacy
+patch in it must use hosted chunks. The uploader refuses to continue otherwise, and also
+when another release already uses the version or the snapshot label. A public Beta
+feed keeps the newest five versions, legacy and Omni builds counted together.
 
 For Windows full-source releases, the uploader's `prepare-full-source` command accepts an
 optional `updateSources` array in its publication options. Each entry has a `root` for

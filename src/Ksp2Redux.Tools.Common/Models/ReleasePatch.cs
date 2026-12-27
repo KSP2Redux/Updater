@@ -10,6 +10,18 @@ public sealed record ReleasePatch
     [JsonPropertyName("fullSource"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FullSourceReleaseDescriptor? FullSource { get; init; }
 
+    /// <summary>
+    /// Gets the hosted descriptor of an Omni release, or null for a legacy patch or an inline descriptor.
+    /// </summary>
+    [JsonPropertyName("omni"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FullSourceReleaseReference? Omni { get; init; }
+
+    /// <summary>
+    /// Gets the release selector of an Omni release in either form, or null for a legacy patch.
+    /// </summary>
+    [JsonIgnore]
+    public string? ReleaseId => Omni?.ReleaseId ?? FullSource?.ReleaseId;
+
     [JsonPropertyName("version")]
     public required string Version { get; init; }
 

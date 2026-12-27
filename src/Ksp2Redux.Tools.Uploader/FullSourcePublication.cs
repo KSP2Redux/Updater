@@ -398,7 +398,8 @@ internal static class FullSourcePublication
         ReleaseRecipePublication publication = pipeline.PublishHosted(player, target,
             [new ReleaseRecipeSourceTree(stockRoot, recipeContract, options.Sources ?? [])], artifact, canonicalPaths: canonicalPaths);
         long stockPreparationMilliseconds = (long)Stopwatch.GetElapsedTime(stockStarted).TotalMilliseconds;
-        int assetCount = Directory.EnumerateFiles(artifact).Count();
+        // The upload adds the release descriptor to these files.
+        int assetCount = Directory.EnumerateFiles(artifact).Count() + 1;
         var updateArtifacts = new List<FullSourceUpdateArtifact>();
         var routes = new List<PublicationRoute>(updateRecipes.Count + 1);
         foreach (var (source, draft) in updateRecipes)

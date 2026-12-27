@@ -130,6 +130,27 @@ public sealed class R2Publisher : IDisposable
     }
 
     /// <summary>
+    /// Deletes every object of a retired release after its replacement manifest is public.
+    /// </summary>
+    public async Task DeletePrefixAsync(string prefix, CancellationToken ct)
+    {
+        var keys = new List<string>();
+        string? continuationToken = null;
+        do
+        {
+            var response = await _client.ListObjectsV2Async(new ListObjectsV2Request
+            {
+                BucketName = _bucket,
+                Prefix = prefix,
+                ContinuationToken = continuationToken
+            }, ct);
+            keys.AddRange((response.S3Objects ?? []).Select(item => item.Key));
+            continuationToken = response.IsTruncated == true ? response.NextContinuationToken : null;
+        } while (continuationToken is not null);
+        await DeleteObjectsAsync(keys, ct);
+    }
+
+    /// <summary>
     /// Reports the bucket object count and stored bytes.
     /// </summary>
     public async Task ReportUsageAsync(CancellationToken ct)

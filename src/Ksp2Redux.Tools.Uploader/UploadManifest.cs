@@ -63,24 +63,27 @@ public sealed record UploadManifest
     /// <exception cref="InvalidDataException">Thrown when a delta requires its own output version.</exception>
     public void ValidatePatchRequirements()
     {
-        if (!string.IsNullOrWhiteSpace(FullSourcePublication))
-            ReleaseManifestValidator.RequireRecipeFeedPath(File);
         if (Patches?.Any(patch => string.Equals(patch.PreviousVersion, Version, StringComparison.OrdinalIgnoreCase)) == true)
             throw new InvalidDataException($"Cannot publish a delta from {Version} to itself.");
     }
 
     /// <summary>
-    /// Reject incompatible destinations before release assets or feed files are changed.
+    /// Reject a public release whose version or snapshot label is taken, before release assets or feed files are changed.
     /// </summary>
+    /// <remarks>
+    /// A build reserves its label hours before it publishes, so another build can take the label in between.
+    /// </remarks>
     /// <param name="feed">The current destination document.</param>
-    /// <exception cref="InvalidDataException">Thrown when a legacy path would receive schema three or a recipe path contains legacy routes.</exception>
+    /// <exception cref="InvalidDataException">Thrown when another release has the label or an Omni release has the version.</exception>
     public void ValidateFeedDestination(ReleaseManifest feed)
     {
-        bool recipePath = File.EndsWith(".v3.json", StringComparison.OrdinalIgnoreCase);
-        if (feed.SchemaVersion >= 3 || recipePath)
-            ReleaseManifestValidator.RequireRecipeFeedPath(File);
-        if (recipePath && (feed.SchemaVersion != 3 || feed.Patches.Any(patch => patch.FullSource is null)))
-            throw new InvalidDataException("A recipe feed must remain schema three and cannot contain legacy patches.");
+        if (Channel is not ("stable" or "beta") || (Patches is not { Count: > 0 } && string.IsNullOrWhiteSpace(FullSourcePublication)))
+            return;
+        if (!string.IsNullOrWhiteSpace(Label) && feed.Patches.FirstOrDefault(patch => patch.Version != Version &&
+                string.Equals(patch.Label, Label, StringComparison.OrdinalIgnoreCase)) is { } taken)
+            throw new InvalidDataException($"Build {taken.Version} is already published as {Label}. Build this release again to reserve a free label.");
+        if (Patches is { Count: > 0 } && feed.Patches.Any(patch => patch.Version == Version && patch.ReleaseId is not null))
+            throw new InvalidDataException($"Legacy patches cannot replace the published Omni release {Version}.");
     }
 
     /// <summary>
@@ -98,15 +101,7 @@ public sealed record UploadManifest
             feed.Patches = additions.Concat(feed.Patches.Except(removed)).ToList();
             if (Channel == "beta")
             {
-                var retainedVersions = feed.Patches
-                    .GroupBy(patch => patch.Version, StringComparer.OrdinalIgnoreCase)
-                    .OrderByDescending(group => group.Max(patch => patch.ReleasedAt))
-                    .Take(Math.Max(1, RetainBetaReleases))
-                    .Select(group => group.Key)
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var rotated = feed.Patches.Where(patch => !retainedVersions.Contains(patch.Version)).ToList();
-                removed.AddRange(rotated);
-                feed.Patches = feed.Patches.Where(patch => retainedVersions.Contains(patch.Version)).ToList();
+                removed.AddRange(FullSourceUpload.RetainBetaVersions(feed, RetainBetaReleases));
             }
             return removed;
         }
