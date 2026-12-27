@@ -58,10 +58,13 @@ public partial class HomeTabViewModel : ViewModelBase
         Launch,
         Install,
         Update,
+        Downgrade,
         Cancel
     }
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDowngrade))]
     public partial MainButtonState MainButtonShown { get; set; }
+    public bool IsDowngrade => MainButtonShown == MainButtonState.Downgrade;
 
     [ObservableProperty]
     public partial bool MainButtonEnabled { get; set; }
@@ -762,7 +765,8 @@ public partial class HomeTabViewModel : ViewModelBase
         else
         {
             MainButtonEnabled = !InstallationDisabled;
-            MainButtonShown = ksp2.Distribution == Distribution.Redux ? MainButtonState.Update : MainButtonState.Install;
+            MainButtonShown = ksp2.Distribution != Distribution.Redux ? MainButtonState.Install
+                : ksp2.IsDowngrade(selectedVersion.Version) ? MainButtonState.Downgrade : MainButtonState.Update;
             MainButtonTooltip = InstallationDisabled ? _localization["Home.Tooltip.LauncherUpdate"] : null;
         }
     }
@@ -878,6 +882,15 @@ public partial class HomeTabViewModel : ViewModelBase
         {
             Log(_localization.Message("Home.Log.VersionUnknown"));
             return;
+        }
+
+        if (!repair && ksp2.IsDowngrade(selectedVersion!.Version))
+        {
+            var answer = await _messageBoxService.ShowMessageBoxAsOwnedAsync(
+                _localization["Home.Downgrade.Title"],
+                _localization.Format("Home.Downgrade.Message", ksp2.GameVersion, selectedVersion.Version),
+                ButtonEnum.YesNo, Icon.Warning, windowStartupLocation: WindowStartupLocation.CenterOwner);
+            if (answer != ButtonResult.Yes) return;
         }
 
         ResetProgress();

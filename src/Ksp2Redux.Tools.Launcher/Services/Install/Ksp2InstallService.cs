@@ -37,7 +37,6 @@ public interface IKsp2InstallService
     void RemoveInstall(Guid id);
     void RenameInstall(Guid id, string newName);
     void SetActiveInstall(Guid id);
-    void AutoSwitchToStableIfPending(bool stableHasReleases);
     void UpdateLastInstalledVersion(GameVersion? version);
     void UpdateInstallReleaseChannel(Guid id, string channel);
     void UpdateInstallExePath(Guid id, string newExePath);
@@ -198,21 +197,6 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         TryLoadKsp2Install();
         ApplyActiveInstallBootConfig();
         ActiveInstallChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    public void AutoSwitchToStableIfPending(bool stableHasReleases)
-    {
-        if (launcherConfigService.Config.AutoSwitchedToStable) return;
-        if (!stableHasReleases) return;
-        if (ActiveEntry is not { } entry) return;
-
-        // A snapshot installed through the CLI may precede the first GUI run.
-        var switched = entry.ReleaseChannel == "beta" && Ksp2?.HasManagedCatalog != true &&
-            Ksp2?.Distribution != Distribution.Redux;
-        if (switched) entry.ReleaseChannel = "stable";
-        launcherConfigService.Config.AutoSwitchedToStable = true;
-        launcherConfigService.Save();
-        if (switched) ActiveInstallChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void UpdateLastInstalledVersion(GameVersion? version)

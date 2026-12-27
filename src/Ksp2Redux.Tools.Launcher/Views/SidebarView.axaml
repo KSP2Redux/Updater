@@ -268,8 +268,11 @@
                     <Image Source="avares://Ksp2Redux.Tools.Launcher/Assets/button-update.webp" Canvas.Left="0" Canvas.Top="0" Width="260" />
                     <Border Classes="main-button-tint" Width="260" Height="76" CornerRadius="{StaticResource RadiusMedium}" />
                     <Grid Classes="main-button-label">
-                        <Viewbox>
+                        <Viewbox IsVisible="{Binding !IsDowngrade}">
                             <TextBlock FontFamily="{DynamicResource LedCounter7}" Text="{loc:T Sidebar.UpdateButton}" />
+                        </Viewbox>
+                        <Viewbox IsVisible="{Binding IsDowngrade}">
+                            <TextBlock FontFamily="{DynamicResource LedCounter7}" Text="{loc:T Sidebar.DowngradeButton}" />
                         </Viewbox>
                     </Grid>
                 </Canvas>
