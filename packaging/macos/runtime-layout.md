@@ -26,6 +26,10 @@ copies the result into `KSP2 Redux.app/Contents/Resources/wine-runtime`.
 - `.github/workflows/release.yaml` builds the runtime through the workflow above, packs
   `Ksp2Redux-macos-arm64.dmg`, attaches it to the new release, and adds the Wine and DXMT source
   links to the release notes.
+- `.github/workflows/macos-package.yml` packs and checks the same two files for a preview and keeps
+  them as an artifact. Start it by hand with the version to build as:
+  `gh workflow run macos-package.yml --ref main -f version=0.6.5.4`. It also runs for pull requests
+  that touch `build-mac-app.sh`.
 
 CI cannot run `--test-game`, since there is no KSP2 install on a runner. Run it locally whenever the
 pinned versions change.
