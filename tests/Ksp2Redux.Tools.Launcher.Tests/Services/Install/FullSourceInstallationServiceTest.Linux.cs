@@ -47,6 +47,7 @@ public partial class FullSourceInstallationServiceTest
         string user = fs.Path.Combine(game, "mods", "user.txt");
         fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(user)!);
         fs.File.WriteAllText(user, "unknown user bytes");
+        AddWinePrefix(fs, game, root);
         var entry = new Ksp2InstallEntry { ExePath = fs.Path.Combine(game, Ksp2Install.KSP2_EXE_NAME), Name = "Owned native Linux", KeepStockBackup = true };
         var config = new LauncherConfig { Ksp2Installs = [entry], ActiveKsp2InstallId = entry.Id, Feeds = [] };
         var configuration = new Mock<ILauncherConfigService>();
@@ -157,6 +158,7 @@ public partial class FullSourceInstallationServiceTest
         else
             Assert.That(fs.File.ReadAllBytes(archive), Is.EqualTo(originalArchive));
         Assert.That(fs.File.ReadAllText(user), Is.EqualTo("unknown user bytes"));
+        AssertWinePrefix(fs, game, root);
         fs.File.WriteAllText(fs.Path.Combine(root, "result.json"), JsonSerializer.Serialize(new
         {
             Success = true, NativeLinux = true, ProductionCoordinatorSource = true,

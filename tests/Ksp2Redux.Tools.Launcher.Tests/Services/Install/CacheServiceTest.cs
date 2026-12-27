@@ -536,6 +536,7 @@ public class CacheServiceTest
     [TestCase("BepInEx", false)]
     [TestCase("Redux/scripts", false)]
     [TestCase("KSP2_x64_Data/StreamingAssets/user", false)]
+    [TestCase("pfx/dosdevices/disk", false)]
     [Platform("Win,Linux,MacOsX")]
     public void LegacyCache_RejectsLinksBeforeChangingFiles(string path, bool create)
     {
@@ -559,6 +560,8 @@ public class CacheServiceTest
             fs.File.WriteAllText(game, "patched");
             string link = fs.Path.Combine(install, path);
             fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(link)!);
+            if (path.StartsWith("pfx/", StringComparison.Ordinal))
+                fs.Directory.CreateDirectory(fs.Path.Combine(install, "pfx", "drive_c"));
             if (path == "uninstall.zip")
             {
                 string target = fs.Path.Combine(outside, "backup.zip");
@@ -570,7 +573,8 @@ public class CacheServiceTest
             else
                 fs.Directory.CreateSymbolicLink(link, outside);
 
-            if (path is "mods" or "Mods" or "GameData/Mods" or "KSP2_x64_Data/Mods" or "scripts" or "BepInEx" or "KSP2_x64_Data/StreamingAssets/user")
+            if (path is "mods" or "Mods" or "GameData/Mods" or "KSP2_x64_Data/Mods" or "scripts" or "BepInEx" or "KSP2_x64_Data/StreamingAssets/user"
+                or "pfx/dosdevices/disk")
             {
                 // An ordinary snapshot skips these links. Only a ZIP targeting one must be blocked.
                 service.RecursivelyCreateCache(install);

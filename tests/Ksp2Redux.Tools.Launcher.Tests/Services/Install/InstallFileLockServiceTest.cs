@@ -63,6 +63,19 @@ public class InstallFileLockServiceTest
         Assert.DoesNotThrow(() => MakeService(fs).EnsureNoFilesInUse(InstallDir));
     }
 
+    [Test]
+    public void AFileHeldInAWinePrefixDoesNotStopTheInstall()
+    {
+        var fs = MakeInstall();
+        string prefix = fs.Path.Combine(InstallDir, "pfx");
+        fs.Directory.CreateDirectory(fs.Path.Combine(prefix, "dosdevices"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(prefix, "drive_c"));
+        fs.File.WriteAllText(fs.Path.Combine(prefix, "system.reg"), "registry");
+        using var wine = fs.File.Open(fs.Path.Combine(prefix, "system.reg"), FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        Assert.DoesNotThrow(() => MakeService(fs).EnsureNoFilesInUse(InstallDir, includeSkippedFolders: true));
+    }
+
     [TestCase("mods")]
     [TestCase("mods/shared")]
     [Platform("Win,Linux")]

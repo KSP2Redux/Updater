@@ -47,7 +47,16 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     internal static bool IsIgnored(IFileSystem fs, string directory, string prefix, IReadOnlyList<string> ignored) =>
         ignored.Contains(prefix, StringComparer.Ordinal) ||
         (ignored.Contains(prefix, StringComparer.OrdinalIgnoreCase) &&
-         PathComparer(fs, fs.Path.GetDirectoryName(directory) ?? directory) == StringComparer.OrdinalIgnoreCase);
+         PathComparer(fs, fs.Path.GetDirectoryName(directory) ?? directory) == StringComparer.OrdinalIgnoreCase) ||
+        IsWinePrefix(fs, directory, prefix);
+
+    // Some Linux launchers keep the Wine prefix in the game folder. It holds the player's data and links to
+    // the whole disk, so leave it in place and never walk it. Recognize it by layout because its name varies.
+    internal static bool IsWinePrefix(IFileSystem fs, string directory, string relative) =>
+        relative.Length != 0 && relative.IndexOfAny(['/', '\\']) < 0 && relative != UNINSTALL_TEMP &&
+        !Ksp2GameUninstallService.IsKnownGameEntry(relative) &&
+        fs.Directory.Exists(fs.Path.Combine(directory, "dosdevices")) &&
+        fs.Directory.Exists(fs.Path.Combine(directory, "drive_c"));
 
     internal static bool IsModFolder(IFileSystem fs, string root, string relative) =>
         ModFolders.Contains(relative, PathComparer(fs, root));
@@ -143,6 +152,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             string name = fs.Path.GetFileName(path);
             if (Ksp2GameUninstallService.IsKnownGameEntry(name)) continue;
             if (comparer.Equals(name, SCRIPTS) && fs.Directory.Exists(path)) continue;
+            if (IsWinePrefix(fs, path, name)) continue;
             if (IsPlayerSetting(fs, root, name) && fs.File.Exists(path))
             {
                 RejectLink(fs.FileInfo.New(path));
@@ -250,6 +260,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 if (item is IDirectoryInfo child)
                 {
                     string path = fs.Path.Combine(prefix, child.Name);
+                    if (IsWinePrefix(fs, child.FullName, path))
+                        continue;
                     if (IsPlayerSetting(fs, directory, path))
                         throw UnsafeInterruptedRestore();
                     if (!ModFolders.Contains(path.Replace('\\', '/'), comparer))
@@ -518,6 +530,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         if (!root.Equals("mods", StringComparison.OrdinalIgnoreCase) &&
             !root.Equals(SCRIPTS, StringComparison.OrdinalIgnoreCase) &&
             !root.Equals(BEPINEX, StringComparison.OrdinalIgnoreCase) &&
+            !IsWinePrefix(fileSystem, fileSystem.Path.Combine(directory, root), root) &&
             !(parts.Length > 1 && parts[1].Equals("Mods", StringComparison.OrdinalIgnoreCase)) &&
             !(parts.Length > 1 && root.Equals("KSP2_x64_Data", StringComparison.OrdinalIgnoreCase) &&
               parts[1].TrimEnd(' ', '.').Equals("StreamingAssets", StringComparison.OrdinalIgnoreCase)))

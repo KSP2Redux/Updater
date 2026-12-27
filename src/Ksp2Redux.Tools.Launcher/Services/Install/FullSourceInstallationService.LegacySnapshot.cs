@@ -222,7 +222,7 @@ public partial class FullSourceInstallationService
                     continue;
                 }
                 // Legacy restore preserves these directories. On Linux both mods and Mods can exist.
-                if (CacheService.IsModFolder(_fs, root, relative))
+                if (CacheService.IsModFolder(_fs, root, relative) || CacheService.IsWinePrefix(_fs, path, relative))
                 {
                     mods.Add(relative);
                     continue;

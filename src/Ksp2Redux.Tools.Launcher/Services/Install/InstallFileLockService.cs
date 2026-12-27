@@ -85,6 +85,11 @@ public class InstallFileLockService(IFileSystem fileSystem, IOperatingSystemServ
                 continue;
             }
 
+            if (CacheService.IsWinePrefix(fileSystem, folder, fileSystem.Path.GetFileName(folder)))
+            {
+                continue;
+            }
+
             foreach (var file in fileSystem.Directory.EnumerateFiles(folder, "*", nested))
             {
                 yield return file;

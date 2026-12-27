@@ -1,3 +1,4 @@
+using System.IO.Abstractions;
 using System.IO.Compression;
 using System.Text;
 using Ksp2Redux.Tools.BundleConversion;
@@ -220,6 +221,24 @@ public partial class FullSourceInstallationServiceTest
         }
     }
 
+    // A real prefix links a drive to the whole disk and leaves some profile links dangling.
+    private static void AddWinePrefix(IFileSystem fs, string install, string outside)
+    {
+        Put(fs, install, "pfx/system.reg", USER_BYTES);
+        fs.Directory.CreateDirectory(At(fs, install, "pfx/dosdevices"));
+        fs.Directory.CreateDirectory(At(fs, install, "pfx/drive_c/users/player"));
+        fs.Directory.CreateSymbolicLink(At(fs, install, "pfx/dosdevices/disk"), outside);
+        fs.File.CreateSymbolicLink(At(fs, install, "pfx/drive_c/users/player/Application Data"), At(fs, outside, "missing"));
+    }
+
+    private static void AssertWinePrefix(IFileSystem fs, string install, string outside)
+    {
+        Assert.That(fs.File.ReadAllText(At(fs, install, "pfx/system.reg")), Is.EqualTo(USER_BYTES));
+        Assert.That(fs.DirectoryInfo.New(At(fs, install, "pfx/dosdevices/disk")).LinkTarget, Is.EqualTo(outside));
+        Assert.That(fs.FileInfo.New(At(fs, install, "pfx/drive_c/users/player/Application Data")).LinkTarget,
+            Is.EqualTo(At(fs, outside, "missing")));
+    }
+
     private static async Task VerifyLegacyRoundTripAsync(Fixture fixture, bool removeBackup, string channel, bool cancelDowngrade)
     {
         const string mainAssembly = "KSP2_x64_Data/Managed/Assembly-CSharp.dll";
@@ -302,6 +321,7 @@ public partial class FullSourceInstallationServiceTest
         using (Ksp2Patch.FromDiff(fs, prepatchPath, original, prepatch)) { }
         Put(fs, fixture.Install, userMod, USER_BYTES);
         Put(fs, fixture.Install, staleFile, "stale content in the first legacy snapshot");
+        AddWinePrefix(fs, fixture.Install, fixture.Root);
 
         var versionPatch = new ReleasePatch
         {
@@ -447,6 +467,7 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(backedUpBefore, Is.EqualTo(new[] { legacyExe }));
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, notes)), Is.EqualTo(USER_BYTES));
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, blueprint)), Is.EqualTo(USER_BYTES));
+        AssertWinePrefix(fs, fixture.Install, fixture.Root);
         var upgradeMessages = new List<string>();
         await plans.ApplyToFolder(upgrade, fixture.Install, message => upgradeMessages.Add(message.English),
             (_, _) => { }, (_, _) => { }, CancellationToken.None);
@@ -462,6 +483,8 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fs.File.Exists(At(fs, recovered, mainAssembly)), Is.False);
         Assert.That(fs.File.Exists(At(fs, recovered, userConfig)), Is.False);
         Assert.That(fs.File.Exists(At(fs, recovered, userMod)), Is.False);
+        Assert.That(fs.Directory.Exists(At(fs, recovered, "pfx")), Is.False);
+        AssertWinePrefix(fs, fixture.Install, fixture.Root);
         Assert.That(fs.File.Exists(At(fs, fixture.Install, staleFile)), Is.False);
         Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, userConfig)), Is.EqualTo(configContents));
         Put(fs, fixture.Install, disabled, "omni.plugin");
@@ -631,6 +654,7 @@ public partial class FullSourceInstallationServiceTest
         {
             foreach (string path in imported.Prepend(userMod))
                 Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, path)), Is.EqualTo(USER_BYTES), path);
+            AssertWinePrefix(fs, fixture.Install, fixture.Root);
         }
 
         void AssertStockBytes()
