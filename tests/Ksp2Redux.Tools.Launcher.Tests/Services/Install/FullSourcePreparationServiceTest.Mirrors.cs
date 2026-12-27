@@ -45,7 +45,11 @@ public partial class FullSourcePreparationServiceTest
         var patch = pipeline.CreateFeedEntry(artifact, publication, RELEASE_ID, CHANNEL, VERSION,
             "https://fixture.test/build/release.json", "https://fixture-backup.test/build/release.json",
             [new FullSourceBaselineDefinition(fixture.Stock.ToJson(), [])], DateTime.UnixEpoch);
-        string root = Path.Combine(Path.GetTempPath(), $"redux-publication-{Guid.NewGuid():N}");
+        // The uploader refuses a prepared folder behind a link, and macOS reaches its temporary folder through one.
+        string temp = Path.GetTempPath();
+        if (OperatingSystem.IsMacOS() && temp.StartsWith("/var/", StringComparison.Ordinal))
+            temp = "/private" + temp;
+        string root = Path.Combine(temp, $"redux-publication-{Guid.NewGuid():N}");
         string prepared = Path.Combine(root, "prepared"), working = Path.Combine(root, "working");
         try
         {

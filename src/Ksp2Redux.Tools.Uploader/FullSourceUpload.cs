@@ -102,11 +102,7 @@ internal sealed class FullSourceUpload
             ReleaseManifestValidator.ValidateHostedGameContract(ReleaseRecipePipeline.GetSourceContract(updateRecipe, update.SourceDigest));
             AddArtifactAssets(assets, updateRoot, updateRecipe, update.MarkerSize, update.MarkerSha256, update.AssetPrefix);
         }
-        // The descriptor names the final artifact URLs, so it can only be written for this destination.
-        var (entry, descriptorJson) = FullSourceReleaseReference.Create(hosted,
-            r2Url + FullSourceReleaseReference.DESCRIPTOR_NAME, githubPrefix + FullSourceReleaseReference.DESCRIPTOR_NAME);
-        assets.Add(WriteDescriptor(workingDirectory, entry, descriptorJson));
-        if (assets.Count > ReleaseRecipePipeline.MAX_HOSTED_PACKS + 1)
+        if (assets.Count > ReleaseRecipePipeline.MAX_HOSTED_PACKS)
             throw new InvalidDataException("The combined stock and update assets exceed the hosted release asset count.");
         foreach (var asset in assets)
         {
@@ -114,6 +110,10 @@ internal sealed class FullSourceUpload
             if (new FileInfo(asset.Path).Length != asset.Size)
                 throw new InvalidDataException($"The local release asset {asset.Name} has the wrong length.");
         }
+        // The descriptor names the final artifact URLs, so it can only be written for this destination.
+        var (entry, descriptorJson) = FullSourceReleaseReference.Create(hosted,
+            r2Url + FullSourceReleaseReference.DESCRIPTOR_NAME, githubPrefix + FullSourceReleaseReference.DESCRIPTOR_NAME);
+        assets.Add(WriteDescriptor(workingDirectory, entry, descriptorJson));
         return new FullSourceUpload(entry, feed.Channel, assets, r2Prefix, githubPrefix);
     }
 
