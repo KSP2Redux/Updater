@@ -30,9 +30,11 @@ public class FullSourceUploadTest
         Assert.That(published.Patches, Has.Count.EqualTo(3));
         Assert.That(published.Patches[0], Is.EqualTo(release));
 
-        // A rerun of the same publication finds its own entry.
-        Assert.That(Upload(release, "beta").AddTo(published, retainBetaReleases: 2), Is.Empty);
+        // A rerun prepares the same build at a later time. It finds its own entry and keeps the first date.
+        var rerun = release with { ReleasedAt = release.ReleasedAt.AddHours(1) };
+        Assert.That(Upload(rerun, "beta").AddTo(published, retainBetaReleases: 2), Is.Empty);
         Assert.That(published.Patches, Has.Count.EqualTo(3));
+        Assert.That(published.Patches[0], Is.EqualTo(release));
 
         // The window counts versions of both kinds, and a retired Omni release is reported for R2 cleanup.
         Upload(Omni(4), "beta").AddTo(published, retainBetaReleases: 2);

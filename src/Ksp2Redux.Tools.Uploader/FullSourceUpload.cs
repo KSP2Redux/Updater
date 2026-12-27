@@ -28,7 +28,19 @@ internal sealed class FullSourceUpload
     internal string R2Prefix { get; }
     internal string GitHubPrefix { get; }
 
-    internal static FullSourceUpload Read(UploadManifest upload, string manifestPath, string owner, string repo, string tag)
+    /// <summary>
+    /// Check a prepared publication and write the descriptor for its destination, leaving the publication unchanged.
+    /// </summary>
+    /// <param name="upload">The upload settings.</param>
+    /// <param name="manifestPath">The settings file, which relative paths start from.</param>
+    /// <param name="owner">The destination repository's owner.</param>
+    /// <param name="repo">The destination repository's name.</param>
+    /// <param name="tag">The destination release's tag.</param>
+    /// <param name="workingDirectory">This run's own directory for the descriptor file.</param>
+    /// <returns>The feed entry and the files to upload.</returns>
+    /// <exception cref="InvalidDataException">Thrown when the publication does not match the upload.</exception>
+    internal static FullSourceUpload Read(UploadManifest upload, string manifestPath, string owner, string repo, string tag,
+        string workingDirectory)
     {
         string directory = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(upload.FullSourcePublication!, directory));
@@ -93,7 +105,7 @@ internal sealed class FullSourceUpload
         // The descriptor names the final artifact URLs, so it can only be written for this destination.
         var (entry, descriptorJson) = FullSourceReleaseReference.Create(hosted,
             r2Url + FullSourceReleaseReference.DESCRIPTOR_NAME, githubPrefix + FullSourceReleaseReference.DESCRIPTOR_NAME);
-        assets.Add(WriteDescriptor(root, entry, descriptorJson));
+        assets.Add(WriteDescriptor(workingDirectory, entry, descriptorJson));
         if (assets.Count > ReleaseRecipePipeline.MAX_HOSTED_PACKS + 1)
             throw new InvalidDataException("The combined stock and update assets exceed the hosted release asset count.");
         foreach (var asset in assets)
@@ -181,7 +193,8 @@ internal sealed class FullSourceUpload
             existing.ReleaseId == Patch.ReleaseId || existing.Version == Patch.Version).ToArray();
         if (conflicts.Length == 0)
             feed.Patches.Insert(0, Patch);
-        else if (conflicts.Length != 1 || conflicts[0] != Patch)
+        // Preparing the same build again only changes its time. The published entry stays.
+        else if (conflicts.Length != 1 || conflicts[0] with { ReleasedAt = Patch.ReleasedAt } != Patch)
             throw new InvalidDataException("The destination already uses this version or release ID for a different artifact.");
         List<ReleasePatch> removed = [];
         if (!isPublic && !string.IsNullOrWhiteSpace(Patch.Label))
@@ -192,7 +205,7 @@ internal sealed class FullSourceUpload
         if (feed.Channel == "beta")
         {
             removed = RetainBetaVersions(feed, retainBetaReleases);
-            if (!feed.Patches.Contains(Patch))
+            if (feed.Patches.All(patch => patch.ReleaseId != Patch.ReleaseId))
                 throw new InvalidDataException("The full-source release falls outside the beta retention window.");
         }
         return removed;

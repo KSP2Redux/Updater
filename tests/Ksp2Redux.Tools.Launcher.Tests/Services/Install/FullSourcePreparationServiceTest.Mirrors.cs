@@ -1,7 +1,12 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Ksp2Redux.Tools.Common.Models;
+using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Install;
+using Ksp2Redux.Tools.Uploader;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
@@ -24,6 +29,59 @@ public partial class FullSourcePreparationServiceTest
             await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
         Assert.That(fixture.DescriptorReads, Is.Not.Empty.And.All.EqualTo(RELEASE_ID));
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+    }
+
+    /// <summary>
+    /// Checking a prepared publication for upload must not change it, so it can be checked or uploaded again.
+    /// </summary>
+    [Test]
+    public void PreparedPublication_IsUnchangedByTheUploadCheck()
+    {
+        Fixture fixture = Create();
+        string artifact = At(fixture.Fs, fixture.Root, "hosted");
+        var pipeline = new ReleaseRecipePipeline(fixture.Fs, _ => { });
+        var publication = pipeline.PublishHosted(At(fixture.Fs, fixture.Root, "frozen-target"), fixture.Target,
+            [new ReleaseRecipeSourceTree(fixture.StockRoot, fixture.Stock, [])], artifact);
+        var patch = pipeline.CreateFeedEntry(artifact, publication, RELEASE_ID, CHANNEL, VERSION,
+            "https://fixture.test/build/release.json", "https://fixture-backup.test/build/release.json",
+            [new FullSourceBaselineDefinition(fixture.Stock.ToJson(), [])], DateTime.UnixEpoch);
+        string root = Path.Combine(Path.GetTempPath(), $"redux-publication-{Guid.NewGuid():N}");
+        string prepared = Path.Combine(root, "prepared"), working = Path.Combine(root, "working");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(prepared, "artifact"));
+            Directory.CreateDirectory(working);
+            foreach (string file in fixture.Fs.Directory.EnumerateFiles(artifact))
+            {
+                File.WriteAllBytes(Path.Combine(prepared, "artifact", fixture.Fs.Path.GetFileName(file)), fixture.Fs.File.ReadAllBytes(file));
+            }
+            File.WriteAllBytes(Path.Combine(prepared, "release-manifest.json"),
+                JsonSerializer.SerializeToUtf8Bytes(fixture.Feed() with { Patches = [patch] }));
+            File.WriteAllBytes(Path.Combine(prepared, "publication-result.json"),
+                JsonSerializer.SerializeToUtf8Bytes(new { Publication = publication }));
+            string[] Contents() => Directory.EnumerateFiles(prepared, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+                .Select(file => $"{file} {Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)))}").ToArray();
+            string[] before = Contents();
+
+            var upload = FullSourceUpload.Read(new UploadManifest
+            {
+                Repository = "fixture/test", Branch = "main", File = $"manifest-{CHANNEL}.json", Token = "", Version = VERSION,
+                Channel = CHANNEL, R2PublicBaseUrl = "https://r2.test", FullSourcePublication = prepared
+            }, Path.Combine(root, "upload.toml"), "fixture", "test", $"recipe-v{VERSION}", working);
+
+            Assert.That(Contents(), Is.EqualTo(before));
+            foreach (var asset in upload.Assets)
+            {
+                using var file = asset.OpenVerified();
+            }
+            Assert.That(upload.Assets.Select(asset => asset.Name), Does.Contain("release.json").And.Contain("descriptor.json"));
+            var descriptor = upload.Patch.Omni!.Read(File.ReadAllBytes(Path.Combine(working, "descriptor.json")));
+            Assert.That(descriptor.GitHubArtifactUrl, Is.EqualTo($"https://github.com/fixture/test/releases/download/recipe-v{VERSION}/release.json"));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     }
 
     private static Fixture PublicRecipe(PatchDownloadSource source, string channel = CHANNEL, Fixture? fixture = null)

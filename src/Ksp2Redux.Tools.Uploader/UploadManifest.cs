@@ -68,15 +68,21 @@ public sealed record UploadManifest
     }
 
     /// <summary>
-    /// Reject a public release whose version or snapshot label is taken, before release assets or feed files are changed.
+    /// Reject the wrong public feed, and a public release whose version or snapshot label is taken, before release assets
+    /// or feed files are changed.
     /// </summary>
     /// <remarks>
     /// A build reserves its label hours before it publishes, so another build can take the label in between.
     /// </remarks>
     /// <param name="feed">The current destination document.</param>
-    /// <exception cref="InvalidDataException">Thrown when another release has the label or an Omni release has the version.</exception>
+    /// <exception cref="InvalidDataException">
+    /// Thrown when the feed is for another channel, another release has the label or an Omni release has the version.
+    /// </exception>
     public void ValidateFeedDestination(ReleaseManifest feed)
     {
+        // The channel decides which old releases leave the feed and lose their R2 files. Private cleanups name no channel.
+        if ((Channel is "stable" or "beta" || feed.Channel is "stable" or "beta") && Channel != feed.Channel)
+            throw new InvalidDataException($"The upload is for channel '{Channel}' but {File} is the '{feed.Channel}' feed.");
         if (Channel is not ("stable" or "beta") || (Patches is not { Count: > 0 } && string.IsNullOrWhiteSpace(FullSourcePublication)))
             return;
         if (!string.IsNullOrWhiteSpace(Label) && feed.Patches.FirstOrDefault(patch => patch.Version != Version &&
@@ -95,6 +101,9 @@ public sealed record UploadManifest
     public List<ReleasePatch> ApplyRetention(ReleaseManifest feed, List<ReleasePatch> additions)
     {
         var removed = new List<ReleasePatch>();
+        // A migration changes where releases are hosted, never which releases are listed.
+        if (MigrateExisting && additions.Count == 0)
+            return removed;
         if (Channel is "stable" or "beta")
         {
             removed.AddRange(feed.Patches.Where(patch => patch.Version == Version));

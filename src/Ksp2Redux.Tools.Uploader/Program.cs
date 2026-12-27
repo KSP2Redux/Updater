@@ -59,52 +59,54 @@ bool isMigration = uploadManifest.MigrateExisting;
 bool hasFullSource = !string.IsNullOrWhiteSpace(uploadManifest.FullSourcePublication);
 if (hasFullSource)
     tag = $"recipe-v{uploadManifest.Version}";
-bool isDeleteOnly = !isMigration && !hasFullSource && uploadManifest.Patches is not { Count: > 0 };
+bool publishesRelease = hasFullSource || uploadManifest.Patches is { Count: > 0 };
+bool isDeleteOnly = !isMigration && !publishesRelease;
 bool isPublicChannel = uploadManifest.Channel is "stable" or "beta";
 if (hasFullSource && (isMigration || uploadManifest.Patches is { Count: > 0 }))
     throw new InvalidOperationException("Upload a full-source publication separately from legacy patches and migration.");
-var fullSource = hasFullSource ? FullSourceUpload.Read(uploadManifest, manifestPath, repoOwner, repoName, tag) : null;
-if (validateFullSource)
-{
-    if (fullSource is null)
-        throw new InvalidOperationException("Set FullSourcePublication to the prepared publication directory.");
-    foreach (var asset in fullSource.Assets)
-    {
-        using var file = asset.OpenVerified();
-    }
-    Console.WriteLine($"Verified {fullSource.Assets.Count} local full-source release assets ({fullSource.Assets.Sum(asset => asset.Size)} bytes).");
-    return 0;
-}
-if (isMigration && !isPublicChannel)
-    throw new InvalidOperationException("Historical migration is supported only for stable and beta feeds.");
-if (uploadManifest.StageOnly && !isMigration)
-    throw new InvalidOperationException("Stage-only publication is supported only for historical migration.");
-if (uploadManifest.R2ManifestOnly && !isMigration)
-    throw new InvalidOperationException("R2-manifest-only publication is supported only for historical migration.");
-if (uploadManifest.StageOnly && uploadManifest.R2ManifestOnly)
-    throw new InvalidOperationException("StageOnly and R2ManifestOnly cannot both be enabled.");
-if (isPublicChannel && !HasR2Configuration(uploadManifest))
-    throw new InvalidOperationException("Stable and beta publication require the EU R2 configuration.");
-if (isDeleteOnly && string.IsNullOrWhiteSpace(uploadManifest.Label))
-    throw new InvalidOperationException("The manifest has no patches and no label.");
-
-Console.WriteLine(
-    $"Publishing {tag} to {uploadManifest.Channel} as {(uploadManifest.Prerelease ? "a prerelease" : "a release")}.");
-
-string uploadToken = uploadManifest.ResolveToken(SystemEnvironmentProvider.Instance);
-var github = new GitHubClient(new ProductHeaderValue("Ksp2Redux.Tools.Uploader"))
-{
-    Credentials = new Credentials(uploadToken)
-};
-// Octokit enforces separate client and request timeouts. Keep both limits aligned for large uploads.
-github.SetRequestTimeout(TimeSpan.FromSeconds(600));
-if (hasFullSource && !isPublicChannel && !(await github.Repository.Get(repoOwner, repoName)).Private)
-    throw new InvalidOperationException("Internal recipe publication requires a private repository.");
 string workingDirectory = Path.Combine(Path.GetTempPath(), $"ksp2redux-upload-{Guid.NewGuid():N}");
 Directory.CreateDirectory(workingDirectory);
 
 try
 {
+    var fullSource = hasFullSource ? FullSourceUpload.Read(uploadManifest, manifestPath, repoOwner, repoName, tag, workingDirectory) : null;
+    if (validateFullSource)
+    {
+        if (fullSource is null)
+            throw new InvalidOperationException("Set FullSourcePublication to the prepared publication directory.");
+        foreach (var asset in fullSource.Assets)
+        {
+            using var file = asset.OpenVerified();
+        }
+        Console.WriteLine($"Verified {fullSource.Assets.Count} local full-source release assets ({fullSource.Assets.Sum(asset => asset.Size)} bytes).");
+        return 0;
+    }
+    if (isMigration && !isPublicChannel)
+        throw new InvalidOperationException("Historical migration is supported only for stable and beta feeds.");
+    if (uploadManifest.StageOnly && !isMigration)
+        throw new InvalidOperationException("Stage-only publication is supported only for historical migration.");
+    if (uploadManifest.R2ManifestOnly && !isMigration)
+        throw new InvalidOperationException("R2-manifest-only publication is supported only for historical migration.");
+    if (uploadManifest.StageOnly && uploadManifest.R2ManifestOnly)
+        throw new InvalidOperationException("StageOnly and R2ManifestOnly cannot both be enabled.");
+    if (isPublicChannel && !HasR2Configuration(uploadManifest))
+        throw new InvalidOperationException("Stable and beta publication require the EU R2 configuration.");
+    if (isDeleteOnly && string.IsNullOrWhiteSpace(uploadManifest.Label))
+        throw new InvalidOperationException("The manifest has no patches and no label.");
+
+    Console.WriteLine(
+        $"Publishing {tag} to {uploadManifest.Channel} as {(uploadManifest.Prerelease ? "a prerelease" : "a release")}.");
+
+    string uploadToken = uploadManifest.ResolveToken(SystemEnvironmentProvider.Instance);
+    var github = new GitHubClient(new ProductHeaderValue("Ksp2Redux.Tools.Uploader"))
+    {
+        Credentials = new Credentials(uploadToken)
+    };
+    // Octokit enforces separate client and request timeouts. Keep both limits aligned for large uploads.
+    github.SetRequestTimeout(TimeSpan.FromSeconds(600));
+    if (hasFullSource && !isPublicChannel && !(await github.Repository.Get(repoOwner, repoName)).Private)
+        throw new InvalidOperationException("Internal recipe publication requires a private repository.");
+
     RepositoryContent? feedFile;
     try
     {
@@ -150,7 +152,7 @@ try
         packagedPatches.Add((patchEntry, packaged));
     }
 
-    if (!isDeleteOnly)
+    if (publishesRelease)
     {
         release = await GetOrCreateReleaseAsync(github, repoOwner, repoName, tag, uploadManifest,
             ReadChangelogSection(uploadManifest.Changelog), stageRelease: hasFullSource);
@@ -169,6 +171,8 @@ try
     DateTime releasedAt = DateTime.UtcNow;
     if (fullSource is not null)
     {
+        // Older entries first. If one cannot be converted, the new release is still an unpublished draft.
+        await HostInlineDescriptorsAsync(github, repoOwner, repoName, feedJson, workingDirectory);
         await UploadFullSourceAsync(github, release!, existingAssets, r2!, fullSource);
         if (release!.Draft)
         {
@@ -186,7 +190,6 @@ try
                 VerifyFullSourceDownloadPath(remote, fullSource.GitHubPrefix, asset);
             }
         }
-        await HostInlineDescriptorsAsync(github, repoOwner, repoName, feedJson, workingDirectory);
     }
     if (isMigration)
     {
@@ -336,8 +339,8 @@ try
 
     // Deliberately last. External version checkers poll the swinfo document, so it
     // announces a release only once the feed commit and the verified R2 publication
-    // have both landed. A label cleanup publishes no version and leaves it alone.
-    if (!isDeleteOnly && !string.IsNullOrWhiteSpace(uploadManifest.SwinfoFile))
+    // have both landed. A label cleanup or migration publishes no version and leaves it alone.
+    if (publishesRelease && !string.IsNullOrWhiteSpace(uploadManifest.SwinfoFile))
         await UpdateSwinfoVersionAsync(
             github, repoOwner, repoName, uploadManifest.SwinfoFile,
             uploadManifest.Version, uploadManifest.Branch);

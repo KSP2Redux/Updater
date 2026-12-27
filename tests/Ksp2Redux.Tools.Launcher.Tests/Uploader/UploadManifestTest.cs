@@ -117,11 +117,36 @@ public class UploadManifestTest
     [TestCase("internal", "26w52a", "0.2.9.0.1", false)]
     public void SnapshotLabelTakenDuringTheBuild_StopsThePublication(string channel, string published, string version, bool rejected)
     {
-        var feed = Feed(Patch(0) with { Version = version, Label = published });
+        var feed = Feed(Patch(0) with { Version = version, Label = published }) with { Channel = channel };
         var upload = Upload() with { Channel = channel, Label = "26w52a", FullSourcePublication = "publication" };
 
         Assert.That(() => upload.ValidateFeedDestination(feed), rejected
             ? Throws.TypeOf<InvalidDataException>().With.Message.Contains(version) : Throws.Nothing);
+    }
+
+    [TestCase("beta", "stable", true)]
+    [TestCase("internal", "stable", true)]
+    [TestCase(null, "beta", true)]
+    [TestCase("beta", "beta", false)]
+    [TestCase(null, "mr", false)]
+    public void UploadForAnotherChannel_CannotRetirePublicReleases(string? channel, string destination, bool rejected)
+    {
+        var feed = Feed(Patch(0)) with { Channel = destination };
+        var upload = Upload() with { Channel = channel, Label = "review" };
+
+        Assert.That(() => upload.ValidateFeedDestination(feed), rejected ? Throws.TypeOf<InvalidDataException>() : Throws.Nothing);
+    }
+
+    [Test]
+    public void Migration_KeepsEveryListedRelease()
+    {
+        var newest = Patch(3);
+        var feed = Feed(newest, Patch(2), Patch(1));
+        var before = feed.Patches.ToArray();
+        var upload = Upload() with { Channel = "beta", Version = newest.Version, MigrateExisting = true, RetainBetaReleases = 2 };
+
+        Assert.That(upload.ApplyRetention(feed, []), Is.Empty);
+        Assert.That(feed.Patches, Is.EqualTo(before));
     }
 
     [Test]
