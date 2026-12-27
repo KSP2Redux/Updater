@@ -9,6 +9,9 @@ namespace Ksp2Redux.Tools.Cli.Commands;
 public sealed class CacheClearCommand : ReduxCommand<CacheClearSettings>
 {
     /// <inheritdoc />
+    protected override bool RequiresReservation(CacheClearSettings settings) => true;
+
+    /// <inheritdoc />
     // Only the download cache under the launcher's own storage folder is touched. The stock file
     // cache inside a KSP2 install is what uninstall restores from, and deleting that would strand
     // the install on a patched state it cannot revert.

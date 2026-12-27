@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Ksp2Redux.Tools.Common.Models;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 
@@ -19,6 +20,16 @@ public interface IManifestReleasesFeedProviderService
     /// <returns>The validated manifest and nonsecret online authority evidence.</returns>
     Task<TrustedReleaseManifest> GetTrustedManifestAsync(FeedInfo feed, CancellationToken ct) =>
         throw new NotSupportedException("This feed provider does not establish online release authority.");
+
+    /// <summary>
+    /// Read the hosted descriptor that a release entry from a fresh feed names.
+    /// </summary>
+    /// <param name="feed">The configured authority that listed the entry.</param>
+    /// <param name="reference">The entry's pinned descriptor.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <returns>The descriptor with its length, digest and release identity checked against the entry.</returns>
+    Task<FullSourceReleaseDescriptor> GetDescriptorAsync(FeedInfo feed, FullSourceReleaseReference reference, CancellationToken ct) =>
+        throw new NotSupportedException("This feed provider does not read hosted release descriptors.");
     Task<ReleaseManifest?> GetManifest(FeedInfo feed);
     Task<HttpResponseMessage> DownloadFileAsync(FeedInfo feed, string url, long offset, CancellationToken ct);
 }
@@ -31,12 +42,14 @@ public interface IManifestReleasesFeedProviderService
 /// <param name="log">The launcher log.</param>
 /// <param name="httpHandler">An explicitly injected HTTP handler, or null for the production HTTPS handler.</param>
 /// <param name="environmentProvider">The process environment, or null for the native environment.</param>
+/// <param name="operatingSystem">The host used to select supported public releases.</param>
 public class ManifestReleasesFeedProviderService(
     IAssemblyService assemblyService,
     ILauncherConfigService launcherConfigService,
     ILogService log,
     HttpMessageHandler? httpHandler = null,
-    IEnvironmentProvider? environmentProvider = null) : IManifestReleasesFeedProviderService
+    IEnvironmentProvider? environmentProvider = null,
+    IOperatingSystemService? operatingSystem = null) : IManifestReleasesFeedProviderService
 {
     // ResponseHeadersRead means this only bounds getting the response headers for a patch download,
     // not the body copy that follows - safe to keep short even for large patch files.
@@ -44,11 +57,18 @@ public class ManifestReleasesFeedProviderService(
         ? new HttpClient { Timeout = TimeSpan.FromSeconds(30) }
         : new HttpClient(httpHandler) { Timeout = TimeSpan.FromSeconds(30) };
     private readonly IEnvironmentProvider _environmentProvider = environmentProvider ?? SystemEnvironmentProvider.Instance;
+    private readonly IOperatingSystemService _os = operatingSystem ?? new OperatingSystemService();
+    private static readonly int[] MANIFEST_RETRY_SECONDS = [1, 5, 10, 30, 60, 120];
     private const int ASSET_PAGE_SIZE = 100;
     private const int MAX_RELEASE_ASSETS = 1000;
     // The directory only resolves download URLs. Release authority and byte checks remain separate.
     private readonly SemaphoreSlim _assetDirectoryGate = new(1, 1);
     private AssetDirectory? _assetDirectory;
+    // One install resolves its release several times. The entry's own digest identifies the descriptor.
+    private Tuple<FullSourceReleaseReference, FullSourceReleaseDescriptor>? _descriptor;
+
+    internal Func<TimeSpan, CancellationToken, Task> RetryDelayAsync { get; init; } = Task.Delay;
+    internal TimeSpan? MetadataIdleTimeout { get; init; }
 
     private sealed record AssetDirectory(string TagUrl, string CredentialHash, DateTimeOffset Expires,
         Dictionary<string, string> Assets);
@@ -57,7 +77,9 @@ public class ManifestReleasesFeedProviderService(
     public async Task<TrustedReleaseManifest> GetTrustedManifestAsync(FeedInfo feed, CancellationToken ct)
     {
         feed = feed.ForRecipeFeed(_environmentProvider);
-        string? url = feed.GetManifestUrl(launcherConfigService.Config.PatchDownloadSource);
+        var source = launcherConfigService.Config.PatchDownloadSource;
+        string? channel = feed.PublicChannel;
+        string? url = channel is null ? feed.GetManifestUrl(source) : PublicManifestUrl(source, channel);
         bool githubApi = false;
         if (string.IsNullOrWhiteSpace(url))
         {
@@ -79,39 +101,128 @@ public class ManifestReleasesFeedProviderService(
         if (!Uri.TryCreate(url, UriKind.Absolute, out var authority) || authority.Scheme != "https" ||
             authority.UserInfo.Length != 0 || authority.Fragment.Length != 0)
             throw new InvalidDataException("Full-source metadata requires a configured HTTPS authority without embedded credentials.");
-        using var request = CreateRequest(HttpMethod.Get, url);
-        if (githubApi)
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", feed.Token);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github.raw+json"));
-        }
-        using var response = await _downloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        response.EnsureSuccessStatusCode();
-        if (response.RequestMessage?.RequestUri is { } final && final.Scheme != "https")
-            throw new InvalidDataException("The configured metadata authority redirected outside HTTPS.");
-        byte[] json = await ReadMetadataAsync(response, ct);
-        var manifest = JsonSerializer.Deserialize<ReleaseManifest>(json)
-            ?? throw new InvalidDataException("The online release feed is null.");
-        ReleaseManifestValidator.Validate(manifest);
+        byte[] json = await DownloadMetadataAsync(() => SendManifestRequestAsync(url, githubApi ? feed.Token : null, ct),
+            ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES, ct);
+        ReleaseManifest manifest = ParseManifest(json, channel);
         // HTTPS authenticates the configured online publisher. No offline signature is implied.
         string evidence = $"online-https:{authority.GetLeftPart(UriPartial.Path)}";
         return new TrustedReleaseManifest(manifest, evidence);
     }
 
-    private static async Task<byte[]> ReadMetadataAsync(HttpResponseMessage response, CancellationToken ct)
+    /// <inheritdoc />
+    public async Task<FullSourceReleaseDescriptor> GetDescriptorAsync(FeedInfo feed, FullSourceReleaseReference reference, CancellationToken ct)
     {
-        if (response.Content.Headers.ContentLength > ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES)
-            throw new InvalidDataException("Release feed exceeds the 64 MiB metadata budget.");
+        if (_descriptor is { } read && read.Item1 == reference)
+            return read.Item2;
+        string url = launcherConfigService.Config.PatchDownloadSource == PatchDownloadSource.R2
+            ? reference.R2DescriptorUrl : reference.GitHubDescriptorUrl;
+        byte[] json = await DownloadMetadataAsync(() => DownloadFileAsync(feed, url, 0, ct),
+            FullSourceReleaseReference.MAX_DESCRIPTOR_BYTES, ct);
+        var descriptor = reference.Read(json);
+        _descriptor = Tuple.Create(reference, descriptor);
+        return descriptor;
+    }
+
+    private static string PublicManifestUrl(PatchDownloadSource source, string channel)
+    {
+        string origin = source switch
+        {
+            PatchDownloadSource.R2 => LauncherConfig.R2_MANIFEST_BASE_URL,
+            PatchDownloadSource.GitHub => LauncherConfig.GITHUB_MANIFEST_BASE_URL,
+            _ => throw new ArgumentOutOfRangeException(nameof(source))
+        };
+        return $"{origin}/manifest-{channel}.json";
+    }
+
+    private static ReleaseManifest ParseManifest(byte[] json, string? publicChannel)
+    {
+        var manifest = ReleaseManifestValidator.Read(json);
+        if (publicChannel is not null && (manifest.Channel != publicChannel ||
+            manifest.Patches.Any(patch => !ReleaseManifestValidator.IsCanonicalGameVersion(patch.Version))))
+            throw new InvalidDataException("The public release feed does not match the selected channel or version format.");
+        return manifest;
+    }
+
+    private async Task<HttpResponseMessage> SendManifestRequestAsync(string url, string? githubToken, CancellationToken ct)
+    {
+        using var request = CreateRequest(HttpMethod.Get, url);
+        if (!string.IsNullOrWhiteSpace(githubToken))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", githubToken);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github.raw+json"));
+        }
+        return await _downloadClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
+    private async Task<byte[]> DownloadMetadataAsync(Func<Task<HttpResponseMessage>> send, int maxBytes, CancellationToken ct,
+        bool retryInterrupted = true)
+    {
+        // Keep the prepared stage leased during the authority recheck. Each attempt starts with a fresh request and body.
+        for (int retry = 0; ; retry++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var response = await send();
+                response.EnsureSuccessStatusCode();
+                if (response.RequestMessage?.RequestUri is { } final && final.Scheme != "https")
+                    throw new InvalidDataException("The configured metadata authority redirected outside HTTPS.");
+                return await ReadMetadataAsync(response, maxBytes, ct);
+            }
+            catch (Exception failure) when (retryInterrupted && retry < MANIFEST_RETRY_SECONDS.Length && IsInterruptedRead(failure))
+            {
+                ct.ThrowIfCancellationRequested();
+                int seconds = MANIFEST_RETRY_SECONDS[retry];
+                int attempt = retry + 1;
+                int total = MANIFEST_RETRY_SECONDS.Length;
+                InstallProgressMessage Message(int remaining) => new(
+                    $"Manifest download interrupted. Retry {attempt}/{total} in {remaining}s",
+                    "Install.Progress.ManifestRetry", [attempt, total, remaining]);
+
+                log.Warn(Message(seconds).English);
+                using var countdown = InstallProgressClock.Current?.ShowCountdown(seconds, Message);
+                await RetryDelayAsync(TimeSpan.FromSeconds(seconds), ct);
+            }
+        }
+    }
+
+    private static bool IsInterruptedRead(Exception failure) => failure is
+        HttpIOException { HttpRequestError: HttpRequestError.ResponseEnded } or
+        HttpRequestException
+        {
+            HttpRequestError: HttpRequestError.ResponseEnded or HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError
+        } or
+        OperationCanceledException { InnerException: TimeoutException };
+
+    private async Task<byte[]> ReadMetadataAsync(HttpResponseMessage response, int maxBytes, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentLength > maxBytes)
+            throw new InvalidDataException($"Release metadata exceeds its {maxBytes / (1024 * 1024)} MiB budget.");
         await using var input = await response.Content.ReadAsStreamAsync(ct);
         using var bytes = new MemoryStream();
         var buffer = new byte[64 * 1024];
-        int read;
-        while ((read = await input.ReadAsync(buffer, ct)) != 0)
+        // ResponseHeadersRead stops the HTTP timeout at the headers. A large feed can take
+        // minutes on a slow connection, so restart the idle timer whenever bytes arrive.
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        while (true)
         {
-            if (bytes.Length + read > ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES)
-                throw new InvalidDataException("Release feed exceeds the 64 MiB metadata budget.");
+            idle.CancelAfter(MetadataIdleTimeout ?? _downloadClient.Timeout);
+            int read;
+            try
+            {
+                read = await input.ReadAsync(buffer, idle.Token);
+            }
+            catch (OperationCanceledException failure) when (idle.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new HttpRequestException(HttpRequestError.ConnectionError, "Release metadata transfer stalled.", failure);
+            }
+            if (read == 0) break;
+            if (bytes.Length + read > maxBytes)
+                throw new InvalidDataException($"Release metadata exceeds its {maxBytes / (1024 * 1024)} MiB budget.");
             bytes.Write(buffer, 0, read);
         }
+        if (response.Content.Headers.ContentLength is { } expected && bytes.Length < expected)
+            throw new HttpIOException(HttpRequestError.ResponseEnded, "The metadata response ended before its declared length.");
         byte[] json = bytes.ToArray();
         using (var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 }))
         {
@@ -157,9 +268,18 @@ public class ManifestReleasesFeedProviderService(
     public async Task<ReleaseManifest?> GetManifest(FeedInfo feed)
     {
         feed = feed.ForRecipeFeed(_environmentProvider);
-        string? directUrl = feed.GetManifestUrl(launcherConfigService.Config.PatchDownloadSource);
+        var source = launcherConfigService.Config.PatchDownloadSource;
+        if (feed.PublicChannel is { } channel)
+        {
+            var manifest = await GetPublicChannelAsync(source, channel);
+            // List only what this host can install.
+            if (!_os.IsWindows() && !_os.IsNativeUnix())
+                manifest.Patches.RemoveAll(patch => patch.ReleaseId is not null);
+            return manifest;
+        }
+        string? directUrl = feed.GetManifestUrl(source);
         if (!string.IsNullOrWhiteSpace(directUrl))
-            return await GetPublicManifest(directUrl, launcherConfigService.Config.PatchDownloadSource);
+            return await GetPublicManifest(directUrl, source, feed.GetManifestUrl(source.GetAlternate()));
 
         var (owner, name) = ParseRepository(feed.Repository);
 
@@ -178,17 +298,7 @@ public class ManifestReleasesFeedProviderService(
             using var response = await _downloadClient.SendAsync(request);
             log.Info($"Manifest fetch {rawUrl} -> HTTP {(int)response.StatusCode} {response.StatusCode}, ContentLength={response.Content.Headers.ContentLength}.");
             response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync();
-            var manifest = await System.Text.Json.JsonSerializer.DeserializeAsync<ReleaseManifest>(stream);
-            if (manifest == null)
-            {
-                log.Warn($"Manifest at {rawUrl} deserialized to null.");
-            }
-            else
-            {
-                ReleaseManifestValidator.Validate(manifest);
-            }
-            return manifest;
+            return ReleaseManifestValidator.Read(await response.Content.ReadAsByteArrayAsync());
         }
         catch (Exception ex)
         {
@@ -197,28 +307,41 @@ public class ManifestReleasesFeedProviderService(
         }
     }
 
-    private async Task<ReleaseManifest?> GetPublicManifest(string url, PatchDownloadSource source)
+    private async Task<ReleaseManifest> GetPublicChannelAsync(PatchDownloadSource source, string channel)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        try
+        {
+            byte[] json = await DownloadMetadataAsync(
+                () => SendManifestRequestAsync(PublicManifestUrl(source, channel), null, timeout.Token),
+                ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES, timeout.Token, retryInterrupted: false);
+            return ParseManifest(json, channel);
+        }
+        catch (Exception failure) when (!ReleaseManifestValidator.NeedsNewerLauncher(failure))
+        {
+            log.Error($"Could not read the {channel} release list from {source}.", failure);
+            throw new PatchDownloadException(source, $"Could not load the {source} release manifest.", failure);
+        }
+    }
+
+    private async Task<ReleaseManifest?> GetPublicManifest(string url, PatchDownloadSource source, string? alternate)
     {
         var ct = CancellationToken.None;
         log.Info($"Fetching {source} manifest: {url}");
-        var request = CreateRequest(HttpMethod.Get, url);
+        using var request = CreateRequest(HttpMethod.Get, url);
         try
         {
             using var response = await _downloadClient.SendAsync(request, ct);
             log.Info($"Manifest fetch {url} -> HTTP {(int)response.StatusCode} {response.StatusCode}, ContentLength={response.Content.Headers.ContentLength}.");
             response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync(ct);
-            var manifest = await System.Text.Json.JsonSerializer.DeserializeAsync<ReleaseManifest>(stream, cancellationToken: ct);
-            if (manifest is null)
-                throw new InvalidDataException($"Manifest at {url} deserialized to null.");
-
-            ReleaseManifestValidator.Validate(manifest);
-            return manifest;
+            return ReleaseManifestValidator.Read(await response.Content.ReadAsByteArrayAsync(ct));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReleaseManifestValidator.NeedsNewerLauncher(ex))
         {
             log.Error($"Manifest fetch failed for {url}.", ex);
-            throw new PatchDownloadException(source, $"Could not load the {source} release manifest.", ex);
+            bool canSwitch = Uri.TryCreate(alternate, UriKind.Absolute, out var mirror) &&
+                mirror.Scheme == "https" && mirror.UserInfo.Length == 0 && mirror != request.RequestUri;
+            throw new PatchDownloadException(source, $"Could not load the {source} release manifest.", ex, canSwitch);
         }
     }
 
@@ -332,7 +455,7 @@ public class ManifestReleasesFeedProviderService(
         response.EnsureSuccessStatusCode();
         if (response.RequestMessage?.RequestUri is { } final && (final.Scheme != "https" || final.Host != "api.github.com"))
             throw new InvalidDataException("GitHub release metadata redirected outside its HTTPS API.");
-        return await ReadMetadataAsync(response, ct);
+        return await ReadMetadataAsync(response, ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES, ct);
     }
 
     private static void AddAssets(FeedInfo feed, Dictionary<string, string> assets, JsonElement page)

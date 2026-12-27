@@ -10,6 +10,7 @@ using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
+using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 
@@ -297,6 +298,116 @@ public partial class FullSourcePreparationServiceTest
         }));
         Assert.That(progress.Select(report => report.Bytes), Is.Ordered);
         Assert.That(progress.Last().Bytes, Is.EqualTo(progress.Last().Total));
+    }
+
+    /// <summary>
+    /// A normalized source can still need the original boot.config to recover published settings.
+    /// </summary>
+    /// <param name="evidence">Where the launcher can obtain the historical settings.</param>
+    /// <param name="repair">True to repair a missing file, false to update from a stock-only recipe.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase("donor", true)]
+    [TestCase("donor", false)]
+    [TestCase("warm", true)]
+    [TestCase("warm-copy", true)]
+    [TestCase("warm-tampered", true)]
+    [TestCase("live", true)]
+    [TestCase("literal", true)]
+    [TestCase("descriptor", true)]
+    [Platform("Win,Linux")]
+    public async Task HistoricalPrepatch_UsesDonorOnlyWhenBootSettingsRequireIt(string evidence, bool repair)
+    {
+        using var native = new NativeLinuxFixture($"-historical-boot-{evidence}-{repair}");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        fixture.Entry.KeepStockBackup = false;
+        var fs = fixture.Fs;
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        async Task ApplyAsync(bool repairing) => await service.ApplyToFolder(await SelectedPlan(fixture, repairing),
+            fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        if (!repair)
+            await ApplyAsync(false);
+        const string boot = BootConfigFile.RELATIVE_PATH;
+        byte[] original = HistoricalBoot;
+        Put(fs, fixture.Install, boot, original);
+        var descriptor = fixture.Patch.FullSource!;
+        string path = At(fs, fixture.Artifact, "release.json");
+        var manifest = new ReleaseRecipePipeline(fs).Inspect(fixture.Artifact, fixture.Patch.ChecksumSha256!,
+            descriptor.TargetManifestSha256);
+        if (evidence == "literal")
+        {
+            manifest = AddHistoricalBootRecipe(fixture, fixture.Artifact, manifest, fixture.Target);
+        }
+        else
+        {
+            var variant = manifest.Variants.Single();
+            var common = ReleaseManifestValidator.GetPrepatchBaseline(descriptor)!;
+            variant = variant with
+            {
+                SourceManifest = common.ToJsonWithBootConfig(original.Length, Digest(original)),
+                ExactCopies = new Dictionary<string, string>(variant.ExactCopies ?? []) { [boot] = boot }
+            };
+            manifest = manifest with
+            {
+                TargetManifest = fixture.Target.ToJsonWithBootConfig(original.Length, Digest(original)), Variants = [variant]
+            };
+            Put(fs, fixture.Artifact, "release.json", JsonSerializer.SerializeToUtf8Bytes(manifest));
+        }
+        byte[] marker = fs.File.ReadAllBytes(path);
+        fixture.Patch = fixture.Patch with
+        {
+            Size = marker.Length, ChecksumSha256 = Digest(marker),
+            FullSource = descriptor with
+            {
+                ReleaseId = repair ? RELEASE_ID : "historical-update",
+                TargetManifest = manifest.TargetManifest, TargetManifestSha256 = Digest(manifest.TargetManifest),
+                BootConfigSettings = evidence == "descriptor" ? BootConfigFile.ReadSettings(original) : null,
+                DownloadBytes = marker.Length + manifest.Packs.Sum(pack => (long)pack.Length)
+            }
+        };
+        fixture.SuppliedFeed = fixture.Feed() with { Patches = [fixture.Patch] };
+        if (repair)
+        {
+            await ApplyAsync(false);
+            fs.File.Delete(At(fs, fixture.Install, evidence == "warm-copy" ? SHARED : WEM));
+        }
+        bool warm = evidence is "warm" or "warm-copy" or "warm-tampered";
+        if (warm)
+        {
+            var common = ReleaseManifestValidator.GetPrepatchBaseline(descriptor)!;
+            string cache = At(fs, fixture.Storage, $"full-source-preparation-v1/baselines/{Digest(common.ToJson())}");
+            CopyTree(fs, At(fs, fixture.Root, "normalized"), cache, common);
+            Assert.That(fs.File.Exists(At(fs, cache, boot)), Is.False);
+        }
+        if (evidence == "donor" || warm)
+        {
+            fixture.Entry.StockSourceFolder = fixture.StockRoot;
+            byte[] donor = original.ToArray();
+            if (evidence == "warm-tampered")
+                donor[^2] ^= 1;
+            Put(fs, fixture.StockRoot, boot, donor);
+        }
+        if (evidence != "live")
+        {
+            byte[] edited = original.ToArray();
+            edited[0] ^= 1;
+            Put(fs, fixture.Install, boot, edited);
+        }
+
+        // Only boot.config may be needed from the donor. The cache can supply the shared file.
+        using var held = warm ? fs.File.Open(At(fs, fixture.StockRoot, SHARED), FileMode.Open, FileAccess.Read, FileShare.None) : null;
+        if (evidence == "warm-tampered")
+        {
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAsync(repair));
+            Assert.That(error!.Message, Does.Contain("cannot be reconstructed from verified inputs"));
+            Assert.That(fs.File.Exists(At(fs, fixture.Install, WEM)), Is.False);
+            return;
+        }
+        await ApplyAsync(repair);
+        AssertTree(fs, fixture.Install, fixture.Target);
+        Assert.That(fixture.Coordinator().GetPublishedBootConfigSettings(fixture.Entry.Id),
+            Is.EqualTo(BootConfigFile.ReadSettings(original)));
     }
 
     /// <summary>

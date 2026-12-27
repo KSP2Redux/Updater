@@ -174,6 +174,31 @@ public class LauncherConfigServiceTest
     }
 
     [Test]
+    public void PublicChannel_MigratesOldProfilesWithoutReplacingCustomOrAuthenticatedSources()
+    {
+        var fs = new MockFileSystem();
+        var environment = new Mock<IEnvironmentProvider>();
+        environment.Setup(ep => ep.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)).Returns(fs.Path.GetFullPath("appdata"));
+        LauncherConfigService Open() => new(fs, environment.Object, Mock.Of<IMessageBoxService>(), Mock.Of<ILogService>());
+        var original = Open();
+        const string filename = "manifest-beta.json";
+        const string custom = "https://mirror.test/manifest-beta.json";
+        original.Config.Feeds =
+        [
+            new FeedInfo { Repository = "KSP2Redux/Redux", Filename = filename },
+            new FeedInfo { Repository = LauncherConfig.PUBLIC_REPOSITORY, Filename = filename, R2ManifestUrl = custom },
+            new FeedInfo { Repository = LauncherConfig.PUBLIC_REPOSITORY, Filename = filename, TokenEnvironmentVariable = "PRIVATE_TOKEN" }
+        ];
+        original.Save();
+
+        var feeds = Open().Config.Feeds;
+        Assert.That(feeds[0].GetManifestUrl(PatchDownloadSource.GitHub), Is.EqualTo($"{LauncherConfig.GITHUB_MANIFEST_BASE_URL}/{filename}"));
+        Assert.That(feeds[0].GetManifestUrl(PatchDownloadSource.R2), Is.EqualTo($"{LauncherConfig.R2_MANIFEST_BASE_URL}/{filename}"));
+        Assert.That(feeds[1].GetManifestUrl(PatchDownloadSource.R2), Is.EqualTo(custom));
+        Assert.That(feeds[2].GetManifestUrl(PatchDownloadSource.R2), Is.Null);
+    }
+
+    [Test]
     public void Constructor_FirstRunWithoutAConfigFolder_WritesAFreshConfig()
     {
         var fileSystem = new MockFileSystem();

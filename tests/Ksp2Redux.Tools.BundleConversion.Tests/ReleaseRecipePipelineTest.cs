@@ -67,6 +67,28 @@ public class ReleaseRecipePipelineTest
         Assert.That(_fileSystem.File.ReadAllBytes(BASELINE + @"\old.bin"), Is.EqualTo(old));
     }
 
+    /// <summary>Adjacent literals from different outputs share a read, even after a backwards seek.</summary>
+    [Test]
+    public void AdjacentLiteralChunksReuseBufferedPackReads()
+    {
+        var baseline = WriteContract(BASELINE, ("old.bin", [0]));
+        var entries = Enumerable.Range(1, 32)
+            .Select(i => (Path: $"{i:D2}.bin", Bytes: Enumerable.Repeat((byte)i, 2048).ToArray())).ToList();
+        entries.Add(("repeat.bin", entries[1].Bytes));
+        var target = WriteContract(TARGET, entries.ToArray());
+        var release = Publish(target, baseline);
+        var manifest = ReadManifest();
+        Assert.That(manifest.Packs, Has.Count.EqualTo(1));
+        Assert.That(manifest.Chunks, Has.Count.EqualTo(entries.Count - 1));
+        var streams = _fileSystem.Statistics.FileStream;
+        int Reads() => streams[ARTIFACT + @"\pack-000000.bin"].Methods.Count(call => call.Name == "Read");
+        int before = Reads();
+        Prepare(release, baseline);
+        Assert.That(Reads() - before, Is.Positive.And.LessThan(entries.Count / 2));
+        foreach (var file in entries)
+            Assert.That(_fileSystem.File.ReadAllBytes(STAGE + @"\" + file.Path), Is.EqualTo(file.Bytes));
+    }
+
     /// <summary>
     /// Store incompressible chunks raw, split packs at their bound and stage across pack boundaries.
     /// </summary>
@@ -231,6 +253,51 @@ public class ReleaseRecipePipelineTest
         Assert.That(_fileSystem.File.ReadAllBytes(STAGE + @"\nested\renamed.bin"), Is.EqualTo(new byte[] { 2 }));
         Assert.That(_fileSystem.File.ReadAllBytes(STAGE + @"\modified.bin"), Is.EqualTo(new byte[] { 4 }));
         Assert.That(_fileSystem.File.ReadAllBytes(BASELINE + @"\old.bin"), Is.EqualTo(new byte[] { 2 }));
+    }
+
+    /// <summary>
+    /// A projected stage needs only the bindings used by its outputs, including exact copies.
+    /// A complete-source prepare still rejects a missing source file.
+    /// </summary>
+    [Test]
+    public void ProjectedPreparationSkipsInputsUsedOnlyByRetainedOutputs()
+    {
+        byte[] sourceBytes = RandomBytes(650000);
+        byte[] retainedInput = sourceBytes[..250000];
+        byte[] changedInput = sourceBytes[250000..];
+        byte[] copy = [5, 7, 11];
+        byte[] changed = changedInput.Concat(new byte[] { 3 }).ToArray();
+        var baseline = WriteContract(BASELINE, ("a-retained.bin", retainedInput),
+            ("b-copy.bin", copy), ("c-changed.bin", changedInput));
+        var target = WriteContract(TARGET, ("retained.bin", retainedInput.Concat(new byte[] { 2 }).ToArray()),
+            ("renamed.bin", copy), ("changed.bin", changed));
+        var bindings = new[]
+        {
+            new ReleaseRecipeSource("a-retained.bin", BundleRecipeSourceKind.RawFile),
+            new ReleaseRecipeSource("c-changed.bin", BundleRecipeSourceKind.RawFile),
+        };
+        var published = _pipeline.PublishHosted(TARGET, target,
+            [new ReleaseRecipeSourceTree(BASELINE, baseline, bindings)], ARTIFACT);
+        var manifest = _pipeline.Inspect(ARTIFACT, published.ArtifactSha256, published.TargetManifestSha256);
+        var retainedPaths = new HashSet<string>(StringComparer.Ordinal) { "retained.bin" };
+        var retainedRecipe = manifest.Variants[0].Files.Single(file => file.Path == "retained.bin");
+        Assert.That(retainedRecipe.SourceIndices, Does.Contain(0));
+        var changedRecipe = manifest.Variants[0].Files.Single(file => file.Path == "changed.bin");
+        Assert.That(changedRecipe.SourceIndices, Is.EqualTo(new[] { 1 }));
+        _fileSystem.File.Delete(BASELINE + @"\a-retained.bin");
+        Assert.Throws<FileNotFoundException>(() => Prepare(published, baseline));
+        var packs = Enumerable.Range(0, manifest.Packs.Count)
+            .Select(index => ARTIFACT + $@"\pack-{index:D6}.bin").ToArray();
+
+        _pipeline.PrepareDownloadedFromRecipeInputs(ARTIFACT + @"\release.json",
+            published.ArtifactSha256, published.TargetManifestSha256, packs, BASELINE, baseline, STAGE,
+            retainedTargetPaths: retainedPaths);
+
+        Assert.That(ReleaseRecipePipeline.GetRecipeInputContract(manifest, baseline, retainedPaths).Files
+            .Select(file => file.Path), Is.EquivalentTo(new[] { "b-copy.bin", "c-changed.bin" }));
+        Assert.That(_fileSystem.File.Exists(STAGE + @"\retained.bin"), Is.False);
+        Assert.That(_fileSystem.File.ReadAllBytes(STAGE + @"\renamed.bin"), Is.EqualTo(copy));
+        Assert.That(_fileSystem.File.ReadAllBytes(STAGE + @"\changed.bin"), Is.EqualTo(changed));
     }
 
     /// <summary>
@@ -488,6 +555,26 @@ public class ReleaseRecipePipelineTest
 
         Assert.Throws<InvalidDataException>(() => Prepare(result, baseline));
 
+        Assert.That(_fileSystem.Directory.Exists(STAGE), Is.False);
+    }
+
+    /// <summary>
+    /// A verified pack can supply valid bytes for the wrong file. Reject that stage before returning it.
+    /// </summary>
+    [Test]
+    public void ValidLiteralForWrongTargetLeavesNoStage()
+    {
+        var baseline = WriteContract(BASELINE, ("old.bin", new byte[] { 1 }));
+        var target = WriteContract(TARGET, ("a.bin", new byte[] { 2 }), ("b.bin", new byte[] { 3 }));
+        var published = Publish(target, baseline);
+        var manifest = ReadManifest();
+        var files = manifest.Variants[0].Files;
+        files[0].PayloadChunks[0] = files[1].PayloadChunks[0];
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(manifest);
+        _fileSystem.File.WriteAllBytes(ARTIFACT + @"\release.json", json);
+        published = published with { ArtifactSha256 = Convert.ToHexString(SHA256.HashData(json)) };
+
+        Assert.Throws<InvalidDataException>(() => Prepare(published, baseline));
         Assert.That(_fileSystem.Directory.Exists(STAGE), Is.False);
     }
 

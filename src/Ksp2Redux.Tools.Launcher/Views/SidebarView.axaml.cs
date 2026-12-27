@@ -60,6 +60,7 @@ public partial class SidebarView : UserControl
             case HomeTabViewModel.MainButtonState.Install:
                 installButton.IsVisible = true;
                 break;
+            case HomeTabViewModel.MainButtonState.Downgrade:
             case HomeTabViewModel.MainButtonState.Update:
                 updateButton.IsVisible = true;
                 break;

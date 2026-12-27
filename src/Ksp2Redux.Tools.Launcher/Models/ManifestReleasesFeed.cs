@@ -16,6 +16,11 @@ public class ManifestReleasesFeed(
 
     public Exception? LastUpdateException { get; private set; }
 
+    /// <summary>
+    /// Whether the last refresh failed because only a newer launcher can read this feed.
+    /// </summary>
+    public bool NeedsNewerLauncher => ReleaseManifestValidator.NeedsNewerLauncher(LastUpdateException);
+
     /// <summary>The repository and manifest file this feed reads.</summary>
     public FeedInfo Info => feed;
 
@@ -69,33 +74,30 @@ public class ManifestReleasesFeed(
 
     public IEnumerable<GameVersion> GetAllVersions()
     {
-        if (_manifest?.Patches != null)
-            foreach (var release in _manifest.Patches)
-            {
-                var pversion = release.ParseVersion();
-                pversion.Channel = CurrentChannel;
-                pversion.ReleasedAt = release.ReleasedAt;
-                pversion.Label = release.Label;
-                yield return pversion;
-            }
+        if (_manifest?.Patches is null) yield break;
+
+        // Keep every route in the graph. The picker shows each version once.
+        foreach (var release in _manifest.Patches.DistinctBy(patch => patch.Version))
+        {
+            var version = release.ParseVersion();
+            version.Channel = CurrentChannel;
+            version.ReleasedAt = release.ReleasedAt;
+            version.Label = release.Label;
+            yield return version;
+        }
     }
 
-    public GameVersion? GetLatestVersion()
-    {
-        var latest = _manifest?.Patches?
-            .Where(p => !string.IsNullOrWhiteSpace(p.Version))
-            .OrderByDescending(p => p.ReleasedAt)
-            .FirstOrDefault();
-        if (latest is null) return null;
-        var v = latest.ParseVersion();
-        v.Channel = CurrentChannel;
-        v.ReleasedAt = latest.ReleasedAt;
-        v.Label = latest.Label;
-        return v;
-    }
+    /// <summary>Order distinct builds consistently for Home, CLI listing and updates.</summary>
+    /// <returns>Published versions, oldest first.</returns>
+    public IEnumerable<GameVersion> GetVersionsByReleaseDate() => GetAllVersions()
+        .OrderBy(version => version.ReleasedAt)
+        .ThenBy(version => version.VersionNumber)
+        .ThenBy(version => uint.TryParse(version.BuildNumber, out uint build) ? build : 0);
+
+    public GameVersion? GetLatestVersion() => GetVersionsByReleaseDate().LastOrDefault();
 
     //find the best path to use to get user to the correct game version from their game version
-    public InstallPlan GetPatchListToVersion(GameVersion fromGameVersion, GameVersion toGameVersion)
+    public InstallPlan GetPatchListToVersion(GameVersion fromGameVersion, GameVersion toGameVersion, bool fromManagedInstall = false)
     {
         if (_manifest?.Patches is null) return new InstallPlan();
 
@@ -108,7 +110,7 @@ public class ManifestReleasesFeed(
             return fullSource;
 
         var patchesByOutput = _manifest.Patches
-            .Where(p => !string.IsNullOrWhiteSpace(p.Version) && p.FullSource is null)
+            .Where(p => !string.IsNullOrWhiteSpace(p.Version) && p.ReleaseId is null)
             .GroupBy(p => p.Version, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
 
@@ -118,6 +120,8 @@ public class ManifestReleasesFeed(
         HashSet<string> visiting = [with(StringComparer.OrdinalIgnoreCase)];
         if (GetPlan(startVersion, targetVersion, new InstallPlan()) is {} result)
         {
+            result.RestoreManagedStock = fromManagedInstall;
+            result.TargetVersion = toGameVersion;
             return result;
         }
 
@@ -147,7 +151,7 @@ public class ManifestReleasesFeed(
             {
                 foreach (var patch in patches)
                 {
-                    if (patch.Requires.Version == from)
+                    if (!fromManagedInstall && patch.Requires.Version == from)
                     {
                         bestPlan = new InstallPlan();
                         bestPlan.ApplyPatchFile(new PatchDownloadRequest(feed, patch, downloadStorageDir), LocalizationService.Default.Message("Plan.ApplyPatchFromVersion", to, from));
@@ -187,13 +191,15 @@ public class ManifestReleasesFeed(
     internal InstallPlan? GetFullSourcePlan(GameVersion version, bool repair)
     {
         string targetVersion = $"{version.VersionNumber}.{version.BuildNumber}";
-        var descriptor = _manifest?.Patches.SingleOrDefault(patch => patch.Version == targetVersion && patch.FullSource is not null)?.FullSource;
-        return descriptor is null ? null : new InstallPlan
+        var release = _manifest?.Patches.SingleOrDefault(patch => patch.Version == targetVersion && patch.ReleaseId is not null);
+        return release is null ? null : new InstallPlan
         {
-            FullSourceReleaseId = descriptor.ReleaseId, FullSourceChannel = CurrentChannel,
-            FullSourceVersion = targetVersion, FullSourceDownloadBytes = descriptor.DownloadBytes,
-            FullSourceFeed = feed.SnapshotAuthority(), FullSourceManifestSha256 = IdentityDigest(descriptor),
-            FullSourcePublishedManifestSha256 = descriptor.TargetManifestSha256,
+            FullSourceReleaseId = release.ReleaseId, FullSourceChannel = CurrentChannel,
+            FullSourceVersion = targetVersion,
+            FullSourceDownloadBytes = release.Omni?.DownloadBytes ?? release.FullSource!.DownloadBytes,
+            FullSourceFeed = feed.SnapshotAuthority(),
+            FullSourceManifestSha256 = release.Omni?.NormalizedTargetManifestSha256 ?? IdentityDigest(release.FullSource!),
+            FullSourcePublishedManifestSha256 = release.Omni?.TargetManifestSha256 ?? release.FullSource!.TargetManifestSha256,
             IsFullSourceRepair = repair
         };
     }

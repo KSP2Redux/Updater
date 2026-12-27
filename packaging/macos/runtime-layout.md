@@ -1,10 +1,12 @@
 # macOS runtime
 
-KSP2 has no macOS build, so the macOS launcher runs the Windows build through Wine, with
+The macOS launcher runs Windows builds through Wine, with
 [DXMT](https://github.com/3Shain/dxmt) translating Direct3D 11 to Metal. Both are LGPL-2.1, so the
 runtime can ship inside the launcher as long as its source is published alongside each release.
 
-Only the macOS download carries it. Build it, then bundle it into the app:
+An optional native game layer in a compatible release can run without Wine.
+The macOS download includes the runtime so players can use Windows-only releases
+and older snapshots. Build it, then bundle it into the app.
 
 ```sh
 packaging/macos/build-runtime.sh --install-deps --test-game ~/path/to/stock-or-redux/KSP2
@@ -24,6 +26,10 @@ copies the result into `KSP2 Redux.app/Contents/Resources/wine-runtime`.
 - `.github/workflows/release.yaml` builds the runtime through the workflow above, packs
   `Ksp2Redux-macos-arm64.dmg`, attaches it to the new release, and adds the Wine and DXMT source
   links to the release notes.
+- `.github/workflows/macos-package.yml` packs and checks the same two files for a preview and keeps
+  them as an artifact. Start it by hand with the version to build as:
+  `gh workflow run macos-package.yml --ref main -f version=0.6.5.4`. It also runs for pull requests
+  that touch `build-mac-app.sh`.
 
 CI cannot run `--test-game`, since there is no KSP2 install on a runner. Run it locally whenever the
 pinned versions change.

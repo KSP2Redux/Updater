@@ -1,5 +1,4 @@
 using AssetsTools.NET;
-using LZ4ps;
 
 namespace Ksp2Redux.Tools.BundleConversion.Bundles;
 
@@ -118,12 +117,13 @@ internal sealed class UnityFsBundle : IDisposable
     /// <param name="decompressedSize">The size the block decompresses to.</param>
     /// <returns>The decompressed bytes.</returns>
     /// <exception cref="InvalidDataException">The block is corrupt.</exception>
-    // LZ4ps does not bounds-check its input, so a corrupt block can throw anything, IndexOutOfRangeException included.
     internal static byte[] DecodeLz4(byte[] compressed, int decompressedSize)
     {
+#if UNITY_EDITOR
+        // Unity provides the AssetsTools decoder, which can throw several exception types on corrupt input.
         try
         {
-            return LZ4Codec.Decode32(compressed, 0, compressed.Length, decompressedSize);
+            return LZ4ps.LZ4Codec.Decode32(compressed, 0, compressed.Length, decompressedSize);
         }
         catch (Exception e)
         {
@@ -131,6 +131,16 @@ internal sealed class UnityFsBundle : IDisposable
                 $"An LZ4 block of {compressed.Length} bytes did not decompress to {decompressedSize} bytes ({e.GetType().Name}: {e.Message})",
                 e);
         }
+#else
+        if (decompressedSize < 0)
+            throw new InvalidDataException("An LZ4 block cannot have a negative decoded size.");
+        if (decompressedSize == 0)
+            return Array.Empty<byte>();
+        var decoded = new byte[decompressedSize];
+        if (K4os.Compression.LZ4.LZ4Codec.Decode(compressed.AsSpan(), decoded.AsSpan()) != decompressedSize)
+            throw new InvalidDataException($"An LZ4 block of {compressed.Length} bytes did not decompress to {decompressedSize} bytes.");
+        return decoded;
+#endif
     }
 
     internal static byte[] DecodeLzma(byte[] compressed, int decompressedSize)

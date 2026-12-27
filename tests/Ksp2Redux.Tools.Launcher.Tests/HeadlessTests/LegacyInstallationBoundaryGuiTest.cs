@@ -88,6 +88,59 @@ public class LegacyInstallationBoundaryGuiTest
     [AvaloniaTest]
     public Task PendingTransactionBlocksWineGuiLaunch() => AssertBlockedLaunchAsync(true, true);
 
+    private static void InterruptLegacyRestore()
+    {
+        TestAppBuilder.EnvironmentProvider.ProcessPath = @"C:\Tools\redux-launcher.exe";
+        Bootstrap(false, false);
+        var fs = TestAppBuilder.FileSystem;
+        fs.File.Delete($@"{INSTALL_ROOT}\unknown.txt");
+        TestHelpers.InterruptLegacyRestore(fs, TestAppBuilder.ZipFileService, INSTALL_ROOT);
+    }
+
+    [AvaloniaTest]
+    public async Task InterruptedLegacyRestore_RejectsProfileChangeDuringBundleRevert()
+    {
+        InterruptLegacyRestore();
+        var installs = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>();
+        TestAppBuilder.BundleConversion
+            .Setup(service => service.RevertAsync(INSTALL_ROOT, It.IsAny<Action<LogMessage>>(), It.IsAny<CancellationToken>()))
+            .Callback(() => installs.ActiveEntry!.ExePath = @"C:\Other\KSP2_x64.exe").Returns(Task.CompletedTask);
+        var before = Snapshot();
+
+        await TestAppBuilder.ServiceProvider.GetRequiredService<SettingsTabViewModel>().UninstallRedux();
+
+        Assert.That(installs.ActiveEntry!.ExePath, Is.EqualTo(@"C:\Other\KSP2_x64.exe"));
+        Assert.That(Snapshot(), Is.EqualTo(before));
+    }
+
+    [AvaloniaTest]
+    public async Task InterruptedLegacyRestore_SettingsRecoversMissingExecutableAndParkedPreferences()
+    {
+        InterruptLegacyRestore();
+        var fs = TestAppBuilder.FileSystem;
+        fs.Directory.CreateDirectory($@"{INSTALL_ROOT}\UninstallTemp\Redux\BundleConversion");
+        fs.File.WriteAllText($@"{INSTALL_ROOT}\UninstallTemp\Redux\BundleConversion\journal", "parked");
+        bool revertedWithJournal = false;
+        TestAppBuilder.BundleConversion
+            .Setup(service => service.RevertAsync(INSTALL_ROOT, It.IsAny<Action<LogMessage>>(), It.IsAny<CancellationToken>()))
+            .Callback(() => revertedWithJournal = fs.File.Exists($@"{INSTALL_ROOT}\Redux\BundleConversion\journal"))
+            .Returns(Task.CompletedTask);
+        var installs = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>();
+        installs.TryLoadKsp2Install();
+        Assert.That(installs.Ksp2!.IsValid, Is.False);
+
+        await TestAppBuilder.ServiceProvider.GetRequiredService<SettingsTabViewModel>().UninstallRedux();
+
+        Assert.That(installs.Ksp2!.IsValid, Is.True);
+        Assert.That(revertedWithJournal, Is.True);
+        Assert.That(fs.File.ReadAllText($@"{INSTALL_ROOT}\KSP2_x64.exe"), Is.EqualTo("original"));
+        Assert.That(fs.File.ReadAllText($@"{INSTALL_ROOT}\Redux\Config\settings.json"), Is.EqualTo("current"));
+        Assert.That(fs.File.ReadAllText($@"{INSTALL_ROOT}\KSP2_x64_Data\StreamingAssets\game.bundle"), Is.EqualTo("original bundle"));
+        Assert.That(fs.File.Exists($@"{INSTALL_ROOT}\uninstall.zip"), Is.False);
+        TestAppBuilder.BundleConversion.Verify(service => service.RevertAsync(INSTALL_ROOT, It.IsAny<Action<LogMessage>>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     /// <summary>
     /// A completed full archive is preserved through Settings' direct Redux restore path.
     /// </summary>

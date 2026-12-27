@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.IO.Abstractions;
 using System.Net;
 using System.Security.Cryptography;
+using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
@@ -134,8 +136,14 @@ public class SteamDepotDownloader(ISteamSessionService session, IFileSystem file
     }
 
     /// <inheritdoc />
-    public Task DownloadAsync(uint appId, string targetDirectory, IProgress<SteamDownloadProgress> progress, CancellationToken cancellationToken) =>
-        DownloadCoreAsync(appId, null, targetDirectory, null, progress, cancellationToken);
+    public async Task DownloadAsync(uint appId, string targetDirectory, IProgress<SteamDownloadProgress> progress, CancellationToken cancellationToken)
+    {
+        if (appId == KSP2_APP_ID && await installationStateService.TryRedownloadClearedGameAsync(targetDirectory,
+                stock => DownloadCoreAsync(appId, null, targetDirectory, null, progress, cancellationToken, stock, requireEmpty: true),
+                cancellationToken))
+            return;
+        await DownloadCoreAsync(appId, null, targetDirectory, null, progress, cancellationToken);
+    }
 
     /// <inheritdoc />
     public Task DownloadDepotsAsync(uint appId, IReadOnlyList<SteamDepot> depots, string targetDirectory,
@@ -159,9 +167,11 @@ public class SteamDepotDownloader(ISteamSessionService session, IFileSystem file
 
     // Selective restores use checked temporary files. Pinned depots retain the owned Windows depot check.
     private async Task DownloadCoreAsync(uint appId, IReadOnlyList<SteamDepot>? pinnedDepots, string targetDirectory, HashSet<string>? only,
-        IProgress<SteamDownloadProgress> progress, CancellationToken cancellationToken)
+        IProgress<SteamDownloadProgress> progress, CancellationToken cancellationToken, StockBaselineManifest? replacement = null,
+        bool requireEmpty = false)
     {
-        installationStateService.EnsureLegacyMutationAllowed(targetDirectory);
+        if (replacement is null)
+            installationStateService.EnsureLegacyMutationAllowed(targetDirectory);
         var connection = RequireConnection();
         progress.Report(new SteamDownloadProgress(0, 0, 0, 0, STAGE_CHECKING));
         var availableDepots = await GetDepotsAsync(appId, cancellationToken);
@@ -206,11 +216,21 @@ public class SteamDepotDownloader(ISteamSessionService session, IFileSystem file
         void Report(string stage) => progress.Report(new SteamDownloadProgress(
             Interlocked.Read(ref downloadedBytes), totalBytes, Volatile.Read(ref filesDone), filesTotal, stage));
 
-        installationStateService.EnsureLegacyMutationAllowed(targetDirectory);
+        InstallTransactionEngine? paths = null;
+        if (replacement is null)
+            installationStateService.EnsureLegacyMutationAllowed(targetDirectory);
+        if (requireEmpty)
+        {
+            paths = new InstallTransactionEngine(fileSystem);
+            ValidateReplacement(paths, targetDirectory, replacement, files.Where(item => !IsDirectory(item.File))
+                .Select(item => (item.File.FileName, item.File.TotalSize)));
+        }
         fileSystem.Directory.CreateDirectory(targetDirectory);
         foreach (var (_, _, file) in files.Where(f => IsDirectory(f.File)))
         {
-            fileSystem.Directory.CreateDirectory(ResolveInside(targetDirectory, file.FileName));
+            string directory = ResolveInside(targetDirectory, file.FileName);
+            paths?.ValidateControlledPath(directory);
+            fileSystem.Directory.CreateDirectory(directory);
         }
 
         using var throttle = new SemaphoreSlim(MAX_CONCURRENT_CHUNKS);
@@ -221,9 +241,10 @@ public class SteamDepotDownloader(ISteamSessionService session, IFileSystem file
             async (item, token) =>
             {
                 var path = ResolveInside(targetDirectory, item.File.FileName);
+                paths?.ValidateControlledPath(path);
                 fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(path)!);
 
-                if (await IsAlreadyComplete(path, item.File, token))
+                if (!requireEmpty && await IsAlreadyComplete(path, item.File, token))
                 {
                     Interlocked.Add(ref downloadedBytes, (long)item.File.TotalSize);
                     Interlocked.Increment(ref filesDone);
@@ -232,7 +253,8 @@ public class SteamDepotDownloader(ISteamSessionService session, IFileSystem file
                 }
 
                 var destination = only is null ? path : path + RESTORE_SUFFIX;
-                await using (var stream = fileSystem.FileStream.New(destination, FileMode.Create, FileAccess.Write, FileShare.None))
+                var mode = requireEmpty ? FileMode.CreateNew : FileMode.Create;
+                await using (var stream = fileSystem.FileStream.New(destination, mode, FileAccess.Write, FileShare.None))
                 {
                     stream.SetLength((long)item.File.TotalSize);
                     var writeLock = new SemaphoreSlim(1, 1);
@@ -285,6 +307,23 @@ public class SteamDepotDownloader(ISteamSessionService session, IFileSystem file
 
         Report("Finished");
         log.Info($"Downloaded app {appId} ({filesTotal} files, {totalBytes} bytes) into {targetDirectory}.");
+    }
+
+    // Check the store's layout before downloading chunks. The coordinator verifies every original hash afterward.
+    internal void ValidateReplacement(InstallTransactionEngine paths, string root, StockBaselineManifest? stock,
+        IEnumerable<(string Name, ulong Size)> files)
+    {
+        paths.ValidateControlledPath(root);
+        if (fileSystem.Directory.Exists(root) && fileSystem.Directory.EnumerateFileSystemEntries(root).Any())
+            throw Loc.Message("Install.StockSource.Empty").ToException(message => new IOException(message));
+        if (stock is null)
+            return;
+        var available = files.Select(file => (file.Name.Replace('\\', '/'), file.Size)).ToHashSet();
+        foreach (var file in stock.Files)
+        {
+            if (!available.Contains((file.Path, (ulong)file.Length)))
+                throw Loc.Message("Steam.Depot.IncompatibleStock", file.Path).ToException(message => new InvalidDataException(message));
+        }
     }
 
     // Depot file names use backslashes. Callers may name a file with either kind of slash.

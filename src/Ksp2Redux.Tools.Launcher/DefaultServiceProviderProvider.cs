@@ -50,6 +50,7 @@ public static class DefaultServiceProviderProvider
             () => provider.GetRequiredService<ISteamDepotDownloader>(), provider.GetRequiredService<IZipFileService>(),
             provider.GetRequiredService<IDiskSpaceService>(), provider.GetRequiredService<IOperatingSystemService>()));
         serviceCollection.AddSingleton<IFullSourceInstallationService, FullSourceInstallationService>();
+        serviceCollection.AddSingleton<InstallCleanupQueue>();
         serviceCollection.AddSingleton<ICacheService, CacheService>();
         serviceCollection.AddSingleton<INewsService, NewsService>();
         serviceCollection.AddSingleton(SystemEnvironmentProvider.Instance);

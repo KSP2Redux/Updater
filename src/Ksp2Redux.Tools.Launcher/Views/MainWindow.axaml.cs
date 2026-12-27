@@ -15,6 +15,7 @@ using Avalonia.Threading;
 using Ksp2Redux.Tools.Launcher.Controls;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.ViewModels;
 using Ksp2Redux.Tools.Launcher.ViewModels.Home;
 using Ksp2Redux.Tools.Launcher.ViewModels.Settings;
@@ -78,15 +79,44 @@ public partial class MainWindow : Window
     private bool _parallaxFrameRequested;
 
     private SettingsTabViewModel? _motionSource;
+    internal InstallCleanupQueue? InstallCleanup { get; init; }
+    internal Action? RetryInstallCleanup { get; init; }
+    private bool _requestedCloseCleanup;
+    private bool _waitingForCloseCleanup;
 
     // Patches rewrite game files in place and only roll back when they fail, not when the process is killed,
     // so the window stays open until the player cancels the install or it finishes.
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         SaveWindowPlacement();
-        if (e.CloseReason == WindowCloseReason.OSShutdown || DataContext is not MainWindowViewModel { HomeTab.BlocksClosing: true } viewModel) return;
-        e.Cancel = true;
-        _ = viewModel.HomeTab.ExplainCloseWhileBusyAsync();
+        if (e.CloseReason == WindowCloseReason.OSShutdown)
+            return;
+        if (DataContext is MainWindowViewModel { HomeTab.BlocksClosing: true } viewModel)
+        {
+            e.Cancel = true;
+            _ = viewModel.HomeTab.ExplainCloseWhileBusyAsync();
+            return;
+        }
+        if (!_requestedCloseCleanup)
+        {
+            _requestedCloseCleanup = true;
+            RetryInstallCleanup?.Invoke();
+        }
+        if (InstallCleanup is { } queue && !queue.Completion.IsCompleted)
+        {
+            e.Cancel = true;
+            if (!_waitingForCloseCleanup)
+                _ = CloseAfterInstallCleanupAsync(queue);
+        }
+    }
+
+    private async Task CloseAfterInstallCleanupAsync(InstallCleanupQueue queue)
+    {
+        _waitingForCloseCleanup = true;
+        ShowSnackbar(TExtension.Service["Home.Cleanup.BeforeClose"]);
+        await queue.DrainAsync();
+        _waitingForCloseCleanup = false;
+        Dispatcher.UIThread.Post(Close);
     }
 
     private bool ParallaxEnabled => _motionSource?.ParallaxMotion ?? true;

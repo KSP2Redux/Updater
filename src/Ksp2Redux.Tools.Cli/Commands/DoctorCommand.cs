@@ -63,7 +63,11 @@ public sealed class DoctorCommand : ReduxCommand<DoctorSettings>
         }
 
         var detected = context.DetectorService.DetectKsp2InstallLocation();
-        var wineRuntime = context.OperatingSystemService.IsMacOS() ? context.WineRuntimeService.Detect() : null;
+        var isMac = context.OperatingSystemService.IsMacOS();
+        var nativeLaunch = isMac && context.InstallService.ActiveEntry?.LaunchNatively == true;
+        var nativeAvailable = context.OperatingSystemService.IsNativeMacOS() &&
+            context.InstallService.Ksp2?.FindNativeMacExecutable() is not null;
+        var wineRuntime = isMac ? context.WineRuntimeService.Detect() : null;
         // The login name is half of the credentials, and this report is meant for pasting into support threads.
         var steamSignedIn = context.SteamSession.HasSavedLogin;
         var cacheDirectory = context.DownloadCacheDirectory;
@@ -81,8 +85,11 @@ public sealed class DoctorCommand : ReduxCommand<DoctorSettings>
                 downloadCacheBytes = cacheBytes,
                 detectedInstall = detected,
                 gameDataFolder = context.GameDataFolderService.Resolve(context.InstallService.ActiveEntry),
+                gameLog = context.GameDataFolderService.ResolvePlayerLog(context.InstallService.ActiveEntry),
+                nativeLaunch = isMac ? nativeLaunch : (bool?)null,
+                nativeAvailable = isMac ? nativeAvailable : (bool?)null,
                 wineRuntime = wineRuntime is null ? null : new { kind = wineRuntime.Kind.ToString(), wine = wineRuntime.WineBinary, prefix = wineRuntime.PrefixPath },
-                rosettaInstalled = context.OperatingSystemService.IsMacOS() ? context.WineRuntimeService.IsRosettaInstalled() : (bool?)null,
+                rosettaInstalled = isMac ? context.WineRuntimeService.IsRosettaInstalled() : (bool?)null,
                 steamSignedIn,
                 installs,
                 feeds,
@@ -91,7 +98,7 @@ public sealed class DoctorCommand : ReduxCommand<DoctorSettings>
             () =>
             {
                 WriteReport(context, settings, installs, feeds, detected, cacheDirectory, cacheBytes);
-                WriteMacAndSteam(context, wineRuntime, steamSignedIn);
+                WriteMacAndSteam(context, wineRuntime, steamSignedIn, nativeLaunch, nativeAvailable);
             });
 
         return ExitCode.SUCCESS;
@@ -159,11 +166,20 @@ public sealed class DoctorCommand : ReduxCommand<DoctorSettings>
         }
     }
 
-    private static void WriteMacAndSteam(CliContext context, WineRuntime? wineRuntime, bool steamSignedIn)
+    private static void WriteMacAndSteam(CliContext context, WineRuntime? wineRuntime, bool steamSignedIn,
+        bool nativeLaunch, bool nativeAvailable)
     {
-        if (context.OperatingSystemService.IsMacOS())
+        if (nativeLaunch)
         {
             context.Output.Section("macOS");
+            context.Output.Result(nativeAvailable ? "  native player (KSP2.app)"
+                : "  Native launch is selected but unavailable. Repair the install or use --native-launch off for Wine and its separate saves.");
+        }
+        else if (context.OperatingSystemService.IsMacOS())
+        {
+            context.Output.Section("macOS");
+            if (nativeAvailable)
+                context.Output.Result("  KSP2.app is available with --native-launch on. It uses separate saves.");
             if (wineRuntime is null)
             {
                 context.Output.Result("  no Wine runtime found: install the macOS launcher into Applications, or CrossOver");

@@ -32,7 +32,7 @@ https://ksp2redux.org</value>
     <value>不明</value>
   </data>
   <data name="App.AlreadyRunning" xml:space="preserve">
-    <value>KSP2 Reduxはすでに実行中です。ウィンドウに切り替えるか、そのインスタンスを閉じてから再度起動してください。</value>
+    <value>KSP2 Reduxはすでに実行中です。開いているランチャーに切り替えるか、コマンドラインでの処理が終わってからもう一度お試しください。</value>
   </data>
   <data name="Tab.Home" xml:space="preserve">
     <value>ホーム</value>
@@ -214,11 +214,17 @@ https://ksp2redux.org</value>
   <data name="Settings.SteamAppId.Tooltip" xml:space="preserve">
     <value>KSP2を「非Steamゲームを追加」ショートカットで起動するための上書き設定です。通常のSteam版の場合は、954850のままにしておいてください。</value>
   </data>
+  <data name="Settings.LaunchNatively.Label" xml:space="preserve">
+    <value>ネイティブ版を起動</value>
+  </data>
+  <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
+    <value>このMacでKSP2.appを起動します。Wineを使う場合はオフにしてください。ネイティブ版とWineのセーブデータとバックアップは別々に保存されます。切り替えても両方のフォルダはそのまま残ります。</value>
+  </data>
   <data name="Settings.LaunchArguments.Label" xml:space="preserve">
     <value>起動オプション</value>
   </data>
   <data name="Settings.LaunchArguments.Tooltip" xml:space="preserve">
-    <value>起動時に KSP2_x64.exe へ渡される引数です。「Steam経由で起動」が有効な場合は無視されます。</value>
+    <value>起動時にゲームへ渡される引数です。「Steam経由で起動」が有効な場合は無視されます。</value>
   </data>
   <data name="Settings.DisableGfxJobs.Label" xml:space="preserve">
     <value>グラフィックスジョブ（gfx jobs）を無効にする</value>
@@ -275,7 +281,7 @@ https://ksp2redux.org</value>
     <value>Game Dataフォルダを開く</value>
   </data>
   <data name="Settings.OpenGameDataFolder.Tooltip" xml:space="preserve">
-    <value>KSP2のセーブデータ、設定、およびPlayer.logが保存されているフォルダを開きます。</value>
+    <value>選択したゲームのセーブデータと設定が保存されているフォルダを開きます。</value>
   </data>
   <data name="Settings.CopyDiagnosticInfo" xml:space="preserve">
     <value>アプリの診断情報をコピーする</value>
@@ -747,6 +753,9 @@ Steamアカウントを使用してダウンロードしますか？ 設定タ�
   <data name="Home.Tooltip.Stop" xml:space="preserve">
     <value>KSP2を終了します。保存されていないデータはすべて失われます。</value>
   </data>
+  <data name="Home.Tooltip.InterruptedRestore" xml:space="preserve">
+    <value>元のゲームへの復元が中断されました。「設定」で「Reduxをアンインストール」を選ぶと、設定を保持したままゲームを復元できます。復元後、もう一度インストールしてください。</value>
+  </data>
   <data name="Home.Tooltip.NotDetected" xml:space="preserve">
     <value>KSP2のインストールが検出されませんでした。 設定タブで、KSP2が含まれるディレクトリーを選択してください。</value>
   </data>
@@ -779,9 +788,16 @@ Steamがインストールされていることを確認し、再度試してく
     <value>ゲームを起動することができませんでした: {0} 
 ファイルが移動または削除されたか、ウイルス対策ソフトウェアによってブロックされている可能性があります。</value>
   </data>
+  <data name="Home.LaunchFailed.NativeExit" xml:space="preserve">
+    <value>KSP2.appが起動中に終了しました（終了コード {0}）。インストールを修復し、macOSがアプリをブロックしていないか確認してください。設定で「ネイティブ版を起動」をオフにすると、Wineとそのセーブデータを使用できます。</value>
+  </data>
+  <data name="Home.LaunchFailed.NoNativeApp" xml:space="preserve">
+    <value>このインストールには使用可能なMacネイティブ版アプリ（KSP2.app）がありません。
+インストールを修復するか、設定で「ネイティブ版を起動」をオフにしてWineで起動してください。Wineのセーブデータは別のフォルダに保存されます。</value>
+  </data>
   <data name="Home.LaunchFailed.NoRuntime" xml:space="preserve">
-    <value>MacでKSP2を起動するにはWindows互換ランタイムソフトウェアが必要ですが、見つかりませんでした。
-macOS用のランチャーをダウンロードするか、CrossOverをインストールしてください。</value>
+    <value>Windows版を起動するには、Wineを同梱したmacOS用ランチャーを使うか、CrossOverをインストールしてください。
+KSP2.appが含まれている場合は、設定で「ネイティブ版を起動」をオンにできます。ネイティブ版のセーブデータは別のフォルダに保存されます。</value>
   </data>
   <data name="Home.LaunchFailed.Wine" xml:space="preserve">
     <value>{0}からゲームを起動できませんでした: {1}</value>
@@ -961,16 +977,16 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>インストール／アップデートのプランが作成されました。全{0}ステップで構成されています。</value>
   </data>
   <data name="Install.Step.Uninstall" xml:space="preserve">
-    <value>ステップ {0}: KSP2 Redux をアンインストールしています</value>
+    <value>手順 {0}/{1} — KSP2 Redux をアンインストールします。</value>
   </data>
   <data name="Install.Step.RevertToStock" xml:space="preserve">
-    <value>ステップ {0}: バニラインストール状態に戻しています</value>
+    <value>手順 {0}/{1} — 必要に応じて元のゲームファイルを復元します。</value>
   </data>
   <data name="Install.Step.Prepatch" xml:space="preserve">
-    <value>ステップ {0}: バニラ状態からプリパッチを適用します</value>
+    <value>手順 {0}/{1} — Redux パッチを適用する準備をします。</value>
   </data>
   <data name="Install.Step.ApplyPatchFile" xml:space="preserve">
-    <value>ステップ {0}: {1}</value>
+    <value>手順 {0}/{2} — {1}</value>
   </data>
   <data name="Plan.ApplyingPatchFile" xml:space="preserve">
     <value>{0} にパッチファイルを適用しています</value>
@@ -989,6 +1005,42 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Install.SavesBackupFailed" xml:space="preserve">
     <value>セーブデータをバックアップできませんでした。バックアップなしで続行します: {0}</value>
+  </data>
+  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
+    <value>元のゲームフォルダとバックアップを確認できませんでした。正しいインストール先を選んだか確認してください。復元に必要なuninstall.zipとUninstallTempは削除しないでください。</value>
+  </data>
+  <data name="Install.LegacyStillInstalled" xml:space="preserve">
+    <value>Reduxをアンインストールする前にアップグレードが停止しました。現在のインストールに変更はありません。</value>
+  </data>
+  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
+    <value>元のゲームに戻すため、Reduxをアンインストールしました。表示された問題を解決してから、もう一度インストールしてください。</value>
+  </data>
+  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
+    <value>ランチャーが元のゲームを復元しました。再試行するには、もう一度スナップショットを選んでください。</value>
+  </data>
+  <data name="Install.Downgrade.Retry" xml:space="preserve">
+    <value>以前のバージョンをインストールできなかったため、元のゲームに戻しました。次の問題を解決してから、もう一度お試しください。{0}</value>
+  </data>
+  <data name="Install.StockSource.Epic" xml:space="preserve">
+    <value>今回のインストールに使用したEpic Games版KSP2の未変更のファイルが入った、別のフォルダを選んでください。</value>
+  </data>
+  <data name="Install.StockSource.Portable" xml:space="preserve">
+    <value>今回のインストールに使用したポータブル版KSP2の未変更のファイルが入った、別のフォルダを選んでください。</value>
+  </data>
+  <data name="Install.StockSource.Original" xml:space="preserve">
+    <value>元のストアまたはインストーラーから入手した、同じバージョンの未変更のKSP2が入った別のフォルダを選んでください。</value>
+  </data>
+  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
+    <value>変更対象のインストール先とは別の、既存のローカルフォルダを選んでください。ドライブのルート、ネットワーク共有、リンク先のフォルダは使用できません。</value>
+  </data>
+  <data name="Install.Error.MacStorageGroup" xml:space="preserve">
+    <value>ゲームと復元用フォルダは同じAPFSボリューム上にあり、同じグループに属している必要があります。親フォルダのグループを継承しているゲームフォルダを選択してください。</value>
+  </data>
+  <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
+    <value>KSP2が実行中か、終了したことをランチャーが確認できません。ゲームを終了してからもう一度お試しください。ゲームと復元用のファイルは保持されています。</value>
+  </data>
+  <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
+    <value>ゲームファイルの確認中にKSP2が起動しました。ゲームを終了してからもう一度お試しください。ゲームと復元用のファイルは保持されています。</value>
   </data>
   <data name="Install.Uninstalling" xml:space="preserve">
     <value>KSP2 Redux をアンインストールしています</value>
@@ -1018,7 +1070,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>Reduxインストールにプリパッチを適用できません</value>
   </data>
   <data name="Install.CleaningPatch" xml:space="preserve">
-    <value>ダウンロードしたパッチ {0} をクリーンアップしています</value>
+    <value>パッチを適用しました。ダウンロードしたパッチファイルを削除しています...</value>
   </data>
   <data name="Install.PatchDeleteFailed" xml:space="preserve">
     <value>パッチ {0} を削除できませんでした: {1}</value>
@@ -1045,19 +1097,19 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>ダウンロードおよび再構築に必要なストレージの空き容量を特定できなかったため、その事前チェックをスキップしました。</value>
   </data>
   <data name="Install.Disk.Download.NotEnough" xml:space="preserve">
-    <value>ダウンロードおよび再構築用データの保存に必要なディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。ディスクの空き容量を確保してから、再度試してください。</value>
+    <value>ダウンロードおよび再構築用データの保存に必要なディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。あと少なくとも {2} の空き容量を確保してから、再度試してください。</value>
   </data>
   <data name="Install.Disk.Temporary.Unknown" xml:space="preserve">
     <value>利用可能なシステム一時ストレージ容量を特定できなかったため、その事前チェックをスキップしました。</value>
   </data>
   <data name="Install.Disk.Temporary.NotEnough" xml:space="preserve">
-    <value>システム一時ストレージとして使用するディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。ディスクの空き容量を確保してから、再度試してください。</value>
+    <value>システム一時ストレージとして使用するディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。あと少なくとも {2} の空き容量を確保してから、再度試してください。</value>
   </data>
   <data name="Install.Disk.Install.Unknown" xml:space="preserve">
     <value>利用可能なインストールストレージ容量を特定できなかったため、その事前チェックをスキップしました。</value>
   </data>
   <data name="Install.Disk.Install.NotEnough" xml:space="preserve">
-    <value>インストールに必要なディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。ディスクの空き容量を確保してから、再度試してください。</value>
+    <value>インストールに必要なディスクの空き容量が不足しています。約 {0} 必要ですが、現在 {1} しか利用できません。あと少なくとも {2} の空き容量を確保してから、再度試してください。</value>
   </data>
   <data name="Download.UsingCached" xml:space="preserve">
     <value>{0} 用の、検証されたキャッシュ済みパッチを使用しています。</value>
@@ -1069,10 +1121,10 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>{0} 用のレガシーパッチをダウンロードしています。</value>
   </data>
   <data name="Download.Parts" xml:space="preserve">
-    <value>{2} からパッチ {1} 用の {0} 個のパーツをダウンロードしています。</value>
+    <value>パッチを {0} 分割でダウンロードしています...</value>
   </data>
   <data name="Download.Reconstructed" xml:space="preserve">
-    <value>パッチ {0} が再構築および検証されました。</value>
+    <value>パッチのダウンロードと検証が完了しました。</value>
   </data>
   <data name="Download.CouldNotDownload" xml:space="preserve">
     <value>{0} から検証済みのパッチパーツをダウンロードできませんでした。</value>
@@ -1098,8 +1150,68 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Bundles.StillUnreverted" xml:space="preserve">
     <value>Steam上のコピーを元に戻した後であっても、変換されたシェーダー{0}件を元に戻すことはできませんでした。そのうちの最初は{1}です。</value>
   </data>
-  <data name="Bundles.ApplySummary" xml:space="preserve">
-    <value>バンドル変換: {0} 件の編集を書き込み、{1} 件は適用済み、{2} 件のバンドルコピーを書き込み、{3} 件のバンドルは最新状態、{4} 件のバンドルを削除、{5} 件のテクスチャーオーバーレイを書き込み、{6} 件のオーバーレイは最新状態、{7} 件のオーバーレイを削除。</value>
+  <data name="Bundles.UpToDate" xml:space="preserve">
+    <value>ゲームのグラフィックスは最新です。</value>
+  </data>
+  <data name="Bundles.Updated" xml:space="preserve">
+    <value>ゲームのグラフィックスを更新しました（{0}）。</value>
+  </data>
+  <data name="Bundles.Pair" xml:space="preserve">
+    <value>{0}、{1}</value>
+  </data>
+  <data name="Bundles.Last" xml:space="preserve">
+    <value>{0}、{1}</value>
+  </data>
+  <data name="Bundles.List" xml:space="preserve">
+    <value>{0}、{1}</value>
+  </data>
+  <data name="Bundles.Count.EditsWritten" xml:space="preserve">
+    <value>編集 {0:N0} 件</value>
+  </data>
+  <data name="Bundles.Count.EditsWrittenOne" xml:space="preserve">
+    <value>編集 {0:N0} 件</value>
+  </data>
+  <data name="Bundles.Count.CopiesWritten" xml:space="preserve">
+    <value>変換したバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.CopiesWrittenOne" xml:space="preserve">
+    <value>変換したバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysWritten" xml:space="preserve">
+    <value>テクスチャオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysWrittenOne" xml:space="preserve">
+    <value>テクスチャオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyApplied" xml:space="preserve">
+    <value>適用済みの編集 {0:N0} 件</value>
+  </data>
+  <data name="Bundles.Count.EditsAlreadyAppliedOne" xml:space="preserve">
+    <value>適用済みの編集 {0:N0} 件</value>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDate" xml:space="preserve">
+    <value>変更不要のバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.CopiesUpToDateOne" xml:space="preserve">
+    <value>変更不要のバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.CopiesDeleted" xml:space="preserve">
+    <value>削除したバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.CopiesDeletedOne" xml:space="preserve">
+    <value>削除したバンドル {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDate" xml:space="preserve">
+    <value>変更不要のオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysUpToDateOne" xml:space="preserve">
+    <value>変更不要のオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysDeleted" xml:space="preserve">
+    <value>削除したオーバーレイ {0:N0} 個</value>
+  </data>
+  <data name="Bundles.Count.OverlaysDeletedOne" xml:space="preserve">
+    <value>削除したオーバーレイ {0:N0} 個</value>
   </data>
   <data name="Bundles.LeftAlone" xml:space="preserve">
     <value>そのままの状態では、{0} のオフセット {1} の位置に予期しないバイトが含まれています。</value>
@@ -1152,13 +1264,13 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Bundles.PutBack" xml:space="preserve">
     <value>Steam版の {0} 件のバニラゲームのバンドルを元に戻しています。</value>
   </data>
-  <data name="Sidebar.RepairButton" xml:space="preserve">
-    <value>選択したバージョンに修復</value>
-  </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <value>Reduxはアンインストールされましたが、ゲームファイルがオリジナルの正規ファイルと一致していません。Steamの「ゲームファイルの整合性を確認」機能、またはEpic Gamesの「確認」機能を使用して修復を行い、再度試してください。正規ファイルはダウンロードされていません。</value>
   </data>
   <data name="Install.LegacyCatalogChanged" xml:space="preserve">
     <value>レガシーアップグレードの開始前に、インストール内容が変更されました。リリースリストを更新してから、再度試行してください。</value>
+  </data>
+  <data name="Install.Progress.ManifestRetry" xml:space="preserve">
+    <value>マニフェストのダウンロードが中断されました。{2} 秒後に再試行します（{0}/{1} 回目）</value>
   </data>
 </root>

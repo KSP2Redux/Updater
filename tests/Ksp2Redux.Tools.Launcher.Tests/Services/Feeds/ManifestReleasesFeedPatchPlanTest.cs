@@ -78,6 +78,20 @@ public class ManifestReleasesFeedPatchPlanTest
         });
     }
 
+    [Test]
+    public async Task ManagedPrerequisiteRequiresAStockRootedRoute()
+    {
+        var delta = Patch(2, 1, 10);
+        var feed = await MakeFeed(delta);
+        Assert.That(feed.GetPatchListToVersion(Version(1), Version(2), true).Steps, Is.Empty);
+
+        var full = Patch(1, null, 100);
+        feed = await MakeFeed(delta, full);
+        var plan = feed.GetPatchListToVersion(Version(1), Version(2), true);
+        Assert.That(Downloads(plan), Is.EqualTo(new[] { full, delta }));
+        Assert.That(plan.Steps[0].Value, Is.TypeOf<InstallPlan.RevertToStockStep>());
+    }
+
     private static IEnumerable<ReleasePatch> Downloads(InstallPlan plan) => plan.DownloadRequests.Select(request => request.Patch);
 
     private static GameVersion Version(int build) => new()
