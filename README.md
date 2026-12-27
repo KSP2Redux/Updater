@@ -160,7 +160,9 @@ uploader moves those lists to each entry's own GitHub release the next time it p
 Before the first Omni build on a public channel, its feed must exist and every legacy
 patch in it must use hosted chunks. The uploader refuses to continue otherwise, and also
 when another release already uses the version or the snapshot label. A public Beta
-feed keeps the newest five versions, legacy and Omni builds counted together.
+feed keeps the newest five versions, legacy and Omni builds counted together. After each
+Beta publish the uploader deletes the R2 files of versions that left the feed, including
+older ones that an interrupted cleanup left behind. Stable files are never deleted.
 
 For Windows full-source releases, the uploader's `prepare-full-source` command accepts an
 optional `updateSources` array in its publication options. Each entry has a `root` for

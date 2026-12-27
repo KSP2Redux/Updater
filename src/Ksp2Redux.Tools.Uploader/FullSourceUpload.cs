@@ -68,7 +68,7 @@ internal sealed class FullSourceUpload
         if (!feed.Channel.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_') ||
             !patch.Version.All(character => char.IsAsciiDigit(character) || character == '.'))
             throw new InvalidDataException("Invalid release channel or version for hosted publication.");
-        string r2Prefix = GetR2Prefix(feed.Channel, patch);
+        string r2Prefix = $"full-source/{feed.Channel}/{patch.Version}/{patch.ChecksumSha256.ToLowerInvariant()}/";
         string githubPrefix = $"https://github.com/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases/download/{Uri.EscapeDataString(tag)}/";
         string r2Url = upload.Channel is "stable" or "beta"
             ? $"{upload.R2PublicBaseUrl.TrimEnd('/')}/{r2Prefix}" : githubPrefix;
@@ -116,15 +116,6 @@ internal sealed class FullSourceUpload
         }
         return new FullSourceUpload(entry, feed.Channel, assets, r2Prefix, githubPrefix);
     }
-
-    /// <summary>
-    /// Get the R2 folder that holds only this release's files.
-    /// </summary>
-    /// <param name="channel">The feed channel.</param>
-    /// <param name="patch">The Omni release's feed entry.</param>
-    /// <returns>The object key prefix, ending in a slash.</returns>
-    internal static string GetR2Prefix(string channel, ReleasePatch patch) =>
-        $"full-source/{channel}/{patch.Version}/{patch.ChecksumSha256.ToLowerInvariant()}/";
 
     private static Asset WriteDescriptor(string directory, ReleasePatch entry, byte[] json)
     {

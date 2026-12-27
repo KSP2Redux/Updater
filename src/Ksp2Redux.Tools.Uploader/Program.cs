@@ -156,7 +156,7 @@ try
     {
         release = await GetOrCreateReleaseAsync(github, repoOwner, repoName, tag, uploadManifest,
             ReadChangelogSection(uploadManifest.Changelog), stageRelease: hasFullSource);
-        existingAssets = (await github.Repository.Release.GetAllAssets(repoOwner, repoName, release.Id)).ToList();
+        existingAssets = await GitHubReleaseAssets.ReadAsync(github.Repository.Release, repoOwner, repoName, release.Id);
         Console.WriteLine($"Found {existingAssets.Count} existing GitHub release asset(s).");
 
         if (!isPublicChannel)
@@ -329,10 +329,7 @@ try
                 .Where(key => key is not null && !activeKeys.Contains(key))
                 .Select(key => key!);
             await r2.DeleteObjectsAsync(retiredKeys, CancellationToken.None);
-            foreach (var retired in removed.Where(patch => patch.ReleaseId is not null))
-            {
-                await r2.DeletePrefixAsync(FullSourceUpload.GetR2Prefix("beta", retired), CancellationToken.None);
-            }
+            await r2.DeleteRetiredBetaVersionsAsync(feedJson, removed, CancellationToken.None);
         }
         await r2.ReportUsageAsync(CancellationToken.None);
     }
@@ -397,7 +394,7 @@ static async Task HostInlineDescriptorsAsync(GitHubClient github, string owner, 
         Directory.CreateDirectory(directory);
         var (entry, asset, tag, prefix) = FullSourceUpload.HostInlineDescriptor(feed.Patches[index], owner, repo, directory);
         var release = await github.Repository.Release.Get(owner, repo, tag);
-        var assets = (await github.Repository.Release.GetAllAssets(owner, repo, release.Id)).ToList();
+        var assets = await GitHubReleaseAssets.ReadAsync(github.Repository.Release, owner, repo, release.Id);
         var remote = await UploadExactAssetAsync(github, release, assets, asset.Path, asset.Name, asset.Size);
         await VerifyFullSourceAssetAsync(github, remote, prefix, asset, release.Draft);
         feed.Patches[index] = entry;
@@ -483,7 +480,7 @@ static async Task<List<ReleasePatch>> MigrateLegacyPatchesAsync(
             PatchChunker.DEFAULT_CHUNK_SIZE);
         await VerifyReconstructionAsync(packaged);
         var release = await github.Repository.Release.Get(owner, repo, tag);
-        var releaseAssets = (await github.Repository.Release.GetAllAssets(owner, repo, release.Id)).ToList();
+        var releaseAssets = await GitHubReleaseAssets.ReadAsync(github.Repository.Release, owner, repo, release.Id);
         string requiredVersion = patch.Requires.IsBasePatch
             ? "base"
             : Uri.EscapeDataString(patch.Requires.Version!);

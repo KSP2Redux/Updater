@@ -1,6 +1,7 @@
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
+using Ksp2Redux.Tools.Common.Models;
 
 namespace Ksp2Redux.Tools.Uploader;
 
@@ -41,6 +42,13 @@ public sealed class R2Publisher : IDisposable
             ForcePathStyle = true,
             AuthenticationRegion = "auto"
         });
+    }
+
+    internal R2Publisher(IAmazonS3 client, string bucket)
+    {
+        _client = client;
+        _bucket = bucket;
+        _publicBaseUrl = "";
     }
 
     /// <summary>
@@ -130,24 +138,52 @@ public sealed class R2Publisher : IDisposable
     }
 
     /// <summary>
-    /// Deletes every object of a retired release after its replacement manifest is public.
+    /// Deletes the files of beta versions that have left the public feed.
     /// </summary>
-    public async Task DeletePrefixAsync(string prefix, CancellationToken ct)
+    /// <remarks>
+    /// This also finds versions that an earlier publication removed from the feed but failed to delete. An unlisted
+    /// version newer than the oldest listed one is kept, because another publication may still be uploading it.
+    /// </remarks>
+    /// <param name="feed">The published beta feed.</param>
+    /// <param name="removed">The entries this publication removed.</param>
+    /// <param name="ct">The cancellation token.</param>
+    internal async Task DeleteRetiredBetaVersionsAsync(ReleaseManifest feed, IEnumerable<ReleasePatch> removed, CancellationToken ct)
     {
-        var keys = new List<string>();
-        string? continuationToken = null;
-        do
+        var listed = feed.Patches.Select(patch => patch.Version).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var retired = removed.Select(patch => patch.Version).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var listedBuilds = listed.Select(ParseBuild).ToArray();
+        // Without a readable version for every entry, nothing counts as older.
+        var oldest = listedBuilds.Length > 0 && listedBuilds.All(build => build is not null) ? listedBuilds.Min() : null;
+        foreach (string root in new[] { "patches/beta/", "full-source/beta/" })
         {
-            var response = await _client.ListObjectsV2Async(new ListObjectsV2Request
+            var keys = new List<string>();
+            string? continuationToken = null;
+            do
             {
-                BucketName = _bucket,
-                Prefix = prefix,
-                ContinuationToken = continuationToken
-            }, ct);
-            keys.AddRange((response.S3Objects ?? []).Select(item => item.Key));
-            continuationToken = response.IsTruncated == true ? response.NextContinuationToken : null;
-        } while (continuationToken is not null);
-        await DeleteObjectsAsync(keys, ct);
+                var response = await _client.ListObjectsV2Async(new ListObjectsV2Request
+                {
+                    BucketName = _bucket,
+                    Prefix = root,
+                    ContinuationToken = continuationToken
+                }, ct);
+                keys.AddRange((response.S3Objects ?? []).Select(item => item.Key));
+                continuationToken = response.IsTruncated == true ? response.NextContinuationToken : null;
+            } while (continuationToken is not null);
+
+            await DeleteObjectsAsync(keys.Where(key =>
+            {
+                string version = Uri.UnescapeDataString(key[root.Length..].Split('/')[0]);
+                return !listed.Contains(version) &&
+                       (retired.Contains(version) || (oldest is { } first && ParseBuild(version) is { } build && build.CompareTo(first) < 0));
+            }), ct);
+        }
+    }
+
+    private static (Version Number, uint Build)? ParseBuild(string version)
+    {
+        int separator = version.LastIndexOf('.');
+        return separator > 0 && Version.TryParse(version[..separator], out var number) &&
+               uint.TryParse(version[(separator + 1)..], out uint build) ? (number, build) : null;
     }
 
     /// <summary>
