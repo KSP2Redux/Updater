@@ -138,37 +138,48 @@
 			</Grid>
 		</Border>
 
-        <Border x:Name="RepairSuggestion" VerticalAlignment="Bottom"
-                Background="{StaticResource ScrimMediumBrush}"
-                Padding="12,8"
-                IsVisible="{Binding IsRepairSuggested}">
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                <TextBlock VerticalAlignment="Center" TextWrapping="Wrap"
-                           Text="{loc:T Home.Repair.FilesChanged}" />
-                <Button Grid.Column="1" Classes="tonal" VerticalAlignment="Center"
-                        Content="{loc:T Install.Repair.Button}" ToolTip.Tip="{loc:T Install.Repair.Tooltip}"
-                        Command="{Binding RepairReduxCommand}" />
-            </Grid>
-        </Border>
+        <!-- Both can show at once when only another channel needs a newer launcher. -->
+        <StackPanel VerticalAlignment="Bottom">
+            <Border x:Name="RepairSuggestion"
+                    Background="{StaticResource ScrimMediumBrush}"
+                    Padding="12,8"
+                    IsVisible="{Binding IsRepairSuggested}">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <TextBlock VerticalAlignment="Center" TextWrapping="Wrap"
+                               Text="{loc:T Home.Repair.FilesChanged}" />
+                    <Button Grid.Column="1" Classes="tonal" VerticalAlignment="Center"
+                            Content="{loc:T Install.Repair.Button}" ToolTip.Tip="{loc:T Install.Repair.Tooltip}"
+                            Command="{Binding RepairReduxCommand}" />
+                </Grid>
+            </Border>
 
-        <Border VerticalAlignment="Bottom"
-                Background="{StaticResource ScrimMediumBrush}"
-                Padding="8,2"
-                IsVisible="{Binding InstallationDisabled}">
-	        <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
-		        <TextBlock Grid.Column="0"
-		                   Foreground="{StaticResource BrandRedBrush}"
-		                   FontFamily="{DynamicResource JetBrainsMonoRegular}"
-		                   FontSize="11"
-		                   VerticalAlignment="Center"
-		                   Text="{loc:T Home.LauncherUpdateNeeded}" />
-		        <Button Grid.Column="1"
-		                Content="{loc:T Home.InstallUpdateButton}"
-		                Click="TriggerInstall"
-		                FontSize="11"
-		                Padding="8,2"
-		                Margin="12,0,0,0" />
-	        </Grid>
-        </Border>
+            <Border x:Name="LauncherUpdateBanner"
+                    Background="{StaticResource ScrimMediumBrush}"
+                    Padding="8,2"
+                    IsVisible="{Binding IsLauncherUpdateNeeded}">
+                <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                    <TextBlock Grid.Column="0"
+                               Foreground="{StaticResource BrandRedBrush}"
+                               FontFamily="{DynamicResource JetBrainsMonoRegular}"
+                               FontSize="11"
+                               VerticalAlignment="Center" TextWrapping="Wrap"
+                               IsVisible="{Binding InstallationDisabled}"
+                               Text="{loc:T Home.LauncherUpdateNeeded}" />
+                    <TextBlock x:Name="FeedNeedsNewerLauncherText" Grid.Column="0"
+                               Foreground="{StaticResource BrandRedBrush}"
+                               FontFamily="{DynamicResource JetBrainsMonoRegular}"
+                               FontSize="11"
+                               VerticalAlignment="Center" TextWrapping="Wrap"
+                               IsVisible="{Binding !InstallationDisabled}"
+                               Text="{loc:T Home.FeedNeedsNewerLauncher}" />
+                    <Button Grid.Column="1"
+                            Content="{loc:T Home.InstallUpdateButton}"
+                            Click="TriggerInstall"
+                            FontSize="11"
+                            Padding="8,2"
+                            Margin="12,0,0,0" />
+                </Grid>
+            </Border>
+        </StackPanel>
 	</Grid>
 </UserControl>

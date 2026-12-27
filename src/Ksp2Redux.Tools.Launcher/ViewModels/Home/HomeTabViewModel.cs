@@ -53,6 +53,16 @@ public partial class HomeTabViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool FeedRefreshFailed { get; set; }
 
+    /// <summary>
+    /// Whether some channel's release list can only be read by a newer launcher. The other channels keep working.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsLauncherUpdateNeeded))]
+    public partial bool FeedNeedsNewerLauncher { get; set; }
+
+    /// <summary>Whether Home asks the user to update the launcher.</summary>
+    public bool IsLauncherUpdateNeeded => InstallationDisabled || FeedNeedsNewerLauncher;
+
     public enum MainButtonState
     {
         Launch,
@@ -116,6 +126,7 @@ public partial class HomeTabViewModel : ViewModelBase
     public partial bool IsInstallLogVisible { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsLauncherUpdateNeeded))]
     public partial bool InstallationDisabled { get; set; }
 
     [ObservableProperty]
@@ -306,9 +317,10 @@ public partial class HomeTabViewModel : ViewModelBase
         foreach (var feed in _releasesFeedService.Feeds)
         {
             bool succeeded = await feed.UpdateManifest() || (offerMirrorSwitch && await OfferManifestMirrorSwitchAsync(feed));
-            if (!succeeded) allSucceeded = false;
+            if (!succeeded && !feed.NeedsNewerLauncher) allSucceeded = false;
         }
         FeedRefreshFailed = !allSucceeded;
+        FeedNeedsNewerLauncher = _releasesFeedService.Feeds.Any(feed => feed.NeedsNewerLauncher);
         FeedsRefreshed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -1409,7 +1421,9 @@ public partial class HomeTabViewModel : ViewModelBase
     {
         try
         {
-            await _updateService.CheckAndPerformUpdateAsync();
+            // The check offers nothing when GitHub cannot be reached or has no newer release yet.
+            if (await _updateService.CheckAndPerformUpdateAsync() && FeedNeedsNewerLauncher)
+                await _updateService.ShowManualDownloadAsync();
         }
         catch (Exception ex)
         {

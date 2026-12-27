@@ -136,9 +136,7 @@ public class ManifestReleasesFeedProviderService(
 
     private static ReleaseManifest ParseManifest(byte[] json, string? publicChannel)
     {
-        var manifest = JsonSerializer.Deserialize<ReleaseManifest>(json)
-            ?? throw new InvalidDataException("The online release feed is null.");
-        ReleaseManifestValidator.Validate(manifest);
+        var manifest = ReleaseManifestValidator.Read(json);
         if (publicChannel is not null && (manifest.Channel != publicChannel ||
             manifest.Patches.Any(patch => !ReleaseManifestValidator.IsCanonicalGameVersion(patch.Version))))
             throw new InvalidDataException("The public release feed does not match the selected channel or version format.");
@@ -300,17 +298,7 @@ public class ManifestReleasesFeedProviderService(
             using var response = await _downloadClient.SendAsync(request);
             log.Info($"Manifest fetch {rawUrl} -> HTTP {(int)response.StatusCode} {response.StatusCode}, ContentLength={response.Content.Headers.ContentLength}.");
             response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync();
-            var manifest = await System.Text.Json.JsonSerializer.DeserializeAsync<ReleaseManifest>(stream);
-            if (manifest == null)
-            {
-                log.Warn($"Manifest at {rawUrl} deserialized to null.");
-            }
-            else
-            {
-                ReleaseManifestValidator.Validate(manifest);
-            }
-            return manifest;
+            return ReleaseManifestValidator.Read(await response.Content.ReadAsByteArrayAsync());
         }
         catch (Exception ex)
         {
@@ -329,7 +317,7 @@ public class ManifestReleasesFeedProviderService(
                 ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES, timeout.Token, retryInterrupted: false);
             return ParseManifest(json, channel);
         }
-        catch (Exception failure)
+        catch (Exception failure) when (!ReleaseManifestValidator.NeedsNewerLauncher(failure))
         {
             log.Error($"Could not read the {channel} release list from {source}.", failure);
             throw new PatchDownloadException(source, $"Could not load the {source} release manifest.", failure);
@@ -346,15 +334,9 @@ public class ManifestReleasesFeedProviderService(
             using var response = await _downloadClient.SendAsync(request, ct);
             log.Info($"Manifest fetch {url} -> HTTP {(int)response.StatusCode} {response.StatusCode}, ContentLength={response.Content.Headers.ContentLength}.");
             response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync(ct);
-            var manifest = await System.Text.Json.JsonSerializer.DeserializeAsync<ReleaseManifest>(stream, cancellationToken: ct);
-            if (manifest is null)
-                throw new InvalidDataException($"Manifest at {url} deserialized to null.");
-
-            ReleaseManifestValidator.Validate(manifest);
-            return manifest;
+            return ReleaseManifestValidator.Read(await response.Content.ReadAsByteArrayAsync(ct));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReleaseManifestValidator.NeedsNewerLauncher(ex))
         {
             log.Error($"Manifest fetch failed for {url}.", ex);
             bool canSwitch = Uri.TryCreate(alternate, UriKind.Absolute, out var mirror) &&

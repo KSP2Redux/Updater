@@ -256,7 +256,8 @@ public sealed class CliContext
                 {
                     if (!await manifestFeed.UpdateManifest())
                     {
-                        results.Add(new FeedLoadResult(feed, null, "manifest could not be downloaded or parsed"));
+                        results.Add(new FeedLoadResult(feed, null, manifestFeed.NeedsNewerLauncher
+                            ? manifestFeed.LastUpdateException!.Message : "manifest could not be downloaded or parsed"));
                         continue;
                     }
 

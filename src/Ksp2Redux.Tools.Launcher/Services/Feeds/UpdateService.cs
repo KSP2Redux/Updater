@@ -18,6 +18,12 @@ public interface IUpdateService
 
     public Task<bool> CheckAndPerformUpdateAsync();
 
+    /// <summary>
+    /// Ask the user to download the launcher themselves, and open the releases page.
+    /// </summary>
+    /// <returns>A task that completes when the user closes the message.</returns>
+    Task ShowManualDownloadAsync();
+
     event Action<bool>? DownloadingChanged;
 }
 
@@ -255,7 +261,7 @@ public class UpdateService : IUpdateService
                 catch (Exception e)
                 {
                     _log.Error($"Failed to open {asset.BrowserDownloadUrl}.", e);
-                    await ShowUpdateFailedAsync();
+                    await ShowManualDownloadAsync();
                 }
                 return false;
             }
@@ -294,7 +300,7 @@ public class UpdateService : IUpdateService
                 if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
                 {
                     _log.Error($"Checksum mismatch for {asset.Name}: expected {expectedHash}, got {actualHash}");
-                    await ShowUpdateFailedAsync();
+                    await ShowManualDownloadAsync();
                     return false;
                 }
                 _log.Info($"Downloaded {bytes.Length} bytes for {asset.Name}, checksum verified.");
@@ -327,7 +333,7 @@ public class UpdateService : IUpdateService
             catch (Exception e)
             {
                 _log.Error($"Update download/install failed for {asset.Name}.", e);
-                await ShowUpdateFailedAsync();
+                await ShowManualDownloadAsync();
                 return false;
             }
             finally
@@ -360,7 +366,8 @@ public class UpdateService : IUpdateService
             : candidate;
     }
 
-    private async Task ShowUpdateFailedAsync()
+    /// <inheritdoc />
+    public async Task ShowManualDownloadAsync()
     {
         var repo = _launcherConfigService.Config.LauncherRepo.TrimEnd('/');
         var releasesUrl = $"{repo}/releases";

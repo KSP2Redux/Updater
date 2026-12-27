@@ -251,6 +251,10 @@ https://ksp2redux.org</value>
     <value>New version of the updater app is necessary to install or update redux</value>
     <comment>Red bar at the bottom of the Home tab when the launcher itself must be updated first.</comment>
   </data>
+  <data name="Home.FeedNeedsNewerLauncher" xml:space="preserve">
+    <value>Some builds need a newer launcher. Update the launcher to see and install them.</value>
+    <comment>Red bar at the bottom of the Home tab when this launcher is too old to read the build list of at least one release channel. The other channels still work.</comment>
+  </data>
   <data name="Home.InstallUpdateButton" xml:space="preserve">
     <value>Install update</value>
     <comment>Button in the red bar at the bottom of the Home tab. Updates the launcher itself.</comment>

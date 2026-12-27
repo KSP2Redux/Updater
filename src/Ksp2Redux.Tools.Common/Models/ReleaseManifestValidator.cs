@@ -1,3 +1,6 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 
@@ -40,6 +43,47 @@ public static class ReleaseManifestValidator
     /// </summary>
     public const int MAX_ONLINE_FEED_BYTES = 64 * 1024 * 1024;
 
+    private const string NEEDS_NEWER_LAUNCHER = "NeedsNewerLauncher";
+
+    private sealed record FeedFormat([property: JsonPropertyName("schemaVersion")] int SchemaVersion);
+
+    /// <summary>
+    /// Read and validate a release feed.
+    /// </summary>
+    /// <param name="json">The feed's JSON.</param>
+    /// <returns>The valid feed.</returns>
+    /// <exception cref="InvalidDataException">Thrown when the feed is empty, inconsistent, or needs a newer launcher.</exception>
+    /// <exception cref="JsonException">Thrown when the feed is not valid JSON.</exception>
+    public static ReleaseManifest Read(ReadOnlySpan<byte> json)
+    {
+        if (json.StartsWith(Encoding.UTF8.Preamble))
+            json = json[Encoding.UTF8.Preamble.Length..];
+        // A newer format can change every other field, so check the version before reading them.
+        if (JsonSerializer.Deserialize<FeedFormat>(json) is { } format)
+            RequireReadableSchema(format.SchemaVersion);
+        var manifest = JsonSerializer.Deserialize<ReleaseManifest>(json)
+            ?? throw new InvalidDataException("The online release feed is null.");
+        Validate(manifest);
+        return manifest;
+    }
+
+    /// <summary>
+    /// Tell a feed that only a newer launcher can read from one that is broken or unreachable.
+    /// </summary>
+    /// <param name="failure">The error from reading the feed.</param>
+    /// <returns>True if updating the launcher is the way to read the feed, false otherwise.</returns>
+    public static bool NeedsNewerLauncher(Exception? failure) => failure?.Data[NEEDS_NEWER_LAUNCHER] is true;
+
+    private static void RequireReadableSchema(int schema)
+    {
+        if (schema > OMNI_SCHEMA)
+            throw new InvalidDataException(
+                $"This release list needs a newer KSP2 Redux launcher. Update the launcher and try again. (List format {schema}, this launcher reads up to {OMNI_SCHEMA}.)")
+            {
+                Data = { [NEEDS_NEWER_LAUNCHER] = true }
+            };
+    }
+
     /// <summary>
     /// Validates a release manifest before it is used or published.
     /// </summary>
@@ -74,9 +118,9 @@ public static class ReleaseManifestValidator
 
     private static void Validate(ReleaseManifest manifest, bool hosted, bool requireUnixMetadata)
     {
-        if (manifest.SchemaVersion is < 1 or > OMNI_SCHEMA)
-            throw new InvalidDataException(
-                $"Release manifest schema {manifest.SchemaVersion} is not supported. Update the KSP2 Redux launcher.");
+        RequireReadableSchema(manifest.SchemaVersion);
+        if (manifest.SchemaVersion < 1)
+            throw new InvalidDataException($"Release manifest schema {manifest.SchemaVersion} is not supported.");
 
         if (string.IsNullOrWhiteSpace(manifest.Channel))
             throw new InvalidDataException("The release manifest does not identify its channel.");

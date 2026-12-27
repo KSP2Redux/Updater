@@ -270,7 +270,8 @@ public partial class MainWindowViewModel : ViewModelBase
                 bool updated = await newFeed.UpdateManifest() || await HomeTab.OfferManifestMirrorSwitchAsync(newFeed);
                 _log.Info($"Done adding feed: {feed.Repository} / {feed.Filename}, channel={newFeed.CurrentChannel}");
                 _releasesFeedService.Add(newFeed);
-                HomeTab.FeedRefreshFailed |= !updated;
+                HomeTab.FeedRefreshFailed |= !updated && !newFeed.NeedsNewerLauncher;
+                HomeTab.FeedNeedsNewerLauncher |= newFeed.NeedsNewerLauncher;
             }
             catch (Exception e)
             {

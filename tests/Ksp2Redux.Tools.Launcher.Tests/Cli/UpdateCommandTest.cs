@@ -191,6 +191,24 @@ public class UpdateCommandTest
     }
 
     [Test]
+    public async Task Channels_FeedInANewerFormat_SaysToUpdateTheLauncher()
+    {
+        var harness = new CliCommandHarness();
+        harness.FeedProvider.Setup(p => p.GetManifest(It.IsAny<FeedInfo>()))
+            .Returns(async () =>
+            {
+                await Task.CompletedTask;
+                return ReleaseManifestValidator.Read("{\"schemaVersion\":5}"u8);
+            });
+
+        int exit = await new ChannelsCommand().RunWithContextAsync(harness.Context, new ChannelsSettings());
+
+        Assert.That(exit, Is.EqualTo(ExitCode.FEED_UNAVAILABLE));
+        Assert.That(harness.Json.EnumerateArray().Select(feed => feed.GetProperty("error").GetString()),
+            Has.All.Contains("Update the launcher"));
+    }
+
+    [Test]
     public void FailFeedNotConfigured_NothingFailedToLoad_WritesTheFailureAsJson()
     {
         // Arrange

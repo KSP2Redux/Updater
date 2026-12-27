@@ -1,6 +1,7 @@
 # Unreleased launcher changes
 
 * Lists Omni builds alongside previous snapshots on Windows, Linux and Apple Silicon Macs. Choose an older snapshot on Home to go back. If a mirror is out of date, the launcher keeps your installed Omni build selected.
+* Tells you on Home when a channel's builds need a newer launcher, instead of saying the list could not be refreshed or asking you to switch mirrors.
 * Supports installs, repair and recovery on APFS. Mac players can use Wine or choose **Launch natively** when a build includes a native player. The two modes keep separate saves and backups.
 * Updates the CLI bundled with the Mac app as part of the whole app, preserving its signature.
 * Checks the selected release and available disk space before removing an older snapshot. Keeps current settings, including a deliberate reset, across upgrades and recovery.

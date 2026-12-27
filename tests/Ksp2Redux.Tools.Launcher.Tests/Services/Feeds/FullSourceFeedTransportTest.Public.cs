@@ -152,6 +152,38 @@ public partial class FullSourceFeedTransportTest
         Assert.That(async () => await provider.GetTrustedManifestAsync(configured, CancellationToken.None), Throws.Exception);
     }
 
+    [TestCase("public")]
+    [TestCase("private")]
+    [TestCase("custom repository")]
+    [TestCase("custom address")]
+    public async Task NewerFeedFormat_AsksForANewerLauncherInsteadOfReportingABrokenList(string kind)
+    {
+        var configured = kind switch
+        {
+            "public" => new LauncherConfig().Feeds.Single(feed => feed.Filename == "manifest-beta.json"),
+            "private" => new FeedInfo { Repository = "https://github.com/example/review", Filename = "Manifest.Develop.json", Token = "fixture-token" },
+            "custom repository" => new FeedInfo { Repository = "https://github.com/example/review", Filename = "feed.json" },
+            _ => new FeedInfo { R2ManifestUrl = "https://publisher.test/feed.json", GitHubManifestUrl = "https://mirror.test/feed.json" }
+        };
+        string body = "";
+        var feed = new ManifestReleasesFeed(Service(new Handler { Respond = _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) } }),
+            Mock.Of<ILogService>(), "downloads", configured);
+
+        // Nothing but the version has to stay readable in a later format.
+        body = "{\"schemaVersion\":5,\"channel\":{\"name\":\"beta\"},\"releases\":[]}";
+        Assert.That(await feed.UpdateManifest(), Is.False);
+        Assert.That(feed.NeedsNewerLauncher, Is.True);
+        Assert.That(feed.LastUpdateException, Is.TypeOf<InvalidDataException>().With.Message.Contains("newer KSP2 Redux launcher"));
+
+        body = "{\"schemaVersion\":4}";
+        Assert.That(await feed.UpdateManifest(), Is.False);
+        Assert.That(feed.NeedsNewerLauncher, Is.False);
+
+        body = "{\"schemaVersion\":4,\"channel\":\"beta\",\"generatedAt\":\"2026-10-14T00:00:00Z\",\"patches\":[]}";
+        Assert.That(await feed.UpdateManifest(), Is.True);
+        Assert.That(feed.NeedsNewerLauncher, Is.False);
+    }
+
     [TestCase(PatchDownloadSource.R2, "https://fixture.test/descriptor.json")]
     [TestCase(PatchDownloadSource.GitHub, "https://mirror.test/descriptor.json")]
     public async Task HostedDescriptor_IsReadOnceFromTheSelectedMirrorAndVerified(PatchDownloadSource source, string url)

@@ -16,6 +16,11 @@ public class ManifestReleasesFeed(
 
     public Exception? LastUpdateException { get; private set; }
 
+    /// <summary>
+    /// Whether the last refresh failed because only a newer launcher can read this feed.
+    /// </summary>
+    public bool NeedsNewerLauncher => ReleaseManifestValidator.NeedsNewerLauncher(LastUpdateException);
+
     /// <summary>The repository and manifest file this feed reads.</summary>
     public FeedInfo Info => feed;
 
