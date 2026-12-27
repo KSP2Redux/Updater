@@ -143,11 +143,63 @@ internal sealed class FullSourceUpload
                 throw new InvalidDataException("The full-source release falls outside the beta retention window.");
         }
         feed.GeneratedAt = DateTime.UtcNow;
-        ReleaseManifestValidator.ValidateHosted(feed);
-        string content = JsonSerializer.Serialize(feed, new JsonSerializerOptions { WriteIndented = true });
+        string content;
+        if (UsesGitFeedPublication(feed.Channel, destinationPath))
+            content = EvictOldestToFit(feed, descriptor.ReleaseId, ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES);
+        else
+        {
+            ReleaseManifestValidator.ValidateHosted(feed);
+            content = Serialize(feed);
+        }
         if (Encoding.UTF8.GetByteCount(content) > ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES)
             throw new InvalidDataException("The prepared release feed exceeds the launcher's 64 MiB metadata budget.");
         return content;
+    }
+
+    /// <summary>
+    /// Whether a destination is the private rolling internal feed that is published through Git and bounded by eviction.
+    /// </summary>
+    /// <param name="channel">The feed channel.</param>
+    /// <param name="path">The repository-relative feed path.</param>
+    internal static bool UsesGitFeedPublication(string? channel, string path) =>
+        channel == "internal" && string.Equals(path, "Manifest.Develop.v3.json", StringComparison.OrdinalIgnoreCase);
+
+    private static string Serialize(ReleaseManifest feed) =>
+        JsonSerializer.Serialize(feed, new JsonSerializerOptions { WriteIndented = true });
+
+    /// <summary>
+    /// Drop the oldest entries, only as far as needed, until the serialized feed fits the launcher's UTF-8 budget.
+    /// The published entry is never dropped, so the newest entries and their direct update metadata are the last to go.
+    /// Hosted release assets are not touched.
+    /// </summary>
+    /// <param name="feed">The feed to shrink in place.</param>
+    /// <param name="keepReleaseId">The release published by this run.</param>
+    /// <param name="budget">The maximum UTF-8 size of the serialized feed.</param>
+    /// <returns>The validated serialized feed.</returns>
+    /// <exception cref="InvalidDataException">Thrown when the published entry alone exceeds the budget.</exception>
+    internal static string EvictOldestToFit(ReleaseManifest feed, string keepReleaseId, int budget)
+    {
+        ReleaseManifestValidator.ValidateHosted(feed);
+        string content = Serialize(feed);
+        if (Encoding.UTF8.GetByteCount(content) <= budget)
+            return content;
+        // Oldest first by release time; among equal times the one further down the feed goes first.
+        var victims = feed.Patches
+            .Select((patch, position) => (Patch: patch, Position: position))
+            .Where(item => item.Patch.FullSource?.ReleaseId != keepReleaseId)
+            .OrderBy(item => item.Patch.ReleasedAt).ThenByDescending(item => item.Position)
+            .Select(item => item.Patch).ToList();
+        foreach (var victim in victims)
+        {
+            feed.Patches.Remove(victim);
+            content = Serialize(feed);
+            if (Encoding.UTF8.GetByteCount(content) <= budget)
+            {
+                ReleaseManifestValidator.ValidateHosted(feed);
+                return content;
+            }
+        }
+        throw new InvalidDataException("The new release entry alone exceeds the launcher's 64 MiB metadata budget.");
     }
 
     internal static List<ReleasePatch> RetainBetaVersions(ReleaseManifest feed, int retainBetaReleases)
