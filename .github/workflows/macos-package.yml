@@ -1,0 +1,118 @@
+# Packs and checks the macOS download, so nobody needs a Mac to publish a preview. The release workflow only builds for a
+# new version on main, so previews start this one by hand and attach its artifact to their pre-release:
+#   gh workflow run macos-package.yml --ref main -f version=0.6.5.4
+# GitHub sometimes has no free macOS runner and cancels the job after 15 minutes. Rerun the failed jobs when that happens.
+name: macOS package
+
+on:
+    workflow_dispatch:
+        inputs:
+            version:
+                description: "Version to build as, such as 0.6.5.4. Leave empty to use Directory.Build.props."
+                type: string
+    pull_request:
+        paths:
+            - 'packaging/macos/build-mac-app.sh'
+            - '.github/workflows/macos-package.yml'
+
+# The group must differ from the called macOS runtime workflow's, which is named after this workflow and the ref.
+concurrency:
+    group: package-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+    contents: read
+
+defaults:
+    run:
+        shell: bash
+
+jobs:
+    runtime:
+        uses: ./.github/workflows/macos-runtime.yml
+
+    package:
+        needs: runtime
+        runs-on: macos-15
+        timeout-minutes: 30
+
+        steps:
+            -   uses: actions/checkout@v7
+
+            -   name: Setup .NET
+                uses: actions/setup-dotnet@v6
+                with:
+                    dotnet-version: 11.0.x
+
+            -   name: Download the runtime
+                uses: actions/download-artifact@v8
+                with:
+                    name: redux-mac-runtime
+                    path: artifacts/macos
+
+            # Only in this checkout. Committing a new version to main would publish it as a release.
+            -   name: Set the requested version
+                if: inputs.version
+                env:
+                    VERSION: ${{ inputs.version }}
+                run: |
+                    if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+                        echo "::error::The version must be four numbers, such as 0.6.5.4."
+                        exit 1
+                    fi
+                    perl -pi -e 's|<Version>[^<]+</Version>|<Version>$ENV{VERSION}</Version>|' Directory.Build.props
+
+            -   name: Build the macOS app and disk image
+                run: packaging/macos/build-mac-app.sh --runtime artifacts/macos/redux-mac-runtime.tar.xz
+
+            -   name: Check the disk image and the command line tool
+                run: |
+                    version="$(perl -ne 'print $1 if m|<Version>([^<]+)</Version>|' Directory.Build.props)"
+                    commit="$(git rev-parse HEAD)"
+                    expect() {
+                        echo "$1: $2"
+                        if [ "$2" != "$3" ]; then
+                            echo "::error::$1 is '$2' instead of '$3'"
+                            exit 1
+                        fi
+                    }
+
+                    cd artifacts/macos
+                    hdiutil verify -quiet Ksp2Redux-macos-arm64.dmg
+                    image="$RUNNER_TEMP/redux-image"
+                    mkdir -p "$image"
+                    hdiutil attach -quiet -readonly -nobrowse -mountpoint "$image" Ksp2Redux-macos-arm64.dmg
+                    trap 'hdiutil detach -quiet "$image"' EXIT
+
+                    app="$image/KSP2 Redux.app"
+                    plutil -lint "$app/Contents/Info.plist"
+                    expect "App version" "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" "$version"
+                    test -x "$app/Contents/MacOS/Ksp2Redux.Tools.Launcher"
+                    codesign --verify --deep "$app"
+                    codesign --verify redux-cli-macos-arm64
+                    jq . "$app/Contents/Resources/wine-runtime/runtime.json"
+
+                    # The CLI prints its version on standard error, which keeps standard output for results.
+                    expect "Bundled CLI version" "$("$app/Contents/MacOS/redux-launcher-cli" --version 2>&1)" "$version+$commit"
+                    expect "Standalone CLI version" "$(./redux-cli-macos-arm64 --version 2>&1)" "$version+$commit"
+                    ./redux-cli-macos-arm64 channels --json --no-update-check | jq -e . > /dev/null
+
+                    shasum -a 256 Ksp2Redux-macos-arm64.dmg redux-cli-macos-arm64 | tee SHA256SUMS
+                    {
+                        printf '### macOS %s from %s\n\n```\n' "$version" "$commit"
+                        cat SHA256SUMS
+                        printf '```\n'
+                    } >> "$GITHUB_STEP_SUMMARY"
+
+            -   name: Upload the disk image and the command line tool
+                uses: actions/upload-artifact@v7
+                with:
+                    name: redux-mac-package
+                    path: |
+                        artifacts/macos/Ksp2Redux-macos-arm64.dmg
+                        artifacts/macos/redux-cli-macos-arm64
+                        artifacts/macos/SHA256SUMS
+                    if-no-files-found: error
+                    # The disk image is already compressed.
+                    compression-level: 0
+                    retention-days: 14

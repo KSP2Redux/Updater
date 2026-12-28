@@ -18,6 +18,12 @@ public interface IUpdateService
 
     public Task<bool> CheckAndPerformUpdateAsync();
 
+    /// <summary>
+    /// Ask the user to download the launcher themselves, and open the releases page.
+    /// </summary>
+    /// <returns>A task that completes when the user closes the message.</returns>
+    Task ShowManualDownloadAsync();
+
     event Action<bool>? DownloadingChanged;
 }
 
@@ -41,6 +47,7 @@ public class UpdateService : IUpdateService
     private IMessageBoxService _messageBoxService;
     private ILogService _log;
     private readonly IInstallationStateService _installationStateService;
+    private readonly InstallCleanupQueue? _cleanup;
 
     private static bool _isSingleFile;
     private bool _checkInProgress;
@@ -84,9 +91,10 @@ public class UpdateService : IUpdateService
     // The message builder is static and public, so this reads the shared service.
     private static ILocalizationService Loc => LocalizationService.Default;
 
-    public UpdateService(ILauncherConfigService launcherConfigService, IFileSystem fileSystem, IEnvironmentProvider environmentProvider, IAssemblyService assemblyService, IMessageBoxService messageBoxService, ILogService log, IInstallationStateService installationStateService)
+    public UpdateService(ILauncherConfigService launcherConfigService, IFileSystem fileSystem, IEnvironmentProvider environmentProvider, IAssemblyService assemblyService, IMessageBoxService messageBoxService, ILogService log, IInstallationStateService installationStateService, InstallCleanupQueue? cleanup = null)
     {
         _installationStateService = installationStateService;
+        _cleanup = cleanup;
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue(
             new ProductHeaderValue("Ksp2Redux.Tools.Launcher", assemblyService.GetName().Version?.ToString() ?? "0.0.0")));
@@ -253,7 +261,7 @@ public class UpdateService : IUpdateService
                 catch (Exception e)
                 {
                     _log.Error($"Failed to open {asset.BrowserDownloadUrl}.", e);
-                    await ShowUpdateFailedAsync();
+                    await ShowManualDownloadAsync();
                 }
                 return false;
             }
@@ -292,7 +300,7 @@ public class UpdateService : IUpdateService
                 if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
                 {
                     _log.Error($"Checksum mismatch for {asset.Name}: expected {expectedHash}, got {actualHash}");
-                    await ShowUpdateFailedAsync();
+                    await ShowManualDownloadAsync();
                     return false;
                 }
                 _log.Info($"Downloaded {bytes.Length} bytes for {asset.Name}, checksum verified.");
@@ -301,13 +309,7 @@ public class UpdateService : IUpdateService
                     return true;
 
                 var updateDir = _fileSystem.Path.Combine(_launcherConfigService.GetLocalStorageDirectory(), "update");
-                _fileSystem.Directory.CreateDirectory(updateDir);
-                foreach (var stale in _fileSystem.Directory.EnumerateFiles(updateDir))
-                {
-                    try { _fileSystem.File.Delete(stale); } catch { }
-                }
-
-                var updatePath = _fileSystem.Path.Combine(updateDir, asset.Name);
+                var updatePath = PrepareDownloadPath(_fileSystem, updateDir, asset.Name, _environmentProvider.ProcessPath!);
                 await _fileSystem.File.WriteAllBytesAsync(updatePath, bytes);
                 _log.Info($"Wrote update binary to {updatePath}. Triggering restart.");
 
@@ -320,6 +322,8 @@ public class UpdateService : IUpdateService
                     }
                 }
 
+                if (_cleanup is not null)
+                    await _cleanup.DrainAsync();
                 if (!CanReplaceLauncher())
                     return true;
 
@@ -329,7 +333,7 @@ public class UpdateService : IUpdateService
             catch (Exception e)
             {
                 _log.Error($"Update download/install failed for {asset.Name}.", e);
-                await ShowUpdateFailedAsync();
+                await ShowManualDownloadAsync();
                 return false;
             }
             finally
@@ -345,7 +349,25 @@ public class UpdateService : IUpdateService
         return true;
     }
     
-    private async Task ShowUpdateFailedAsync()
+    internal static string PrepareDownloadPath(IFileSystem fs, string updateDir, string assetName, string current)
+    {
+        // After a partial update the running launcher may be the previous download itself.
+        current = fs.Path.GetFullPath(current);
+        updateDir = fs.Path.GetFullPath(updateDir);
+        fs.Directory.CreateDirectory(updateDir);
+        foreach (var stale in fs.Directory.EnumerateFiles(updateDir))
+        {
+            if (LauncherInstance.SameExecutable(stale, current)) continue;
+            try { fs.File.Delete(stale); } catch { }
+        }
+        string candidate = fs.Path.GetFullPath(fs.Path.Combine(updateDir, assetName));
+        return LauncherInstance.SameExecutable(candidate, current)
+            ? fs.Path.Combine(updateDir, $"redux-update-{Guid.NewGuid():N}{fs.Path.GetExtension(assetName)}")
+            : candidate;
+    }
+
+    /// <inheritdoc />
+    public async Task ShowManualDownloadAsync()
     {
         var repo = _launcherConfigService.Config.LauncherRepo.TrimEnd('/');
         var releasesUrl = $"{repo}/releases";

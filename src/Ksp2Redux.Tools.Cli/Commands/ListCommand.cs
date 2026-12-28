@@ -30,13 +30,7 @@ public sealed class ListCommand : ReduxCommand<ListSettings>
             return context.FailFeedNotConfigured(channel, loaded);
         }
 
-        // A manifest carries one patch entry per route to a version, normally a full patch and a
-        // delta, so the raw enumeration lists most builds twice. Distinct matches how the launcher
-        // builds its own version list, keeping the first entry seen for each version.
-        var versions = feed.GetAllVersions()
-            .Distinct()
-            .OrderBy(v => v.ReleasedAt)
-            .ToList();
+        var versions = feed.GetVersionsByReleaseDate().ToList();
 
         if (settings.Take is { } take && take > 0 && versions.Count > take)
         {

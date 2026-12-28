@@ -12,6 +12,19 @@ public class BundleRecipeTest
     private const int BLOCK_SIZE = 128 * 1024;
 
     /// <summary>
+    /// Legacy literal blocks must decode exactly to the advertised length.
+    /// </summary>
+    [Test]
+    public void Lz4BlockRequiresExactDecodedLength()
+    {
+        byte[] expected = Enumerable.Range(0, 4096).Select(index => (byte)index).ToArray();
+        byte[] packed = LZ4Codec.Encode32HC(expected, 0, expected.Length);
+        Assert.That(UnityFsBundle.DecodeLz4(packed, expected.Length), Is.EqualTo(expected));
+        Assert.Throws<InvalidDataException>(() => UnityFsBundle.DecodeLz4(packed, expected.Length + 1));
+        Assert.Throws<InvalidDataException>(() => UnityFsBundle.DecodeLz4(packed[..^1], expected.Length));
+    }
+
+    /// <summary>
     /// Held release pins bind the exact native handle and digest while preserving exact output.
     /// </summary>
     /// <param name="fault">The pin fault, or none for successful reconstruction.</param>
@@ -26,7 +39,7 @@ public class BundleRecipeTest
         using var third = new MemoryStream(fixture.Sources[2]);
         using var differentHandle = new MemoryStream(fixture.Sources[0]);
         using var payload = new MemoryStream(fixture.Payload);
-        using var output = new MemoryStream();
+        using var output = new ProbeStream([]);
         var pins = new Dictionary<Stream, string>
         {
             [fault == "handle" ? differentHandle : first] = fault == "digest" ? new string('0', 64) : fixture.Recipe.Sources[0].Sha256,
@@ -35,12 +48,16 @@ public class BundleRecipeTest
         };
         if (fault != "none")
         {
-            Assert.Throws<InvalidDataException>(() => fixture.Recipe.ReconstructPinned([first, second, third], payload, output, pins));
+            Assert.Throws<InvalidDataException>(() => fixture.Recipe.ReconstructForStage([first, second, third], payload, output, pins));
             Assert.That(output.Length, Is.Zero);
             return;
         }
-        fixture.Recipe.ReconstructPinned([first, second, third], payload, output, pins);
-        Assert.That(output.ToArray(), Is.EqualTo(fixture.Expected));
+        fixture.Recipe.ReconstructForStage([first, second, third], payload, output, pins);
+        Assert.That(output.ReadCalls, Is.Zero, "The stage owner performs the readback after closing the output.");
+        output.Position = 0;
+        byte[] actual = new byte[output.Length];
+        output.ReadExactly(actual);
+        Assert.That(actual, Is.EqualTo(fixture.Expected));
     }
 
 
@@ -93,6 +110,116 @@ public class BundleRecipeTest
         Assert.That(afterData.ToArray(), Is.EqualTo(beforeData.ToArray()));
     }
 
+
+    /// <summary>
+    /// Pin the HC6 bytes across entry boundaries, raw fallback blocks and a short final block.
+    /// </summary>
+    /// <param name="workers">The requested block encoder parallelism.</param>
+    [TestCase(1)]
+    [TestCase(3)]
+    [TestCase(64)]
+    public void Hc6MixedBlocksMatchPublishedBytes(int workers)
+    {
+        byte[] data = Noise(9 * BLOCK_SIZE + 13);
+        for (int index = 1; index < 9; index += 2)
+        {
+            data.AsSpan(index * BLOCK_SIZE, BLOCK_SIZE).Fill((byte)index);
+        }
+
+        const int SPLIT = BLOCK_SIZE + 37;
+        using var input = new MemoryStream(SyntheticBundles.Bundle(false,
+            ("CAB-one", data[..SPLIT], true), ("two.resS", data[SPLIT..], false)));
+        using var output = new MemoryStream();
+        BundleRecipe.Canonicalize(input, output, workers);
+
+        Assert.That(Hex.Sha256(output.ToArray()), Is.EqualTo("be92163639e904939fe587aeeef946c51b378b93e9bc06897c7e0adf4b539ddf"));
+        using var bundle = UnityFsBundle.Open(output);
+        Assert.That(bundle.Blocks.Select(block => block.Flags), Is.EqualTo(new[] { 0, 3, 0, 3, 0, 3, 0, 3, 0, 0 }));
+    }
+
+    /// <summary>
+    /// Stop reading as soon as the first block fails to write, even with encodes in flight.
+    /// </summary>
+    /// <param name="workers">The requested block encoder parallelism.</param>
+    [TestCase(1)]
+    [TestCase(3)]
+    public void Hc6OutputFailureLimitsReadAhead(int workers)
+    {
+        using var input = new MemoryStream(Noise(10 * BLOCK_SIZE));
+        var entry = new AssetBundleDirectoryInfo { Name = "test.resS" };
+        var header = new AssetBundleHeader { Version = 8, GenerationVersion = "5.x.x", EngineVersion = SyntheticBundles.UNITY_VERSION };
+        // The fixed buffer fits the header and directory but cannot hold the first raw block.
+        using var output = new MemoryStream(new byte[1024]);
+        output.SetLength(0);
+        Assert.Throws<NotSupportedException>(() => BundleRewriter.WriteBundle(output, header,
+            new[] { new KeyValuePair<AssetBundleDirectoryInfo, Stream>(entry, input) },
+            compress: true, useK4os: true, workers: workers));
+
+        int maxBlocks = workers == 1 ? 1 : workers + 1;
+        Assert.That(input.Position, Is.InRange(BLOCK_SIZE, maxBlocks * BLOCK_SIZE));
+    }
+
+    /// <summary>
+    /// An empty directory needs no worker slots and must not accept undeclared data.
+    /// </summary>
+    [Test]
+    public void Hc6EmptyBundleRejectsAnUnexpectedBlock()
+    {
+        var header = new AssetBundleHeader { Version = 8, GenerationVersion = "5.x.x", EngineVersion = SyntheticBundles.UNITY_VERSION };
+        var entry = new AssetBundleDirectoryInfo { Name = "empty" };
+        using var input = new ProbeStream(Array.Empty<byte>(), reportedLength: 0);
+        var entries = new[] { new KeyValuePair<AssetBundleDirectoryInfo, Stream>(entry, input) };
+        using var output = new MemoryStream();
+        BundleRewriter.WriteBundle(output, header, entries, compress: true, useK4os: true);
+        using var empty = UnityFsBundle.Open(output);
+        Assert.That(empty.Blocks, Is.Empty);
+
+        input.WriteByte(42);
+        using var invalid = new MemoryStream();
+        Assert.Throws<InvalidDataException>(() => BundleRewriter.WriteBundle(invalid, header, entries, compress: true, useK4os: true));
+    }
+
+    /// <summary>
+    /// Propagate a late read failure and allow a fresh reconstruction with the same recipe.
+    /// </summary>
+    [Test]
+    public void Hc6TruncatedInputCanBeRetried()
+    {
+        byte[] bytes = Noise(4 * BLOCK_SIZE + 1);
+        // Every block falls back to raw storage, including the one-byte tail.
+        byte[] expected = SyntheticBundles.Bundle(false, ("raw", bytes, false));
+        var recipe = Recipe(null, bytes, expected, Entry("raw", 0, bytes.Length, Literal(0, bytes.Length)));
+        recipe.PackingProfile = BundleRecipe.CANONICAL_PACKING_PROFILE;
+        using var truncated = new ProbeStream(bytes[..^1], reportedLength: bytes.Length) { Position = 19 };
+        using var partial = new MemoryStream();
+        Assert.Throws<EndOfStreamException>(() => recipe.Reconstruct(Array.Empty<Stream>(), truncated, partial));
+        Assert.That(truncated.Position, Is.EqualTo(19));
+
+        using var complete = new ProbeStream(bytes, maxReadResult: 997);
+        using var output = new MemoryStream();
+        recipe.Reconstruct(Array.Empty<Stream>(), complete, output);
+        Assert.That(output.ToArray(), Is.EqualTo(expected));
+    }
+
+    /// <summary>
+    /// The caller's one-slot scheduler may stop accepting work while a conversion is running.
+    /// </summary>
+    [Test]
+    public async Task Hc6DoesNotRequireTheCallingSchedulerAsync()
+    {
+        byte[] bytes = Pattern(4 * BLOCK_SIZE, 7);
+        using var input = new MemoryStream(SyntheticBundles.Bundle(false, ("data", bytes, false)));
+        using var output = new MemoryStream();
+        var schedulers = new ConcurrentExclusiveSchedulerPair(TaskScheduler.Default, maxConcurrencyLevel: 1);
+        await Task.Factory.StartNew(() =>
+        {
+            schedulers.Complete();
+            BundleRecipe.Canonicalize(input, output, workers: 2);
+        }, CancellationToken.None, TaskCreationOptions.None, schedulers.ExclusiveScheduler).WaitAsync(TimeSpan.FromSeconds(15));
+
+        using var bundle = UnityFsBundle.Open(output);
+        Assert.That(UnityFsBundle.ReadExactly(bundle.Data, bytes.Length), Is.EqualTo(bytes));
+    }
 
     /// <summary>
     /// Reuses two bundles and native resource bytes in one target after deterministic JSON persistence.

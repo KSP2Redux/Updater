@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Game;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
 
@@ -14,6 +15,7 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
 {
     private const string DEFAULT_STEAM_APP_ID = "954850";
     private const string GAME_OUTPUT_LOG = "game-output.log";
+    private const string NATIVE_MAC_RUNTIME = "native";
 
     protected override bool ChangesConfig => true;
 
@@ -51,9 +53,26 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             return context.Output.Fail(ExitCode.LAUNCH_FAILED, ex.Message);
         }
 
-        context.InstallService.ApplyActiveInstallBootConfig();
-
         // Steam on macOS cannot run KSP2, so LaunchThroughSteam is ignored there.
+        if (context.OperatingSystemService.IsMacOS() && entry.LaunchNatively)
+        {
+            if (!context.OperatingSystemService.IsNativeMacOS() || install.FindNativeMacExecutable() is not { } executable)
+            {
+                return context.Output.Fail(ExitCode.LAUNCH_FAILED,
+                    $"'{entry.Name}' is set to launch natively, but {Ksp2Install.MAC_APP_NAME} is unavailable. " +
+                    $"Repair the install or run 'redux-launcher-cli installs set {entry.Id} --native-launch off' to use Wine and its separate saves.");
+            }
+            ProcessStartInfo nativeLaunch = new(executable) { WorkingDirectory = install.InstallDir };
+            if (!string.IsNullOrWhiteSpace(entry.LaunchArguments))
+            {
+                nativeLaunch.Arguments = entry.LaunchArguments;
+            }
+            var output = GameOutputPath(context);
+            return await StartAndReportAsync(context, CliWineProcesses.WithOutputTo(nativeLaunch, output), install.InstallDir,
+                Ksp2Install.MAC_APP_NAME, settings, NATIVE_MAC_RUNTIME, cancellationToken, $"  Game output goes to {output}");
+        }
+
+        context.InstallService.ApplyActiveInstallBootConfig();
         if (context.OperatingSystemService.IsMacOS())
         {
             return await LaunchThroughWineAsync(context, entry, install, settings, cancellationToken);
@@ -80,6 +99,13 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
         return await StartAndReportAsync(context, startInfo, install.InstallDir, install.ExePath, settings, null, cancellationToken, null);
     }
 
+    private static string GameOutputPath(CliContext context)
+    {
+        var directory = context.FileSystem.Path.Combine(context.ConfigService.GetLocalStorageDirectory(), "logs");
+        context.FileSystem.Directory.CreateDirectory(directory);
+        return context.FileSystem.Path.Combine(directory, GAME_OUTPUT_LOG);
+    }
+
     private static async Task<int> LaunchThroughWineAsync(
         CliContext context,
         Ksp2InstallEntry entry,
@@ -91,14 +117,18 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
         {
             return context.Output.Fail(
                 ExitCode.LAUNCH_FAILED,
-                "KSP2 needs a Windows compatibility runtime to run on a Mac, and none was found. " +
-                "Install the macOS KSP2 Redux launcher into Applications, which carries one, or install CrossOver.");
+                "The Windows player needs a Windows compatibility runtime, and none was found. " +
+                "Install the macOS KSP2 Redux launcher into Applications, which carries one, or install CrossOver." + NativeHint());
         }
 
         if (!context.WineRuntimeService.IsRosettaInstalled())
         {
-            return context.Output.Fail(ExitCode.LAUNCH_FAILED, WineRuntimeService.RosettaMissingMessage);
+            return context.Output.Fail(ExitCode.LAUNCH_FAILED, WineRuntimeService.RosettaMissingMessage + NativeHint());
         }
+
+        string NativeHint() => context.OperatingSystemService.IsNativeMacOS() && install.FindNativeMacExecutable() is not null
+            ? $" To use the installed native player and its separate saves, run 'redux-launcher-cli installs set {entry.Id} --native-launch on'."
+            : "";
 
         try
         {
@@ -113,9 +143,7 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             return context.Output.Fail(ExitCode.LAUNCH_FAILED, $"Could not set up {runtime.DisplayName}: {e.Message}");
         }
 
-        var logDirectory = context.FileSystem.Path.Combine(context.ConfigService.GetLocalStorageDirectory(), "logs");
-        context.FileSystem.Directory.CreateDirectory(logDirectory);
-        var gameOutput = context.FileSystem.Path.Combine(logDirectory, GAME_OUTPUT_LOG);
+        var gameOutput = GameOutputPath(context);
         var startInfo = CliWineProcesses.WithOutputTo(
             context.WineRuntimeService.CreateLaunchInfo(runtime, install.ExePath, install.InstallDir!, entry.LaunchArguments),
             gameOutput);
@@ -143,13 +171,23 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             using Process process = context.GameProcesses.StartTracked(startInfo)
                 ?? throw new InvalidOperationException("The direct game launch returned no process handle.");
             handedOff = true;
-            if (lease is not null)
+            if (runtime == NATIVE_MAC_RUNTIME || lease is not null)
             {
-                bool appeared = await context.GameProcesses.WaitForStartAsync(installRoot,
-                    TimeSpan.FromSeconds(runtime is null ? 30 : 120), cancellationToken);
+                bool appeared;
+                int? earlyExit = null;
+                if (runtime == NATIVE_MAC_RUNTIME)
+                    (appeared, earlyExit) = await GameProcessService.WaitForNativeMacStartAsync(
+                        context.GameProcesses, process, installRoot, TimeSpan.FromSeconds(30), cancellationToken);
+                else
+                    appeared = await context.GameProcesses.WaitForStartAsync(installRoot,
+                        TimeSpan.FromSeconds(runtime is null ? 30 : 120), cancellationToken);
                 // Release before an optional session wait. Mutation now checks the observed game process.
-                lease.Dispose();
-                if (!appeared)
+                lease?.Dispose();
+                if (earlyExit is not null and not 0)
+                    return context.Output.Fail(ExitCode.LAUNCH_FAILED,
+                        $"KSP2.app closed during startup (exit code {earlyExit}). " +
+                        $"Check {startInfo.Environment["REDUX_GAME_OUTPUT"]} and whether macOS blocked the app. Try repairing the install.");
+                if (!appeared && earlyExit is null)
                     context.Output.Detail("The startup reservation expired before KSP2 appeared. A later external start cannot be excluded.");
             }
             context.Output.Heading($"Started {description} (pid {process.Id}).");

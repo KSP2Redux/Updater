@@ -101,13 +101,13 @@ public sealed class SteamDownloadCommand : ReduxCommand<SteamDownloadSettings>
         {
             return context.Output.Fail(
                 ExitCode.CANCELLED,
-                "Download stopped. Run the same command again to pick up where it left off.");
+                "Download stopped. Run the command again to resume. If replacing Redux, first move the partial download out of the game folder.");
         }
         catch (Exception e)
         {
             return context.Output.Fail(
                 ExitCode.DOWNLOAD_FAILED,
-                $"The download failed: {e.Message} Run the same command again to pick up where it left off.");
+                $"The download failed. {e.Message} If replacing Redux, use an empty game folder when you try again.");
         }
 
         var exePath = context.FileSystem.Path.Combine(target, Ksp2Install.KSP2_EXE_NAME);

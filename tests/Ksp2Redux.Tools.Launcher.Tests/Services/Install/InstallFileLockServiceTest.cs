@@ -1,6 +1,7 @@
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Moq;
+using Testably.Abstractions;
 using Testably.Abstractions.Testing;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
@@ -60,5 +61,42 @@ public class InstallFileLockServiceTest
         using var editor = fs.File.Open(fs.Path.Combine(InstallDir, @"mods\notes.txt"), FileMode.Open, FileAccess.Read, FileShare.Read);
 
         Assert.DoesNotThrow(() => MakeService(fs).EnsureNoFilesInUse(InstallDir));
+    }
+
+    [Test]
+    public void AFileHeldInAWinePrefixDoesNotStopTheInstall()
+    {
+        var fs = MakeInstall();
+        string prefix = fs.Path.Combine(InstallDir, "pfx");
+        fs.Directory.CreateDirectory(fs.Path.Combine(prefix, "dosdevices"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(prefix, "drive_c"));
+        fs.File.WriteAllText(fs.Path.Combine(prefix, "system.reg"), "registry");
+        using var wine = fs.File.Open(fs.Path.Combine(prefix, "system.reg"), FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        Assert.DoesNotThrow(() => MakeService(fs).EnsureNoFilesInUse(InstallDir, includeSkippedFolders: true));
+    }
+
+    [TestCase("mods")]
+    [TestCase("mods/shared")]
+    [Platform("Win,Linux")]
+    public void LockScan_DoesNotFollowLinkedFoldersOutsideTheInstallation(string path)
+    {
+        var fs = new RealFileSystem();
+        var root = Directory.CreateTempSubdirectory("redux-lock-scan-");
+        try
+        {
+            string outside = root.CreateSubdirectory("outside").FullName;
+            string install = root.CreateSubdirectory("game").FullName;
+            string link = Path.Combine(install, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+            Directory.CreateSymbolicLink(link, outside);
+            using var locked = File.Open(Path.Combine(outside, "in-use.bin"), FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+            var service = new InstallFileLockService(fs, Mock.Of<IOperatingSystemService>());
+            Assert.DoesNotThrow(() => service.EnsureNoFilesInUse(install, includeSkippedFolders: true));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
     }
 }

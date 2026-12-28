@@ -398,7 +398,8 @@ internal static class FullSourcePublication
         ReleaseRecipePublication publication = pipeline.PublishHosted(player, target,
             [new ReleaseRecipeSourceTree(stockRoot, recipeContract, options.Sources ?? [])], artifact, canonicalPaths: canonicalPaths);
         long stockPreparationMilliseconds = (long)Stopwatch.GetElapsedTime(stockStarted).TotalMilliseconds;
-        int assetCount = Directory.EnumerateFiles(artifact).Count();
+        // The upload adds the release descriptor to these files.
+        int assetCount = Directory.EnumerateFiles(artifact).Count() + 1;
         var updateArtifacts = new List<FullSourceUpdateArtifact>();
         var routes = new List<PublicationRoute>(updateRecipes.Count + 1);
         foreach (var (source, draft) in updateRecipes)
@@ -565,7 +566,7 @@ internal static class FullSourcePublication
     }
 
     private static Stream OpenTargetFile(InstallTransactionEngine paths, string player, StockBaselineManifest target, string name,
-        long maxLength = long.MaxValue, Dictionary<string, string[]>? pathListings = null)
+        long maxLength = long.MaxValue, InstallTransactionEngine.StablePathListings? pathListings = null)
     {
         var entry = target.Files.SingleOrDefault(file => file.Path == name)
             ?? throw new InvalidDataException($"The target contract omits {name}.");
@@ -630,7 +631,7 @@ internal static class FullSourcePublication
         string root, StockBaselineManifest contract)
     {
         var selected = new List<ReleaseRecipeSource>();
-        var pathListings = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var pathListings = new InstallTransactionEngine.StablePathListings();
         foreach (var file in contract.Files
                      .OrderByDescending(file => file.Length).ThenBy(file => file.Path, StringComparer.Ordinal))
         {

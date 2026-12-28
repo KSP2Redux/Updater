@@ -1,7 +1,10 @@
+using System.Text.Json;
 using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Transactions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -48,6 +51,295 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fixture.Fs.File.ReadAllText(journal), Is.EqualTo("stale unowned journal"));
     }
 
+    [TestCase(false), TestCase(true)]
+    public async Task SteamRedownload_OrdinaryConfiguredDownloadsStillReachSteam(bool partial)
+    {
+        Fixture fixture = Create();
+        if (partial)
+            fixture.Fs.File.Delete(fixture.Entry.ExePath);
+        var guard = new InstallationStateService(fixture.Fs, new ZipFileService(fixture.Fs), fixture.Service());
+        var session = new Mock<ISteamSessionService>();
+        var steam = new SteamDepotDownloader(session.Object, fixture.Fs, Mock.Of<ILogService>(), guard);
+        await Assert.ThrowsAsync<SteamSignInException>(() => steam.DownloadAsync(SteamDepotDownloader.KSP2_APP_ID,
+            fixture.Install, Mock.Of<IProgress<SteamDownloadProgress>>(), CancellationToken.None));
+        session.VerifyGet(service => service.Connection, Times.Once);
+        Preserved(fixture);
+    }
+
+    [TestCase(false), TestCase(true)]
+    public async Task SteamRedownload_RetargetingProtectsOnlyTheOriginalGame(bool reinstalled)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        if (reinstalled)
+        {
+            RedownloadStock(fixture);
+            Installs(fixture).Installs.TryLoadKsp2Install();
+        }
+        else
+            await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+
+        var fs = fixture.Fs;
+        string secondRoot = fs.Path.Combine(fixture.Root, "partial-download");
+        Put(fs, secondRoot, BOOT, USER_BYTES);
+        fixture.Entry.ExePath = fs.Path.Combine(secondRoot, Ksp2Install.KSP2_EXE_NAME);
+        var coordinator = fixture.Service();
+        var guard = new InstallationStateService(fs, new ZipFileService(fs), coordinator);
+        var session = new Mock<ISteamSessionService>();
+        var steam = new SteamDepotDownloader(session.Object, fs, Mock.Of<ILogService>(), guard);
+        Task Download(string path) => steam.DownloadAsync(SteamDepotDownloader.KSP2_APP_ID,
+            path, Mock.Of<IProgress<SteamDownloadProgress>>(), CancellationToken.None);
+        await Assert.ThrowsAsync<SteamSignInException>(() => Download(secondRoot));
+        Assert.That(fs.File.ReadAllText(At(fs, secondRoot, BOOT)), Is.EqualTo(USER_BYTES));
+
+        fixture.Entry.ExePath = fs.Path.Combine(fixture.Install, Ksp2Install.KSP2_EXE_NAME);
+        Assert.That(coordinator.HasCatalog(fixture.Install), Is.False);
+        await Assert.ThrowsAsync<IOException>(() => Download(fixture.Install));
+        session.VerifyGet(service => service.Connection, Times.Once);
+    }
+
+    [TestCase(false), TestCase(true)]
+    public async Task SteamRedownload_RejectsFilesThatAppearDuringLookup(bool detached)
+    {
+        Fixture fixture = Create();
+        if (detached)
+        {
+            fixture.Entry.KeepStockBackup = false;
+            await Apply(fixture);
+            RedownloadStock(fixture);
+            Installs(fixture).Installs.TryLoadKsp2Install();
+        }
+        var fs = fixture.Fs;
+        fs.Directory.Delete(fixture.Install, true);
+        var coordinator = fixture.Service();
+        Assert.That(coordinator.HasCatalog(fixture.Install), Is.False);
+        var guard = new InstallationStateService(fs, new ZipFileService(fs), coordinator);
+        var steam = new SteamDepotDownloader(Mock.Of<ISteamSessionService>(), fs, Mock.Of<ILogService>(), guard);
+        var paths = new InstallTransactionEngine(fs, validateFileStreams: _ => { });
+        bool protectedDownload = await guard.TryRedownloadClearedGameAsync(fixture.Install, stock =>
+        {
+            steam.ValidateReplacement(paths, fixture.Install, stock, []);
+            Put(fs, fixture.Install, BOOT, USER_BYTES);
+            Assert.Throws<IOException>(() => steam.ValidateReplacement(paths, fixture.Install, stock, []));
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+        Assert.That(protectedDownload, Is.True);
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, BOOT)), Is.EqualTo(USER_BYTES));
+    }
+
+    /// <summary>Only a complete game download can enter an empty managed folder.</summary>
+    /// <param name="state">Contents left in the managed game folder.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase("empty")]
+    [TestCase("managed")]
+    [TestCase("customized stock")]
+    [TestCase("after startup")]
+    public async Task SteamRedownload_RequiresClearedGameBeforeContactingSteam(string state)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        if (state == "empty")
+        {
+            fixture.Fs.Directory.Delete(fixture.Install, true);
+            fixture.Fs.Directory.CreateDirectory(fixture.Install);
+        }
+        else if (state is "customized stock" or "after startup")
+        {
+            RedownloadStock(fixture);
+            Put(fixture.Fs, fixture.Install, BOOT, USER_BYTES);
+            if (state == "after startup")
+                Installs(fixture).Installs.TryLoadKsp2Install();
+        }
+        var coordinator = fixture.Service();
+        var guard = new InstallationStateService(fixture.Fs, new ZipFileService(fixture.Fs), coordinator);
+        var session = new Mock<ISteamSessionService>();
+        var steam = new SteamDepotDownloader(session.Object, fixture.Fs, Mock.Of<ILogService>(), guard);
+        var progress = Mock.Of<IProgress<SteamDownloadProgress>>();
+        var before = LiveUseSnapshot(fixture);
+        Task Download() => steam.DownloadAsync(SteamDepotDownloader.KSP2_APP_ID, fixture.Install, progress, CancellationToken.None);
+        if (state == "empty")
+        {
+            await Assert.ThrowsAsync<SteamSignInException>(Download);
+            session.VerifyGet(service => service.Connection, Times.Once);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<IOException>(Download);
+            Assert.That(session.Invocations, Is.Empty);
+        }
+        Assert.That(LiveUseSnapshot(fixture), Is.EquivalentTo(before));
+        Assert.That(coordinator.HasCatalog(fixture.Install), Is.EqualTo(state != "after startup"));
+    }
+
+    /// <summary>Steam can recover the same cleared profiles that an external stock download can replace.</summary>
+    /// <param name="state">The last catalog state before clearing the game.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase("before engine")]
+    [TestCase("no backup before engine")]
+    [TestCase("no backup preparing")]
+    [TestCase("no backup rolled back")]
+    [TestCase("no backup retained stock")]
+    [TestCase("rolled back")]
+    [TestCase("stock handoff")]
+    [TestCase("legacy contract")]
+    public async Task SteamRedownload_AcceptsRecoverableCatalog(string state)
+    {
+        Fixture fixture;
+        if (state == "stock handoff")
+            fixture = await RedownloadAfterInterruptedStockHandoffAsync(archiveMoved: false);
+        else
+        {
+            fixture = Create(retainOriginal: state == "no backup retained stock");
+            if (state == "legacy contract")
+            {
+                await Apply(fixture);
+                WriteLegacyRecords(fixture);
+            }
+            else
+            {
+                fixture.Entry.KeepStockBackup = !state.StartsWith("no backup", StringComparison.Ordinal);
+                var interrupted = fixture.Service(state == "no backup preparing" ? InterruptBeforeReady : InterruptAfterReady);
+                await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted));
+                if (state is "rolled back" or "no backup rolled back" or "no backup retained stock")
+                    Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)?.TransactionResult, Is.EqualTo(InstallTransactionResult.RolledBack));
+            }
+        }
+        var fs = fixture.Fs;
+        fs.Directory.Delete(fixture.Install, true);
+        var coordinator = fixture.Service();
+        bool released = await coordinator.TryRedownloadClearedGameAsync(fixture.Install, stock =>
+        {
+            if (state == "legacy contract")
+                ExpectCatalogMigrated(fixture);
+            Assert.That(stock!.ToJson(), Is.EqualTo(fixture.Stock.Stock.ToJson()));
+            fs.Directory.CreateDirectory(fixture.Install);
+            RedownloadStock(fixture);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+        Assert.That(released, Is.True);
+        Assert.That(coordinator.HasCatalog(fixture.Install), Is.False);
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, ".redux-transaction.lock")), Is.False);
+        Preserved(fixture);
+        Generation(fixture, await Apply(fixture));
+    }
+
+    /// <summary>Hold the profile through a complete replacement and leave the old head intact on failure.</summary>
+    /// <param name="pending">Whether the original game was cleared during a transaction.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task SteamRedownload_RequiresOriginalFilesAndExcludesConcurrentRecovery(bool pending)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        if (pending)
+        {
+            var interrupted = fixture.Service(engineFault: (step, after) =>
+            {
+                if (step == "journal-mutating:flush" && after)
+                    throw new IOException("Interrupted a first conversion.");
+            });
+            await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted));
+        }
+        else
+            await Apply(fixture);
+        var fs = fixture.Fs;
+        var coordinator = fixture.Service();
+        var guard = new InstallationStateService(fs, new ZipFileService(fs), coordinator);
+        var steam = new SteamDepotDownloader(Mock.Of<ISteamSessionService>(), fs, Mock.Of<ILogService>(), guard);
+        var paths = new InstallTransactionEngine(fs);
+        fs.Directory.Delete(fixture.Install, true);
+
+        async Task<bool> Download(bool damage) => await guard.TryRedownloadClearedGameAsync(fixture.Install, stock =>
+        {
+            Assert.Throws<IOException>(() => fixture.Service().AcquireLaunchLease(fixture.Install));
+            var files = stock!.Files.Select(file => (file.Path.Replace('/', '\\'), (ulong)file.Length)).ToArray();
+            Assert.Throws<InvalidDataException>(() => steam.ValidateReplacement(paths, fixture.Install, stock, files.Skip(1)));
+            steam.ValidateReplacement(paths, fixture.Install, stock, files);
+            fs.Directory.CreateDirectory(fixture.Install);
+            RedownloadStock(fixture);
+            Assert.Throws<IOException>(() => steam.ValidateReplacement(paths, fixture.Install, stock, files));
+            if (damage)
+                Put(fs, fixture.Install, "obsolete.bin", "stock obsolete byteS");
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+
+        await Assert.ThrowsAsync<IOException>(() => Download(true));
+        Assert.That(coordinator.HasCatalog(fixture.Install), Is.True);
+        Assert.That(fs.File.Exists(At(fs, fixture.Install, ".redux-transaction.lock")), Is.False);
+        fs.Directory.Delete(fixture.Install, true);
+        Assert.That(await Download(false), Is.True);
+        Assert.That(coordinator.HasCatalog(fixture.Install), Is.False);
+        Preserved(fixture);
+        Generation(fixture, await Apply(fixture));
+    }
+
+    /// <summary>CLI inspection and explicit recovery must report the newly downloaded game.</summary>
+    /// <param name="inspect">Read the game directly or run the recover command.</param>
+    /// <returns>The verification task.</returns>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task CleanStorefrontReinstall_CliRecognizesReleasedGame(bool inspect)
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        RedownloadStock(fixture);
+        using var output = new StringWriter();
+        var context = Context(fixture, output);
+        if (inspect)
+        {
+            var install = context.ReadInstall(fixture.Entry.ExePath);
+            Assert.That(install?.IsValid, Is.True);
+            Assert.That(install!.HasManagedCatalog, Is.False);
+        }
+        else
+        {
+            var settings = new FullSourceSettings { Operation = "recover", Install = fixture.Entry.Id.ToString() };
+            int result = await new FullSourceCommand().RunWithContextAsync(context, settings);
+            Assert.That(result, Is.EqualTo(ExitCode.SUCCESS), output.ToString());
+            Assert.That(output.ToString(), Does.Contain("Released"));
+            Assert.That(await new FullSourceCommand().RunWithContextAsync(context, settings), Is.EqualTo(ExitCode.INSTALL_NOT_FOUND));
+        }
+        Assert.That(fixture.Service().HasCatalog(fixture.Install), Is.False);
+        Preserved(fixture);
+    }
+
+    /// <summary>A queued cleanup must not send a clean replacement through the old transaction's rollback.</summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task CleanStorefrontReinstall_QueuedCleanupLeavesReplacementUnmarked()
+    {
+        Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        var interrupted = fixture.Service(engineFault: (step, after) =>
+        {
+            if (step == "journal-mutating:flush" && after)
+                throw new IOException("Interrupted a first conversion.");
+        });
+        await Assert.ThrowsAsync<IOException>(() => Apply(fixture, interrupted));
+        RedownloadStock(fixture);
+        var queue = new InstallCleanupQueue(Mock.Of<ILogService>());
+        using var gate = new ManualResetEventSlim();
+        queue.Enqueue(fixture.Entry.Id, () => gate.Wait(TimeSpan.FromSeconds(30)));
+        var service = fixture.Service(cleanup: queue);
+        try
+        {
+            var before = LiveUseSnapshot(fixture);
+            Assert.Throws<IOException>(() => service.EnsureReady(fixture.Install));
+            LiveUseUnchanged(fixture, before);
+        }
+        finally
+        {
+            gate.Set();
+            await queue.DrainAsync();
+        }
+        service.EnsureReady(fixture.Install);
+        Assert.That(service.HasCatalog(fixture.Install), Is.False);
+        Preserved(fixture);
+    }
+
     /// <summary>
     /// Without a full-source catalog the command fails before any uninstall runs, rather than uninstalling a legacy install.
     /// </summary>
@@ -71,7 +363,51 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "uninstall.zip")), Is.False);
     }
 
-    private static CliContext Context(Fixture fixture, StringWriter output, bool bootSettings = false)
+    [TestCase("apply")]
+    [TestCase("repair")]
+    [TestCase("uninstall")]
+    [TestCase("standalone-uninstall")]
+    public async Task CliMissingStock_ReportsTheProfileRecoveryCommandAndKeepsTheCurrentRelease(string operation)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+        var target = operation == "repair" ? fixture.Target2 : fixture.Target3;
+        ConfigureCliRelease(fixture, target);
+        // Request a backup on the next apply or repair. Uninstall already needs the original.
+        fixture.Entry.KeepStockBackup = operation is "apply" or "repair";
+        using var output = new StringWriter();
+        var context = Context(fixture, output);
+        string install = fixture.Entry.Id.ToString();
+
+        int result = operation == "standalone-uninstall"
+            ? await new UninstallCommand().RunWithContextAsync(context, new UninstallSettings { Install = install, AssumeYes = true })
+            : await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
+            {
+                Operation = operation, Release = target.Identity.ReleaseId, Channel = target.Identity.Channel,
+                Install = install, AssumeYes = true
+            });
+
+        Assert.That(result, Is.EqualTo(ExitCode.INSTALL_FAILED), output.ToString());
+        using var json = JsonDocument.Parse(output.ToString());
+        Assert.That(json.RootElement.GetProperty("ok").GetBoolean(), Is.False);
+        Assert.That(json.RootElement.GetProperty("exitCode").GetInt32(), Is.EqualTo(result));
+        Assert.That(json.RootElement.GetProperty("error").GetString(), Does.Contain($"installs set {install} --stock-source <FOLDER>"));
+        Assert.That(fixture.Service().GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target2.Identity));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Preserved(fixture);
+    }
+
+    private static ISaveBackupService ObserveBackups(Fixture fixture, List<string> backedUpBefore)
+    {
+        var saves = new Mock<ISaveBackupService>();
+        saves.Setup(service => service.BackUp(fixture.Install, It.IsAny<CancellationToken>()))
+            .Callback(() => backedUpBefore.Add(fixture.Fs.File.ReadAllText(fixture.Entry.ExePath)));
+        return saves.Object;
+    }
+
+    private static CliContext Context(Fixture fixture, StringWriter output, bool bootSettings = false,
+        ISaveBackupService? saves = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton(fixture.Configuration);
@@ -87,6 +423,8 @@ public partial class FullSourceInstallationServiceTest
         services.AddSingleton<IKsp2InstallService, Ksp2InstallService>();
         if (bootSettings)
             services.AddSingleton<IBootConfigSettingsService, BootConfigSettingsService>();
+        if (saves is not null)
+            services.AddSingleton(saves);
         services.AddSingleton<IInstallPlanService, InstallPlanService>();
         services.AddSingleton(new Mock<IBundleConversionService>(MockBehavior.Strict).Object);
         services.AddSingleton(Mock.Of<ILogService>());
@@ -116,17 +454,11 @@ public partial class FullSourceInstallationServiceTest
     public async Task ProductionCliAndSharedPlan_ApplyRepairChannelSwitchAndLegacyUninstallEntry()
     {
         Fixture fixture = Create();
-        fixture.Preparation.Setup(service => service.FetchInitialInstallAsync("release-two", "beta", null, fixture.Entry.Id,
-                It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync((fixture.Target2, fixture.Stock));
-        fixture.Preparation.Setup(service => service.FetchTargetForInstalledReleaseAsync("release-three", "internal", null,
-                fixture.Entry.Id, fixture.Target2.Identity, It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync(fixture.Target3);
-        fixture.Preparation.Setup(service => service.FetchRepairTargetAsync("release-three", "internal", null,
-                fixture.Entry.Id, It.IsAny<CancellationToken>(), It.IsAny<Action<long, long>?>()))
-            .ReturnsAsync(fixture.Target3);
+        ConfigureCliRelease(fixture, fixture.Target2, fixture.Stock);
+        ConfigureCliRelease(fixture, fixture.Target3);
         using var output = new StringWriter();
-        CliContext context = Context(fixture, output, bootSettings: true);
+        List<string> backedUpBefore = [];
+        CliContext context = Context(fixture, output, bootSettings: true, saves: ObserveBackups(fixture, backedUpBefore));
         Assert.That(await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
         {
             Operation = "apply", Release = "release-two", Channel = "beta", Install = fixture.Entry.Id.ToString()
@@ -153,6 +485,31 @@ public partial class FullSourceInstallationServiceTest
         Preserved(fixture);
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, BOOT)), Is.EqualTo(STOCK_BOOT));
         Assert.That(fixture.Entry.BootConfigOriginals, Is.Empty);
+        Assert.That(backedUpBefore, Is.EqualTo(new[]
+        {
+            "original stock executable", "full source generation two", "full source generation three", "full source generation three"
+        }));
+    }
+
+    private static void ConfigureCliRelease(Fixture fixture, FullSourcePreparedTarget target,
+        FullSourceStockPreparation? stock = null)
+    {
+        var identity = target.Identity;
+        fixture.Preparation.Setup(service => service.ResolveInstallPlanAsync(identity.ReleaseId, identity.Channel,
+                It.IsAny<CancellationToken>(), It.IsAny<bool>()))
+            .ReturnsAsync((string _, string _, CancellationToken _, bool repair) => new InstallPlan
+            {
+                FullSourceReleaseId = identity.ReleaseId,
+                FullSourceChannel = identity.Channel,
+                FullSourceVersion = identity.Version,
+                FullSourceManifestSha256 = identity.ManifestSha256,
+                IsFullSourceRepair = repair
+            });
+        fixture.Preparation.Setup(service => service.FetchSelectedPlanAsync(
+                It.Is<InstallPlan>(plan => plan.FullSourceReleaseId == identity.ReleaseId), fixture.Entry.Id,
+                stock == null, It.IsAny<FullSourceReleaseIdentity?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<Action<long, long>?>(), It.IsAny<Action<LogMessage>?>()))
+            .ReturnsAsync((target, stock));
     }
 
     /// <summary>

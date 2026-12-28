@@ -37,7 +37,6 @@ public interface IKsp2InstallService
     void RemoveInstall(Guid id);
     void RenameInstall(Guid id, string newName);
     void SetActiveInstall(Guid id);
-    void AutoSwitchToStableIfPending(bool stableHasReleases);
     void UpdateLastInstalledVersion(GameVersion? version);
     void UpdateInstallReleaseChannel(Guid id, string channel);
     void UpdateInstallExePath(Guid id, string newExePath);
@@ -50,7 +49,7 @@ public interface IKsp2InstallService
 public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IFileSystem fileSystem,
     IModuleDefinitionService moduleDefinitionService, ILogService logService,
     IInstallationStateService installationStateService, IFullSourceInstallationService? fullSource = null,
-    IBootConfigSettingsService? bootConfig = null) : IKsp2InstallService
+    IBootConfigSettingsService? bootConfig = null, InstallCleanupQueue? cleanup = null) : IKsp2InstallService
 {
     private readonly HashSet<Guid> _checkedThisSession = [];
     private Guid? _targetId;
@@ -97,16 +96,18 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         if (!string.IsNullOrWhiteSpace(path))
         {
             FullSourceReleaseIdentity? release = null;
+            bool hasCatalog = false;
             try
             {
-                if (TargetEntry is { } entry && fullSource?.HasCatalog(fileSystem.Path.GetDirectoryName(path)!) == true)
-                    release = fullSource.GetPublishedIdentity(entry.Id);
+                hasCatalog = fullSource?.HasCatalog(fileSystem.Path.GetDirectoryName(path)!) == true;
+                if (TargetEntry is { } entry && hasCatalog)
+                    release = fullSource!.GetPublishedIdentity(entry.Id);
             }
             catch (Exception failure) when (failure is IOException or InvalidDataException or NotSupportedException)
             {
                 logService.Warn($"Installation identity needs recovery: {failure.Message}");
             }
-            Ksp2 = new(fileSystem, moduleDefinitionService, path, release);
+            Ksp2 = new(fileSystem, moduleDefinitionService, path, release, hasCatalog);
         }
         else
         {
@@ -132,7 +133,7 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
                 ? ActiveEntry?.ReleaseChannel ?? "beta"
                 : string.IsNullOrEmpty(launcherConfigService.Config.ReleaseChannel) ? "beta" : launcherConfigService.Config.ReleaseChannel
         };
-        launcherConfigService.Config.Ksp2Installs.Add(entry);
+        ChangeProfileRoots(() => launcherConfigService.Config.Ksp2Installs.Add(entry));
 
         var becomesActive = launcherConfigService.Config.Ksp2Installs.Count == 1;
         if (becomesActive)
@@ -156,9 +157,9 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         var entry = launcherConfigService.Config.Ksp2Installs.FirstOrDefault(e => e.Id == id);
         if (entry is null) return;
 
-        using var lease = fullSource?.AcquireProfileChangeLease(id);
+        using var lease = fullSource?.AcquireProfileChangeLease(id, removing: true);
         var wasActive = launcherConfigService.Config.ActiveKsp2InstallId == id;
-        launcherConfigService.Config.Ksp2Installs.Remove(entry);
+        ChangeProfileRoots(() => launcherConfigService.Config.Ksp2Installs.Remove(entry));
 
         if (wasActive)
         {
@@ -196,19 +197,6 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         TryLoadKsp2Install();
         ApplyActiveInstallBootConfig();
         ActiveInstallChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    public void AutoSwitchToStableIfPending(bool stableHasReleases)
-    {
-        if (launcherConfigService.Config.AutoSwitchedToStable) return;
-        if (!stableHasReleases) return;
-        if (ActiveEntry is not { } entry) return;
-
-        var switched = entry.ReleaseChannel == "beta";
-        if (switched) entry.ReleaseChannel = "stable";
-        launcherConfigService.Config.AutoSwitchedToStable = true;
-        launcherConfigService.Save();
-        if (switched) ActiveInstallChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void UpdateLastInstalledVersion(GameVersion? version)
@@ -252,10 +240,17 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         using var lease = folderChanged ? fullSource?.AcquireProfileChangeLease(id) : null;
         if (folderChanged)
         {
-            entry.BootConfigOriginals = [];
-            entry.BootConfigReleaseSettings = null;
+            ChangeProfileRoots(() =>
+            {
+                entry.BootConfigOriginals = [];
+                entry.BootConfigReleaseSettings = null;
+                entry.ExePath = newExePath;
+            });
         }
-        entry.ExePath = newExePath;
+        else
+        {
+            entry.ExePath = newExePath;
+        }
         launcherConfigService.Save();
         if (id == launcherConfigService.Config.ActiveKsp2InstallId)
         {
@@ -267,6 +262,14 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         {
             InstallsChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    private void ChangeProfileRoots(Action change)
+    {
+        if (cleanup is null)
+            change();
+        else
+            cleanup.ChangeProfileRoots(change);
     }
 
     public void UpdateInstallDisableGraphicsJobs(Guid id, bool value)
@@ -299,6 +302,12 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
 
             // A refused legacy transaction can still own boot.config even when game code can be read.
             installationStateService.EnsureLaunchAllowed(root);
+            // Recovery can detach a clean reinstall after startup cached the old Redux release.
+            if (ksp2.HasManagedCatalog && fullSource?.HasCatalog(root) == false)
+            {
+                TryLoadKsp2Install();
+                return;
+            }
             if (ksp2.Distribution == Distribution.Redux)
                 bootConfig.Apply(entry);
             else if (entry.BootConfigOriginals.Count != 0 || entry.BootConfigReleaseSettings is not null)
