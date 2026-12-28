@@ -9,6 +9,7 @@
 * Lets you replace an invalid recovery folder and tells you which original edition you need. Fixes retries after an interrupted backup or stock restore.
 * Speeds up Omni installs, upgrades, and downgrades on Windows with faster backup checks and transaction staging. The launcher and CLI request high CPU performance during installs and restore the prior Windows power policy afterward.
 * Builds game files while the rest of the release downloads and reads far less from disk. When the launcher's cache and the game are on different drives, temporary game files go on the game drive.
+* Updates past several Omni builds at once. The launcher combines the updates you skipped into one, so catching up takes about as long as a single update and no longer needs the original game files.
 * Repairs only the damaged files on Windows and Linux instead of rebuilding the whole game.
 * Makes the original-game backup for Omni builds optional and off by default, which saves time and about 19 GB. Turn on **Keep a stock backup for offline restoration** in Settings to create one. Without it, repairing or going back to an older snapshot can need a clean copy of the original game from Steam, Epic or a separate folder. Preview users keep their current setting.
 * Recovers from an interrupted install when you replace the game folder with a clean copy of the original game. Rebuilds a damaged download cache and restores the previous snapshot if an upgrade fails.

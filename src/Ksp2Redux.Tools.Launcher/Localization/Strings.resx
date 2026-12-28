@@ -1821,6 +1821,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Verifying the prepatched stock files on disk...</value>
     <comment>Install log message while verifying the prepatch working copy.</comment>
   </data>
+  <data name="Install.Preparation.CombiningUpdates" xml:space="preserve">
+    <value>Combining the updates of {0:N0} builds into one...</value>
+    <comment>Install log message when the installed build is several builds behind, before downloading the update lists of the builds between. {0} = number of builds, always at least two.</comment>
+  </data>
+  <data name="Install.Preparation.CannotCombineUpdates" xml:space="preserve">
+    <value>The updates between your build and this one could not be combined. Using the original game files instead. {0}</value>
+    <comment>Install log message when the launcher continues with the slower way that needs the original stock KSP2 files. {0} is the error detail.</comment>
+  </data>
   <data name="Install.Preparation.ReleasePacks" xml:space="preserve">
     <value>Downloading only the packs you don’t have...</value>
     <comment>Install log message before fetching the release recipe's payload packs.</comment>

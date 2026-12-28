@@ -47,6 +47,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         internal FullSourceReleaseDescriptor Descriptor => Patch.FullSource
             ?? throw new InvalidOperationException("The release descriptor has not been read.");
         internal IReadOnlyList<byte[]> TrustedStageManifests { get; init; } = [];
+        // Every Omni release the same feed lists in this channel.
+        internal IReadOnlyList<AuthorityRelease> Listed { get; init; } = [];
         internal RecipeArtifact? LegacyRecipe { get; init; }
         internal InstallTransactionEngine.ReadPins? VerifiedInputs { get; init; }
         internal long? StockScanStarted { get; init; }
@@ -54,7 +56,26 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     internal sealed record RecipeArtifact(string Url, string Marker, string Sha256, string PackPrefix, ReleaseRecipeManifest Manifest,
-        bool HasMirror);
+        bool HasMirror)
+    {
+        // The updates of skipped builds that were combined into this recipe, oldest first. Their packs follow each other
+        // in the recipe. Empty for a recipe that was published as it is.
+        internal IReadOnlyList<CombinedUpdate> Updates { get; init; } = [];
+
+        internal (string Url, bool HasMirror) Pack(int index)
+        {
+            foreach (var update in Updates)
+            {
+                if (index < update.PackCount)
+                    return (PackUrl(update.Url, update.PackPrefix, index), update.HasMirror);
+                index -= update.PackCount;
+            }
+            return (PackUrl(Url, PackPrefix, index), HasMirror);
+        }
+
+        private static string PackUrl(string marker, string prefix, int index) =>
+            new Uri(new Uri(marker), $"{prefix}pack-{index:D6}.bin").AbsoluteUri;
+    }
     internal record RecipeSource(StockBaselineManifest Contract, string Root, Guid? InstalledId = null, bool Projected = false)
     {
         internal string? PublishedSourceSha256 { get; init; }
@@ -327,11 +348,24 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                         installationId, reportPreparation: reportPreparation, ownStage: ownStage, budget: budget);
             }
 
+            string? sourceDigest = descriptor.UpdateSourceDigests?.FirstOrDefault(digest => installedRelease?.MatchesManifestDigest(digest) == true);
+            if (installationId is { } skippingId && installedRelease is not null && update is null && sourceDigest is null &&
+                await FindSkippedUpdatesAsync(release, installedRelease.MatchesManifestDigest, ct) is { Count: > 0 } skipped &&
+                await TryCombineUpdatesAsync(release, skipped, downloadProgress, reportPreparation, ct) is { } combined)
+            {
+                markerBytes += skipped.Sum(step => step.Update.MarkerSize);
+                string combinedSource = skipped[0].Update.SourceDigest;
+                var installed = ReleaseRecipePipeline.GetSourceContract(combined.Manifest, combinedSource);
+                if (await VerifyInstalledRecipeSourceAsync(skippingId, installed, installedRelease, combinedSource, ct,
+                        release.VerifiedInputs, live) is { } installedSource)
+                    return await PrepareArtifactAsync(release, combined, installedSource, markerBytes, downloadProgress, ct,
+                        installationId, reportPreparation: reportPreparation, ownStage: ownStage, budget: budget);
+            }
+
             var stock = await InspectArtifactAsync(release, ArtifactUrl(descriptor.R2ArtifactUrl, descriptor.GitHubArtifactUrl),
                 release.Patch.Size, release.Patch.ChecksumSha256, "", markerBytes, descriptor.DownloadBytes, downloadProgress, ct);
             markerBytes += release.Patch.Size;
             ReleaseRecipePipeline.ValidateFeedArtifact(stock.Manifest, descriptor, release.Patch.Size);
-            string? sourceDigest = descriptor.UpdateSourceDigests?.FirstOrDefault(digest => installedRelease?.MatchesManifestDigest(digest) == true);
             if (installationId is { } inlineId && installedRelease is not null && sourceDigest is not null)
             {
                 var contract = ReleaseRecipePipeline.GetSourceContract(stock.Manifest, sourceDigest);
@@ -442,7 +476,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         Action<long, long>? downloadProgress, CancellationToken ct)
     {
         using var timing = RecipePerformance.Measure("install-recipe-marker");
-        bool hasMirror = source.HasPublicMirrors && release.Feed.PublicChannel == release.Descriptor.Channel;
+        bool hasMirror = HasMirror(release, source.HasPublicMirrors);
         var request = Request(release.Feed, source.Url, size, checksum, release.Descriptor.Version, hasMirror);
         var downloads = _downloads.EnqueueAll([request], _configuration.Config.PatchDownloadSource,
             _configuration.Config.MaxConcurrentChunkDownloads, _ => { },
@@ -456,6 +490,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             : _pipeline.InspectDownloaded(marker, size, checksum, release.Descriptor.TargetManifestSha256, ct);
         return new RecipeArtifact(source.Url, marker, checksum, packPrefix, manifest, hasMirror);
     }
+
+    private static bool HasMirror(AuthorityRelease release, bool hasPublicMirrors) =>
+        hasPublicMirrors && release.Feed.PublicChannel == release.Descriptor.Channel;
 
     private async Task<FullSourcePreparedTarget> PrepareArtifactAsync(AuthorityRelease release, RecipeArtifact artifact,
         RecipeSource selection, long markerBytes, Action<long, long>? downloadProgress,
@@ -601,6 +638,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             if (waitForPack is not null)
                 return pipeline.PrepareWhileDownloading(artifact.Marker, artifact.Sha256, descriptor.TargetManifestSha256,
                     waitForPack, source, contract, stage, token, projected, detail, selection.Overlay);
+            if (artifact.Updates.Count != 0)
+                return pipeline.PrepareCombined(manifest, descriptor.TargetManifestSha256, downloadedPacks, source, contract,
+                    stage, token, retainedPaths, detail, selection.Overlay);
             if (installed is not null || projected)
                 return pipeline.PrepareDownloadedFromRecipeInputs(artifact.Marker, artifact.Sha256,
                     descriptor.TargetManifestSha256, downloadedPacks, source, contract, stage, token, retainedPaths, detail,
@@ -734,15 +774,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         var enqueue = _downloads.CreateQueue(_configuration.Config.PatchDownloadSource, concurrency, packBytes,
             _ => { }, (bytes, _) => downloadProgress?.Invoke(completedBytes + bytes, totalBytes));
         var options = new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = ct };
-        var baseUri = new Uri(artifact.Url);
         var groups = requiredPacks.GroupBy(index => manifest.Packs[index].Sha256, StringComparer.OrdinalIgnoreCase);
         await Parallel.ForEachAsync(groups, options, async (group, token) =>
         {
             int index = group.First();
             var pack = manifest.Packs[index];
-            var url = new Uri(baseUri, $"{artifact.PackPrefix}pack-{index:D6}.bin").AbsoluteUri;
+            var (url, hasMirror) = artifact.Pack(index);
             using var item = packs.BeginFile();
-            var request = Request(release.Feed, url, pack.Length, pack.Sha256, release.Descriptor.Version, artifact.HasMirror);
+            var request = Request(release.Feed, url, pack.Length, pack.Sha256, release.Descriptor.Version, hasMirror);
             string path = await enqueue(request, token);
             downloadedPacks[index] = path;
             ready?.Invoke(index, path);
@@ -1017,7 +1056,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             string digest = installed.PublishedSourceSha256 ?? Digest(installed.Manifest.ToJson());
             bool matchingSource = release.Descriptor.UpdateSourceDigests?.Contains(digest, StringComparer.OrdinalIgnoreCase) == true ||
-                release.Descriptor.UpdateArtifacts?.Any(artifact => artifact.SourceDigest.Equals(digest, StringComparison.OrdinalIgnoreCase)) == true;
+                release.Descriptor.UpdateArtifacts?.Any(artifact => artifact.SourceDigest.Equals(digest, StringComparison.OrdinalIgnoreCase)) == true ||
+                await FindSkippedUpdatesAsync(release, listed => digest.Equals(listed, StringComparison.OrdinalIgnoreCase), ct) is { Count: > 0 };
             if (!matchingSource)
                 throw new InvalidDataException("The changed-file stage has no matching authenticated installed baseline.");
             _ = Entry(installed.InstallationId);
@@ -1162,7 +1202,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             // Stage cleanup is optional, so it does not download the descriptors of the other releases.
             TrustedStageManifests = releases.Where(release => release != matches[0] && release.Patch.FullSource is not null)
-                .Append(selected).Select(release => release.Descriptor.TargetManifest).ToArray()
+                .Append(selected).Select(release => release.Descriptor.TargetManifest).ToArray(),
+            Listed = releases.Where(release => release.Feed == matches[0].Feed && release.Channel == channel).ToArray()
         };
     }
 

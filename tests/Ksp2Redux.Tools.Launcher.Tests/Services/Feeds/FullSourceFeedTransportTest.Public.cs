@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -234,6 +235,47 @@ public partial class FullSourceFeedTransportTest
         });
         var descriptor = await provider.GetDescriptorAsync(LoopbackFeed(), reference, CancellationToken.None);
         Assert.That(descriptor.ReleaseId, Is.EqualTo("omni"));
+    }
+
+    /// <summary>
+    /// Updating past skipped builds downloads from several releases at once, so one release's file list must not push
+    /// out another one's.
+    /// </summary>
+    /// <returns>The verification task.</returns>
+    [Test]
+    public async Task PrivateReleases_ListTheirFilesOnceWhenDownloadsAlternate()
+    {
+        const string api = "https://api.github.com/repos/fixture/authority/releases";
+        var lists = new ConcurrentQueue<string>();
+        var provider = Service(new Handler
+        {
+            Respond = request =>
+            {
+                string url = request.RequestUri!.AbsoluteUri;
+                if (!url.StartsWith(api + "/tags/", StringComparison.Ordinal))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(url) };
+                lists.Enqueue(url);
+                int first = 10 * (url[^1] - '0');
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        assets = Enumerable.Range(0, 3).Select(file => new { name = $"pack-{file}.bin", url = $"{api}/assets/{first + file}" })
+                    }))
+                };
+            }
+        });
+
+        await Parallel.ForEachAsync(Enumerable.Range(0, 12), async (index, ct) =>
+        {
+            int release = 1 + index % 4;
+            int file = index / 4;
+            using var response = await provider.DownloadFileAsync(LoopbackFeed(),
+                $"https://github.com/fixture/authority/releases/download/build-{release}/pack-{file}.bin", 0, ct);
+            Assert.That(await response.Content.ReadAsStringAsync(ct), Is.EqualTo($"{api}/assets/{10 * release + file}"));
+        });
+
+        Assert.That(lists, Is.EquivalentTo(Enumerable.Range(1, 4).Select(release => $"{api}/tags/build-{release}")));
     }
 
     [TestCase(null, false)]
