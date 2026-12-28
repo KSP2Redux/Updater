@@ -110,34 +110,43 @@ public class UploadManifestTest
         });
     }
 
-    /// <summary>
-    /// Recipe publication cannot replace an older launcher's manifest, even before artifact inspection.
-    /// </summary>
-    /// <param name="filename">The protected legacy feed path.</param>
-    [TestCase("Manifest.Develop.json")]
-    [TestCase("Manifest.Next.json")]
-    [TestCase("manifest-mr.json")]
-    [TestCase("manifest-beta.json")]
-    [TestCase("manifest-stable.json")]
-    [TestCase("feeds/Manifest.Develop.json")]
-    public void RecipePublication_RejectsLegacyFeedBeforeIO(string filename)
+    [TestCase("beta", "26w52a", "0.2.9.0.1", true)]
+    [TestCase("beta", "26W52A", "0.2.9.0.1", true)]
+    [TestCase("beta", "26w52b", "0.2.9.0.1", false)]
+    [TestCase("beta", "26w52a", "0.2.9.0.2", false)]
+    [TestCase("internal", "26w52a", "0.2.9.0.1", false)]
+    public void SnapshotLabelTakenDuringTheBuild_StopsThePublication(string channel, string published, string version, bool rejected)
     {
-        var upload = Upload() with { File = filename, FullSourcePublication = "absent-publication", Channel = "internal" };
-        Assert.That(upload.ValidatePatchRequirements,
-            Throws.TypeOf<InvalidDataException>().With.Message.Contains("recipe feed"));
+        var feed = Feed(Patch(0) with { Version = version, Label = published }) with { Channel = channel };
+        var upload = Upload() with { Channel = channel, Label = "26w52a", FullSourcePublication = "publication" };
+
+        Assert.That(() => upload.ValidateFeedDestination(feed), rejected
+            ? Throws.TypeOf<InvalidDataException>().With.Message.Contains(version) : Throws.Nothing);
     }
 
-    /// <summary>
-    /// Separate recipe files can be admitted without changing legacy patch validation.
-    /// </summary>
-    /// <param name="filename">The separate recipe feed path.</param>
-    [TestCase("Manifest.Develop.v3.json")]
-    [TestCase("Manifest.Next.v3.json")]
-    [TestCase("manifest-mr.v3.json")]
-    public void RecipePublication_AcceptsSeparateFeedFile(string filename)
+    [TestCase("beta", "stable", true)]
+    [TestCase("internal", "stable", true)]
+    [TestCase(null, "beta", true)]
+    [TestCase("beta", "beta", false)]
+    [TestCase(null, "mr", false)]
+    public void UploadForAnotherChannel_CannotRetirePublicReleases(string? channel, string destination, bool rejected)
     {
-        var upload = Upload() with { File = filename, FullSourcePublication = "absent-publication", Channel = "internal" };
-        Assert.That(upload.ValidatePatchRequirements, Throws.Nothing);
+        var feed = Feed(Patch(0)) with { Channel = destination };
+        var upload = Upload() with { Channel = channel, Label = "review" };
+
+        Assert.That(() => upload.ValidateFeedDestination(feed), rejected ? Throws.TypeOf<InvalidDataException>() : Throws.Nothing);
+    }
+
+    [Test]
+    public void Migration_KeepsEveryListedRelease()
+    {
+        var newest = Patch(3);
+        var feed = Feed(newest, Patch(2), Patch(1));
+        var before = feed.Patches.ToArray();
+        var upload = Upload() with { Channel = "beta", Version = newest.Version, MigrateExisting = true, RetainBetaReleases = 2 };
+
+        Assert.That(upload.ApplyRetention(feed, []), Is.Empty);
+        Assert.That(feed.Patches, Is.EqualTo(before));
     }
 
     [Test]
@@ -158,26 +167,6 @@ public class UploadManifestTest
         Assert.That(() => upload.ResolveToken(environment.Object), Throws.TypeOf<InvalidOperationException>());
     }
 
-    [TestCase("Manifest.Develop.json")]
-    [TestCase("Manifest.Next.json")]
-    [TestCase("manifest-mr.json")]
-    public void SchemaThreeDocument_CannotBeWrittenToAnyLegacyDestination(string filename)
-    {
-        var feed = Feed();
-        feed.SchemaVersion = 3;
-        var upload = Upload() with { File = filename };
-        Assert.That(() => upload.ValidateFeedDestination(feed), Throws.TypeOf<InvalidDataException>());
-        Assert.That(() => (upload with { File = "manifest-mr.v3.json" }).ValidateFeedDestination(feed), Throws.Nothing);
-    }
-
-    [Test]
-    public void LegacyPatchRoutes_CannotEnterARecipeFeed()
-    {
-        var feed = Feed(Patch(1));
-        feed.SchemaVersion = 3;
-        Assert.That(() => (Upload() with { File = "manifest-mr.v3.json" }).ValidateFeedDestination(feed),
-            Throws.TypeOf<InvalidDataException>());
-    }
     private static UploadManifest Upload() => new()
     {
         Repository = "example/test",

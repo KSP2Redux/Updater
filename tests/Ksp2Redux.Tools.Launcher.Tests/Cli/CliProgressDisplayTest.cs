@@ -72,6 +72,27 @@ public class CliProgressDisplayTest
         Assert.That(lines[0].Trim(), Is.EqualTo("downloaded 100 of 100 MB"));
     }
 
+    [Test]
+    public async Task RunAsync_PlainPhaseMode_CoalescesAFastPackBatch()
+    {
+        CliOutput output = new(new StringWriter(), isJson: false);
+
+        await CliProgressDisplay.RunAsync(output, (log, download, steps) =>
+        {
+            log("Fetching release packs");
+            steps(0, 1);
+            for (int pack = 1; pack <= 64; pack++)
+                download(pack * 64 * ONE_MB, 4096 * ONE_MB);
+            download(4096 * ONE_MB, 4096 * ONE_MB);
+            log("Release packs ready (64)");
+            steps(1, 1);
+            return Task.CompletedTask;
+        }, showPlainCounters: false);
+
+        string[] lines = _error.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.That(lines, Is.EqualTo(new[] { "Fetching release packs", "Release packs ready (64)" }));
+    }
+
     // The console is supplied rather than detected, because a build agent has no terminal and a
     // live display resolves to drawing nothing there.
     [Test]

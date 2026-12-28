@@ -26,9 +26,7 @@ public sealed class UpdateCommand : ReduxCommand<UpdateSettings>
         var install = context.InstallService.Ksp2;
         if (install is not { IsValid: true })
         {
-            return context.Output.Fail(
-                ExitCode.INSTALL_NOT_FOUND,
-                $"'{entry.Name}' does not point at a valid KSP2 install: {entry.ExePath}");
+            return context.FailInvalidInstall(entry);
         }
 
         if (install.GameVersion is null)
@@ -52,12 +50,7 @@ public sealed class UpdateCommand : ReduxCommand<UpdateSettings>
             return context.FailFeedNotConfigured(channel, loaded);
         }
 
-        // Newest is the last entry in the same ordering the list command prints, so the two commands
-        // can never disagree about which build is the latest one.
-        var newest = feed.GetAllVersions()
-            .Distinct()
-            .OrderBy(v => v.ReleasedAt)
-            .LastOrDefault();
+        var newest = feed.GetLatestVersion();
 
         if (newest is null)
         {
@@ -67,6 +60,13 @@ public sealed class UpdateCommand : ReduxCommand<UpdateSettings>
         var installed = CliContext.FormatVersion(install.GameVersion);
         var latest = CliContext.FormatVersion(newest);
         var plan = feed.GetFullSourcePlan(newest);
+
+        if (install.RequiresExplicitSelection(newest, plan))
+        {
+            return context.Output.Fail(ExitCode.FEED_UNAVAILABLE,
+                $"The {ReleaseChannels.DisplayName(channel)} feed has no current Omni update for {installed}. " +
+                "Retry later or use install to select a specific version.");
+        }
 
         if (install.IsInstalledVersion(newest, plan))
         {
@@ -78,7 +78,7 @@ public sealed class UpdateCommand : ReduxCommand<UpdateSettings>
             return ExitCode.SUCCESS;
         }
 
-        plan ??= feed.GetPatchListToVersion(install.GameVersion, newest);
+        plan ??= feed.GetPatchListToVersion(install.GameVersion, newest, install.HasManagedCatalog);
 
         if (settings.IsDryRun)
         {

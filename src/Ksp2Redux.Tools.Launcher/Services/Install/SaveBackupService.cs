@@ -49,12 +49,16 @@ public class SaveBackupService(
     IZipFileService zipFileService,
     IGameDataFolderService gameDataFolderService,
     IKsp2InstallService ksp2InstallService,
-    ILauncherConfigService launcherConfigService) : ISaveBackupService
+    ILauncherConfigService launcherConfigService,
+    IOperatingSystemService? operatingSystem = null) : ISaveBackupService
 {
     // StockWorkspaces is the game's own copy, so only the folders the player writes to are kept.
     private static readonly string[] PLAYER_FOLDERS = ["Saves", "Workspaces"];
     private const int BACKUPS_KEPT = 5;
     private const string FILE_PREFIX = "saves-";
+    private readonly bool _linux = fileSystem.Path.DirectorySeparatorChar == '/' &&
+                                   (operatingSystem ?? new OperatingSystemService()).IsLinux();
+    private bool IsUnix => fileSystem.Path.DirectorySeparatorChar == '/';
 
     public string? BackupDirectory => ResolveGameDataFolder(null) is { } gameData ? DirectoryFor(gameData) : null;
 
@@ -65,16 +69,47 @@ public class SaveBackupService(
 
     // On Linux each Proton prefix has its own saves, so every game data folder gets its own backups. Otherwise a
     // newer backup of one folder would make another look unchanged, and a restore could cross between them.
-    private string DirectoryFor(string gameData)
+    private string DirectoryFor(string gameData, bool legacy = false)
     {
-        var normalized = fileSystem.Path.GetFullPath(gameData).TrimEnd('/', '\\').ToLowerInvariant();
-        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..12];
+        bool exact = _linux && !legacy;
+        var full = fileSystem.Path.GetFullPath(gameData);
+        var normalized = exact ? full.TrimEnd('/') : full.TrimEnd('/', '\\').ToLowerInvariant();
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
+        var key = exact ? "linux-" + hash : hash[..12];
         return fileSystem.Path.Combine(launcherConfigService.GetLocalStorageDirectory(), "save-backups", key);
+    }
+
+    // The original lowercased key can represent several different Linux folders. Keep old ZIPs
+    // read-only and exclude any key another configured prefix could also have written to.
+    private HashSet<string> LegacyDirectories(Ksp2InstallEntry? active, string gameData)
+    {
+        string? PreviousDirectory(Ksp2InstallEntry? entry)
+        {
+            if (entry is null || launcherConfigService.GetPreviousSteamExePath(entry) is not { } previous)
+                return null;
+            var old = new Ksp2InstallEntry { ExePath = previous, SteamAppId = entry.SteamAppId };
+            return gameDataFolderService.Resolve(old) is { } folder ? DirectoryFor(folder, legacy: true) : null;
+        }
+
+        var directories = new HashSet<string>(StringComparer.Ordinal) { DirectoryFor(gameData, legacy: true) };
+        if (PreviousDirectory(active) is { } original)
+            directories.Add(original);
+        foreach (var other in ksp2InstallService.Entries)
+        {
+            if (other == active || gameDataFolderService.Resolve(other) is not { } data || data == gameData)
+                continue;
+            directories.Remove(DirectoryFor(data, legacy: true));
+            if (PreviousDirectory(other) is { } previous)
+                directories.Remove(previous);
+        }
+        return directories;
     }
 
     private SaveBackup? BackUpFolder(string gameData, bool skipWhenUnchanged, bool prune, CancellationToken cancellationToken)
     {
         var directory = DirectoryFor(gameData);
+        if (IsLinkedBackupPath(directory))
+            throw new InvalidOperationException("The save backup directory is a symbolic link.");
         var files = PLAYER_FOLDERS
             .Select(folder => fileSystem.Path.Combine(gameData, folder))
             .Where(fileSystem.Directory.Exists)
@@ -123,12 +158,27 @@ public class SaveBackupService(
         return ToBackup(path);
     }
 
-    public IReadOnlyList<SaveBackup> List() => ResolveGameDataFolder(null) is { } gameData ? ListIn(DirectoryFor(gameData)) : [];
+    public IReadOnlyList<SaveBackup> List()
+    {
+        var active = ksp2InstallService.ActiveEntry;
+        if (gameDataFolderService.Resolve(active) is not { } gameData)
+            return [];
+        var current = ListIn(DirectoryFor(gameData));
+        if (!_linux || current.Count >= BACKUPS_KEPT)
+            return current;
+        var previous = LegacyDirectories(active, gameData).SelectMany(ListIn)
+            .OrderByDescending(backup => backup.Created).Take(BACKUPS_KEPT - current.Count);
+        return current.Concat(previous).OrderByDescending(backup => backup.Created).ToList();
+    }
+
+    private bool IsLinkedBackupPath(string path) =>
+        IsUnix && fileSystem.Path.Exists(path) && (fileSystem.File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
 
     private List<SaveBackup> ListIn(string directory)
     {
-        if (!fileSystem.Directory.Exists(directory)) return [];
+        if (!fileSystem.Directory.Exists(directory) || IsLinkedBackupPath(directory)) return [];
         return fileSystem.Directory.EnumerateFiles(directory, FILE_PREFIX + "*.zip")
+            .Where(path => !IsLinkedBackupPath(path))
             .Select(ToBackup)
             .OrderByDescending(backup => backup.Created)
             .ToList();
@@ -136,9 +186,10 @@ public class SaveBackupService(
 
     public void Restore(SaveBackup backup)
     {
-        var gameData = ResolveGameDataFolder(null)
+        var active = ksp2InstallService.ActiveEntry;
+        var gameData = gameDataFolderService.Resolve(active)
                        ?? throw new InvalidOperationException("The game data folder for the active install is unknown.");
-        if (!string.Equals(fileSystem.Path.GetDirectoryName(fileSystem.Path.GetFullPath(backup.Path)), fileSystem.Path.GetFullPath(DirectoryFor(gameData)), StringComparison.OrdinalIgnoreCase))
+        if (!BelongsToProfile(backup, active, gameData))
         {
             throw new InvalidOperationException("The backup belongs to the saves of another install.");
         }
@@ -178,6 +229,17 @@ public class SaveBackupService(
         }
     }
 
+    private bool BelongsToProfile(SaveBackup backup, Ksp2InstallEntry? active, string gameData)
+    {
+        string? directory = fileSystem.Path.GetDirectoryName(fileSystem.Path.GetFullPath(backup.Path));
+        string current = fileSystem.Path.GetFullPath(DirectoryFor(gameData));
+        if (!IsUnix)
+            return string.Equals(directory, current, StringComparison.OrdinalIgnoreCase);
+        if (directory is null || directory != current && (!_linux || !LegacyDirectories(active, gameData).Contains(directory)))
+            return false;
+        return !IsLinkedBackupPath(directory) && !IsLinkedBackupPath(backup.Path);
+    }
+
     private void Extract(string zipPath, string staging)
     {
         var root = fileSystem.Path.GetFullPath(staging) + fileSystem.Path.DirectorySeparatorChar;
@@ -209,18 +271,22 @@ public class SaveBackupService(
 
     private string? ResolveGameDataFolder(string? installDir)
     {
-        var entry = installDir is null
-            ? ksp2InstallService.ActiveEntry
-            : ksp2InstallService.Entries.FirstOrDefault(candidate => IsInstallOf(candidate, installDir)) ?? ksp2InstallService.ActiveEntry;
-        return gameDataFolderService.Resolve(entry);
+        if (installDir is null)
+            return gameDataFolderService.Resolve(ksp2InstallService.ActiveEntry);
+        var matches = ksp2InstallService.Entries.Where(entry => IsInstallOf(entry, installDir));
+        // A Mac profile selects either native saves or Wine. Only the exact requested
+        // install can select that runtime, including on case-sensitive APFS volumes.
+        if (!IsUnix)
+            return gameDataFolderService.Resolve(matches.FirstOrDefault() ?? ksp2InstallService.ActiveEntry);
+        return matches.Take(2).ToArray() is [var selected] ? gameDataFolderService.Resolve(selected) : null;
     }
 
     private bool IsInstallOf(Ksp2InstallEntry entry, string installDir) =>
-        !string.IsNullOrWhiteSpace(entry.ExePath) &&
+        !string.IsNullOrWhiteSpace(entry.ExePath) && fileSystem.Path.GetDirectoryName(entry.ExePath) is { } directory &&
         string.Equals(
-            fileSystem.Path.GetFullPath(fileSystem.Path.GetDirectoryName(entry.ExePath)!).TrimEnd('/', '\\'),
-            fileSystem.Path.GetFullPath(installDir).TrimEnd('/', '\\'),
-            StringComparison.OrdinalIgnoreCase);
+            fileSystem.Path.TrimEndingDirectorySeparator(fileSystem.Path.GetFullPath(directory)),
+            fileSystem.Path.TrimEndingDirectorySeparator(fileSystem.Path.GetFullPath(installDir)),
+            IsUnix ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
 
     private SaveBackup ToBackup(string path)
     {

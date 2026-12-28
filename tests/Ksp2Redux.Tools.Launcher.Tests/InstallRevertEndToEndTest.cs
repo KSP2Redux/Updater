@@ -379,6 +379,10 @@ public class InstallRevertEndToEndTest
 
     private sealed class LocalPatchDownloads : IPatchDownloadService
     {
+        public Func<PatchDownloadRequest, CancellationToken, Task<string>> CreateQueue(PatchDownloadSource source,
+            int maxConcurrency, long totalBytes, Action<LogMessage> log, Action<long, long> progress) =>
+            throw new InvalidOperationException("The end-to-end plan must use only the local patch.");
+
         public IReadOnlyList<Task<string>> EnqueueAll(IReadOnlyList<PatchDownloadRequest> requests,
             PatchDownloadSource source, int maxConcurrency, Action<LogMessage> log, Action<long, long> progress,
             CancellationToken ct)

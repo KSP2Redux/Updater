@@ -43,6 +43,11 @@ public record ReleaseRecipeVariant(byte[] SourceManifest, List<ReleaseRecipeSour
 /// <param name="Kind">The raw or decompressed UnityFS coordinate space.</param>
 public record ReleaseRecipeSource(string Path, BundleRecipeSourceKind Kind);
 
+/// <summary>Private replacements that complete a verified recipe source without copying its unchanged files.</summary>
+/// <param name="Root">The separate root containing the replacements.</param>
+/// <param name="Paths">The exact normalized baseline paths supplied by that root.</param>
+public sealed record ReleaseRecipeSourceOverlay(string Root, IReadOnlySet<string> Paths);
+
 /// <summary>
 /// An exact file recipe with its virtual literal-stream chunk order.
 /// </summary>

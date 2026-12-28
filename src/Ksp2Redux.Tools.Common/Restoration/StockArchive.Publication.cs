@@ -12,7 +12,6 @@ public partial class StockArchive
     /// </summary>
     /// <remarks>
     /// The caller validates paths and expected destination bytes and excludes concurrent writers.
-    /// POSIX archive publication requires sibling paths in a caller-owned stable parent.
     /// Virtual filesystem adapters must provide equivalent rename semantics through IFile.Move.
     /// </remarks>
     /// <param name="fileSystem">The filesystem used for validated file operations.</param>
@@ -38,27 +37,12 @@ public partial class StockArchive
                 throw new IOException("Same-volume file publication failed.", new Win32Exception(Marshal.GetLastWin32Error()));
             return;
         }
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-        {
-            PublishLinuxFile(fileSystem, source, destination, overwrite);
-            return;
-        }
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        if (!IsNativeUnixHost)
             throw new PlatformNotSupportedException("Native archive publication requires Windows, Linux or macOS.");
-        if (fileSystem.Path.GetDirectoryName(source) != fileSystem.Path.GetDirectoryName(destination))
-            throw new InvalidDataException("POSIX archive publication requires sibling paths.");
-        if (!overwrite && (fileSystem.File.Exists(destination) || fileSystem.Directory.Exists(destination)))
-            throw new IOException("The publication destination already exists.");
-        // rename reports EXDEV instead of copying. Caller ownership excludes racing creators.
-        if (Rename(source, destination) != 0)
-            throw new IOException("Same-filesystem archive publication failed.", new Win32Exception(Marshal.GetLastWin32Error()));
+        PublishLinuxFile(fileSystem, source, destination, overwrite);
     }
 
     [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static safe extern bool MoveFileEx(string source, string destination, uint flags);
-
-    [DllImport("libc", EntryPoint = "rename", ExactSpelling = true, SetLastError = true)]
-    private static safe extern int Rename([MarshalAs(UnmanagedType.LPUTF8Str)] string source,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string destination);
 }

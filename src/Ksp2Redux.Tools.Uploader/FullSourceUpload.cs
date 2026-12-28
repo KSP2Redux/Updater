@@ -12,9 +12,12 @@ internal sealed class FullSourceUpload
 {
     private const int MAX_CONTROL_BYTES = 16 * 1024 * 1024;
 
-    private FullSourceUpload(ReleasePatch patch, List<Asset> assets, string r2Prefix, string githubPrefix)
+    private readonly string _channel;
+
+    internal FullSourceUpload(ReleasePatch patch, string channel, List<Asset> assets, string r2Prefix, string githubPrefix)
     {
         Patch = patch;
+        _channel = channel;
         Assets = assets;
         R2Prefix = r2Prefix;
         GitHubPrefix = githubPrefix;
@@ -25,9 +28,20 @@ internal sealed class FullSourceUpload
     internal string R2Prefix { get; }
     internal string GitHubPrefix { get; }
 
-    internal static FullSourceUpload Read(UploadManifest upload, string manifestPath, string owner, string repo, string tag)
+    /// <summary>
+    /// Check a prepared publication and write the descriptor for its destination, leaving the publication unchanged.
+    /// </summary>
+    /// <param name="upload">The upload settings.</param>
+    /// <param name="manifestPath">The settings file, which relative paths start from.</param>
+    /// <param name="owner">The destination repository's owner.</param>
+    /// <param name="repo">The destination repository's name.</param>
+    /// <param name="tag">The destination release's tag.</param>
+    /// <param name="workingDirectory">This run's own directory for the descriptor file.</param>
+    /// <returns>The feed entry and the files to upload.</returns>
+    /// <exception cref="InvalidDataException">Thrown when the publication does not match the upload.</exception>
+    internal static FullSourceUpload Read(UploadManifest upload, string manifestPath, string owner, string repo, string tag,
+        string workingDirectory)
     {
-        ReleaseManifestValidator.RequireRecipeFeedPath(upload.File);
         string directory = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
         string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(upload.FullSourcePublication!, directory));
         string artifact = Path.Combine(root, "artifact");
@@ -88,7 +102,7 @@ internal sealed class FullSourceUpload
             ReleaseManifestValidator.ValidateHostedGameContract(ReleaseRecipePipeline.GetSourceContract(updateRecipe, update.SourceDigest));
             AddArtifactAssets(assets, updateRoot, updateRecipe, update.MarkerSize, update.MarkerSha256, update.AssetPrefix);
         }
-        if (assets.Count > ReleaseRecipePipeline.MAX_HOSTED_PACKS + 1)
+        if (assets.Count > ReleaseRecipePipeline.MAX_HOSTED_PACKS)
             throw new InvalidDataException("The combined stock and update assets exceed the hosted release asset count.");
         foreach (var asset in assets)
         {
@@ -96,7 +110,40 @@ internal sealed class FullSourceUpload
             if (new FileInfo(asset.Path).Length != asset.Size)
                 throw new InvalidDataException($"The local release asset {asset.Name} has the wrong length.");
         }
-        return new FullSourceUpload(hosted, assets, r2Prefix, githubPrefix);
+        // The descriptor names the final artifact URLs, so it can only be written for this destination.
+        var (entry, descriptorJson) = FullSourceReleaseReference.Create(hosted,
+            r2Url + FullSourceReleaseReference.DESCRIPTOR_NAME, githubPrefix + FullSourceReleaseReference.DESCRIPTOR_NAME);
+        assets.Add(WriteDescriptor(workingDirectory, entry, descriptorJson));
+        return new FullSourceUpload(entry, feed.Channel, assets, r2Prefix, githubPrefix);
+    }
+
+    private static Asset WriteDescriptor(string directory, ReleasePatch entry, byte[] json)
+    {
+        string path = Path.Combine(directory, FullSourceReleaseReference.DESCRIPTOR_NAME);
+        File.WriteAllBytes(path, json);
+        return new Asset(FullSourceReleaseReference.DESCRIPTOR_NAME, path, json.Length, entry.Omni!.DescriptorSha256);
+    }
+
+    /// <summary>
+    /// Move the inline descriptor of a release published before hosted descriptors into a file for its own GitHub release.
+    /// </summary>
+    /// <param name="patch">The entry with the inline descriptor.</param>
+    /// <param name="owner">The feed repository's owner.</param>
+    /// <param name="repo">The feed repository's name.</param>
+    /// <param name="directory">An empty directory for the descriptor file.</param>
+    /// <returns>The small feed entry, the file to upload, its release's tag and the release's download prefix.</returns>
+    /// <exception cref="InvalidDataException">Thrown when the entry's artifact is not in the feed repository's releases.</exception>
+    internal static (ReleasePatch Entry, Asset Asset, string Tag, string GitHubPrefix) HostInlineDescriptor(
+        ReleasePatch patch, string owner, string repo, string directory)
+    {
+        string url = patch.FullSource!.GitHubArtifactUrl;
+        string prefix = url[..(url.LastIndexOf('/') + 1)];
+        string releases = $"https://github.com/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases/download/";
+        if (!prefix.StartsWith(releases, StringComparison.OrdinalIgnoreCase) || prefix[releases.Length..].Split('/') is not [{ Length: > 0 } tag, ""])
+            throw new InvalidDataException($"Release {patch.Version} is not hosted in the feed repository, so its descriptor cannot be added there.");
+        string hosted = prefix + FullSourceReleaseReference.DESCRIPTOR_NAME;
+        var (entry, json) = FullSourceReleaseReference.Create(patch, hosted, hosted);
+        return (entry, WriteDescriptor(directory, entry, json), Uri.UnescapeDataString(tag), prefix);
     }
 
     private static void AddArtifactAssets(List<Asset> assets, string root, ReleaseRecipeManifest recipe,
@@ -118,36 +165,41 @@ internal sealed class FullSourceUpload
             throw new InvalidDataException("Publication directory does not contain exactly the declared release assets.");
     }
 
-    internal string PrepareFeed(ReleaseManifest feed, int retainBetaReleases, string destinationPath)
+    /// <summary>
+    /// Add this release to its channel's feed and apply the channel's retention.
+    /// </summary>
+    /// <param name="feed">The current feed, which this changes.</param>
+    /// <param name="retainBetaReleases">The number of beta versions to keep, whatever their format.</param>
+    /// <returns>The entries removed from the feed.</returns>
+    /// <exception cref="InvalidDataException">Thrown when the feed cannot take this release.</exception>
+    internal List<ReleasePatch> AddTo(ReleaseManifest feed, int retainBetaReleases)
     {
-        ReleaseManifestValidator.RequireRecipeFeedPath(destinationPath);
-        if (feed.SchemaVersion != 3 || feed.Patches.Any(patch => patch.FullSource is null))
-            throw new InvalidDataException("The destination must be a separate schema-three recipe feed.");
-        ReleaseManifestValidator.Validate(feed);
-        var descriptor = Patch.FullSource!;
-        if (feed.Channel != descriptor.Channel)
+        bool isPublic = feed.Channel is "stable" or "beta";
+        if (feed.Channel != _channel)
             throw new InvalidDataException("Destination feed has a different channel.");
-        ReleasePatch[] conflicts = feed.Patches.Where(existing => existing.FullSource is { } source &&
-            (source.ReleaseId == descriptor.ReleaseId || existing.Version == Patch.Version)).ToArray();
+        // Both mirrors get this document, and a launcher that downloads from R2 refuses a whole-file GitHub patch.
+        if (isPublic && feed.Patches.Any(patch => patch.Url is not null))
+            throw new InvalidDataException("Migrate the feed's whole-file patches to R2 parts before publishing an Omni release to it.");
+        ReleasePatch[] conflicts = feed.Patches.Where(existing =>
+            existing.ReleaseId == Patch.ReleaseId || existing.Version == Patch.Version).ToArray();
         if (conflicts.Length == 0)
             feed.Patches.Insert(0, Patch);
-        else if (conflicts.Length != 1 || conflicts[0].ChecksumSha256 != Patch.ChecksumSha256 ||
-            JsonSerializer.Serialize(conflicts[0].FullSource) != JsonSerializer.Serialize(descriptor))
+        // Preparing the same build again only changes its time. The published entry stays.
+        else if (conflicts.Length != 1 || conflicts[0] with { ReleasedAt = Patch.ReleasedAt } != Patch)
             throw new InvalidDataException("The destination already uses this version or release ID for a different artifact.");
-        if (feed.Channel is not ("stable" or "beta") && !string.IsNullOrWhiteSpace(Patch.Label))
-            feed.Patches.RemoveAll(existing => existing.Label == Patch.Label && existing.Version != Patch.Version);
+        List<ReleasePatch> removed = [];
+        if (!isPublic && !string.IsNullOrWhiteSpace(Patch.Label))
+        {
+            removed = feed.Patches.Where(existing => existing.Label == Patch.Label && existing.Version != Patch.Version).ToList();
+            feed.Patches = feed.Patches.Except(removed).ToList();
+        }
         if (feed.Channel == "beta")
         {
-            RetainBetaVersions(feed, retainBetaReleases);
-            if (!feed.Patches.Any(patch => patch.FullSource?.ReleaseId == descriptor.ReleaseId))
+            removed = RetainBetaVersions(feed, retainBetaReleases);
+            if (feed.Patches.All(patch => patch.ReleaseId != Patch.ReleaseId))
                 throw new InvalidDataException("The full-source release falls outside the beta retention window.");
         }
-        feed.GeneratedAt = DateTime.UtcNow;
-        ReleaseManifestValidator.ValidateHosted(feed);
-        string content = JsonSerializer.Serialize(feed, new JsonSerializerOptions { WriteIndented = true });
-        if (Encoding.UTF8.GetByteCount(content) > ReleaseManifestValidator.MAX_ONLINE_FEED_BYTES)
-            throw new InvalidDataException("The prepared release feed exceeds the launcher's 64 MiB metadata budget.");
-        return content;
+        return removed;
     }
 
     internal static List<ReleasePatch> RetainBetaVersions(ReleaseManifest feed, int retainBetaReleases)

@@ -64,6 +64,8 @@ public class Ksp2GameUninstallService(IFileSystem fileSystem, ILogService log,
         "BepInEx", "winhttp.dll", "doorstop_config.ini", ".doorstop_version", "changelog.txt",
     };
 
+    internal static bool IsKnownGameEntry(string name) => KnownEntries.Contains(name);
+
     public Ksp2GameRemoval Inspect(string exePath)
     {
         var folder = string.IsNullOrWhiteSpace(exePath) ? null : fileSystem.Path.GetDirectoryName(exePath);

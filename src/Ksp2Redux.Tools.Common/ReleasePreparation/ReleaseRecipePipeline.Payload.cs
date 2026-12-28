@@ -24,7 +24,9 @@ public partial class ReleaseRecipePipeline
                     _streams[victim].Dispose();
                     _streams.Remove(victim);
                 }
-                input = owner.OpenRead(path(chunk.PackIndex));
+                // Neighboring chunks are usually adjacent even across different target files.
+                // Keep one small window for each of the eight open packs.
+                input = new BufferedStream(owner.OpenRead(path(chunk.PackIndex)), 64 * 1024);
                 _streams.Add(chunk.PackIndex, input);
                 BundleConversion.Bundles.RecipePerformance.ObservePackHandles(_streams.Count);
             }

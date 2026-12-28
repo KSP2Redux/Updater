@@ -10,6 +10,9 @@ namespace Ksp2Redux.Tools.Cli.Commands;
 public sealed class BundlesRevertCommand : ReduxCommand<BundlesRevertSettings>
 {
     /// <inheritdoc />
+    protected override bool RequiresReservation(BundlesRevertSettings settings) => true;
+
+    /// <inheritdoc />
     protected override async Task<int> RunAsync(
         CliContext context,
         BundlesRevertSettings settings,

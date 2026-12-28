@@ -13,7 +13,7 @@ internal sealed class NativeLinuxFixture : IDisposable
             : null;
         _temporary = string.IsNullOrWhiteSpace(requestedRoot);
         Root = _temporary
-            ? FileSystem.Path.Combine(temporaryParent ?? FileSystem.Path.GetTempPath(), $"redux-native-linux-{Guid.NewGuid():N}{suffix}")
+            ? FileSystem.Path.Combine(temporaryParent ?? CanonicalTempPath(), $"redux-native-linux-{Guid.NewGuid():N}{suffix}")
             : requestedRoot + suffix;
         if (Root != FileSystem.Path.GetFullPath(Root) || FileSystem.Path.Exists(Root) ||
             (!_temporary && !Root.StartsWith("/home/", StringComparison.Ordinal)))
@@ -23,6 +23,13 @@ internal sealed class NativeLinuxFixture : IDisposable
     }
 
     internal RealFileSystem FileSystem { get; } = new();
+
+    // The macOS temp folder sits under /var, a symlink the native adapter rejects as a path alias.
+    private string CanonicalTempPath()
+    {
+        string temp = FileSystem.Path.GetTempPath();
+        return OperatingSystem.IsMacOS() && temp.StartsWith("/var/", StringComparison.Ordinal) ? "/private" + temp : temp;
+    }
     internal string Root { get; }
 
     public void Dispose()

@@ -9,6 +9,9 @@ namespace Ksp2Redux.Tools.Cli.Commands;
 /// </summary>
 public sealed class BundlesConvertCommand : ReduxCommand<BundlesConvertSettings>
 {
+    /// <inheritdoc />
+    protected override bool RequiresReservation(BundlesConvertSettings settings) => !settings.IsDryRun;
+
     private const int SAMPLE_BUNDLES = 3;
 
     /// <inheritdoc />

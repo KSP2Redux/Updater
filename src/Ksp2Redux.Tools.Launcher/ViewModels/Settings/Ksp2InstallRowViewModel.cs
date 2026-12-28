@@ -17,6 +17,16 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
     private readonly ILocalizationService _localization;
     private readonly Ksp2InstallEntry _entry;
 
+    [ObservableProperty]
+    public partial bool KeepStockBackup { get; set; }
+
+    partial void OnKeepStockBackupChanged(bool value)
+    {
+        if (_entry.KeepStockBackup == value) return;
+        _entry.KeepStockBackup = value;
+        _ksp2InstallService.NotifyInstallChanged(_entry.Id);
+    }
+
     public Guid Id => _entry.Id;
 
     [ObservableProperty]
@@ -38,6 +48,9 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
     public partial bool LaunchThroughSteam { get; set; }
 
     [ObservableProperty]
+    public partial bool LaunchNatively { get; set; }
+
+    [ObservableProperty]
     public partial string SteamAppId { get; set; }
 
     [ObservableProperty]
@@ -57,11 +70,13 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
         _messageBoxService = messageBoxService;
         _localization = localization;
         _entry = entry;
+        KeepStockBackup = entry.KeepStockBackup;
         Name = entry.Name;
         ExePath = entry.ExePath;
         ReleaseChannel = entry.ReleaseChannel;
         IsActive = isActive;
         LaunchThroughSteam = entry.LaunchThroughSteam;
+        LaunchNatively = entry.LaunchNatively;
         SteamAppId = entry.SteamAppId;
         LaunchArguments = entry.LaunchArguments;
         DisableGraphicsJobs = entry.DisableGraphicsJobs;
@@ -82,7 +97,7 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
         {
             if (ExePath != _entry.ExePath)
                 ExePath = _entry.ExePath;
-            ExePathError = ex.Message;
+            ExePathError = ex.UserMessage();
         }
     }
     partial void OnReleaseChannelChanged(string value)
@@ -110,6 +125,13 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
     {
         if (_entry.LaunchThroughSteam == value) return;
         _entry.LaunchThroughSteam = value;
+        _ksp2InstallService.NotifyInstallChanged(_entry.Id);
+    }
+
+    partial void OnLaunchNativelyChanged(bool value)
+    {
+        if (_entry.LaunchNatively == value) return;
+        _entry.LaunchNatively = value;
         _ksp2InstallService.NotifyInstallChanged(_entry.Id);
     }
 

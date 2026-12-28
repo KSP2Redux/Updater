@@ -52,6 +52,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public SettingsTabViewModel SettingsTab { get; }
 
     public Shared.NewsCollectionViewModel NewsCollectionViewModel { get; }
+    internal Task StartupInitialization { get; }
 
     [ObservableProperty]
     public partial int CurrentTab { get; set; }
@@ -129,7 +130,7 @@ public partial class MainWindowViewModel : ViewModelBase
         };
         UpdateContentPanelVisible();
 
-        _ = InitializeAsync().ContinueWith(HandleInitializeFailure);
+        StartupInitialization = InitializeAsync().ContinueWith(HandleInitializeFailure);
 
         var timer = new DispatcherTimer
         {
@@ -209,7 +210,7 @@ public partial class MainWindowViewModel : ViewModelBase
         await _mainWindowOpened.Task;
 
         await LoadReleaseFeedsAsync();
-        SwitchFirstInstallToStableIfDue();
+        SwitchToNewerStableIfPending();
         await HomeTab.UpdateVersionsList(false);
         _log.Info("MainWindow initialization complete.");
 
@@ -231,7 +232,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_ksp2InstallService.Entries.Count == 0)
         {
             await OfferFirstInstallAsync();
-            SwitchFirstInstallToStableIfDue();
+            SwitchToNewerStableIfPending();
         }
 
         await CheckActiveInstallWarnings();
@@ -240,11 +241,17 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>Unblocks the startup prompts. Call once the main window is shown.</summary>
     public void OnMainWindowOpened() => _mainWindowOpened.TrySetResult();
 
-    private void SwitchFirstInstallToStableIfDue()
+    private void SwitchToNewerStableIfPending()
     {
-        var stableHasReleases = _releasesFeedService.ReleasesFeed.TryGetValue("stable", out var stableFeed)
-                                && stableFeed.GetLatestVersion() is not null;
-        _ksp2InstallService.AutoSwitchToStableIfPending(stableHasReleases);
+        if (_launcherConfigService.Config.AutoSwitchedToStable ||
+            _ksp2InstallService.ActiveEntry is not { ReleaseChannel: ReleaseChannels.SNAPSHOT } entry ||
+            _ksp2InstallService.Ksp2 is not { Distribution: Distribution.Redux, GameVersion: { } installed } ||
+            !_releasesFeedService.ReleasesFeed.TryGetValue(ReleaseChannels.STABLE, out var feed) ||
+            feed.GetLatestVersion()?.IsNewerThan(installed) != true)
+            return;
+
+        _launcherConfigService.Config.AutoSwitchedToStable = true;
+        _ksp2InstallService.UpdateInstallReleaseChannel(entry.Id, ReleaseChannels.STABLE);
     }
 
     private async Task LoadReleaseFeedsAsync()
@@ -263,7 +270,8 @@ public partial class MainWindowViewModel : ViewModelBase
                 bool updated = await newFeed.UpdateManifest() || await HomeTab.OfferManifestMirrorSwitchAsync(newFeed);
                 _log.Info($"Done adding feed: {feed.Repository} / {feed.Filename}, channel={newFeed.CurrentChannel}");
                 _releasesFeedService.Add(newFeed);
-                HomeTab.FeedRefreshFailed |= !updated;
+                HomeTab.FeedRefreshFailed |= !updated && !newFeed.NeedsNewerLauncher;
+                HomeTab.FeedNeedsNewerLauncher |= newFeed.NeedsNewerLauncher;
             }
             catch (Exception e)
             {

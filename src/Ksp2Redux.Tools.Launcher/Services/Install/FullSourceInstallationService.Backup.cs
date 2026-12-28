@@ -7,6 +7,50 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
 public partial class FullSourceInstallationService
 {
+    private Catalog FinishBackupRemoval(Ksp2InstallEntry entry, Catalog catalog)
+    {
+        if (catalog.BackupToRemove is not { } archived)
+            return catalog;
+        EnsureMutationAllowed(entry);
+        ValidateArchiveReference(entry, archived);
+        if (Exists(archived.Path))
+        {
+            RequireBackupPin(archived, CancellationToken.None);
+            _fs.File.Delete(archived.Path);
+            StockArchive.FlushLinuxDirectory(_fs, Root(entry));
+        }
+        Catalog completed = catalog with { BackupToRemove = null };
+        Write(HeadPath(entry), completed, "catalog-backup-removed", catalog);
+        return completed;
+    }
+
+    private string RequireStockFolder(Ksp2InstallEntry entry, Catalog catalog, CancellationToken ct,
+        (string Path, StockBaselineManifest Stock)? verifiedSource = null)
+    {
+        StockBaselineManifest stock = Manifest(catalog.Stock);
+        string install = Root(entry);
+        try
+        {
+            // Cleanup may retire old temporary copies before staging the selected original.
+            if (entry.StockSourceFolder is { } folder && _fs.Directory.Exists(folder) && !Overlaps(folder, install) &&
+                !Overlaps(folder, StorageRoot(entry)) && !Overlaps(folder, CatalogRoot(entry)))
+            {
+                // Archive creation hashes every input as it is added, including after a long preparation.
+                if (verifiedSource is not { } prior || prior.Path != folder || !prior.Stock.ToJson().AsSpan().SequenceEqual(catalog.Stock))
+                    VerifyTree(folder, stock, ct, externalStock: true);
+                return folder;
+            }
+        }
+        catch (Exception failure) when (FullSourcePreparationService.IsUnavailableStockSource(failure))
+        {
+            // A disconnected, unsafe or mismatched source can be replaced through the stock picker.
+        }
+        throw MissingStockSource(entry.Id, stock);
+    }
+
+    private InvalidDataException MissingStockSource(Guid id, StockBaselineManifest stock) =>
+        FullSourcePreparationService.MissingStockSource(id, FullSourcePreparationService.OriginalStockDistribution(stock, _zip));
+
     private string PreservedBackupPath(Ksp2InstallEntry entry, StockBaselineFile original) =>
         _fs.Path.Combine(StorageRoot(entry), $"legacy-{original.Sha256}.zip");
 

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Ksp2Redux.Tools.Launcher.Models;
 
 public class Ksp2InstallEntry
@@ -17,12 +19,29 @@ public class Ksp2InstallEntry
     /// </summary>
     public List<string> FullSourceUnownedDirectories { get; set; } = [];
 
+    public bool KeepStockBackup { get; set; }
+    public string? StockSourceFolder { get; set; }
+
+    // Keep the picker result out of configuration saves until the operation verifies it and succeeds.
+    internal string? PendingStockSourceFolder { get; set; }
+    internal string? SelectedStockSourceFolder => PendingStockSourceFolder ?? StockSourceFolder;
+
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "";
     public string ExePath { get; set; } = "";
+
+    // Previous launchers keyed Proton backups by the symlinked Steam path.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PreviousSteamExePath { get; set; }
+
     public string ReleaseChannel { get; set; } = "beta";
     public GameVersion? LastInstalledVersion { get; set; }
     public bool LaunchThroughSteam { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether macOS starts the native KSP2.app in the install folder instead of KSP2_x64.exe through Wine.
+    /// </summary>
+    public bool LaunchNatively { get; set; } = false;
     public string SteamAppId { get; set; } = "954850";
     public string LaunchArguments { get; set; } = "";
     public bool DisableGraphicsJobs { get; set; } = false;

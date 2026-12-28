@@ -225,6 +225,72 @@ public class FeedRefreshFailureTest
         Assert.That(homeTabViewModel.FeedRefreshFailed, Is.True);
     }
 
+    [AvaloniaTest]
+    public async Task ChannelInANewerFormat_AsksForALauncherUpdateAndKeepsTheOtherChannel()
+    {
+        TestAppBuilder.OperatingSystemService.Setup(o => o.IsLinux()).Returns(false);
+        TestHelpers.MockKsp2StockSteamInstall();
+        TestAppBuilder.UpdateService.Setup(u => u.CheckAndPerformUpdateAsync()).ReturnsAsync(true);
+        TestAppBuilder.NewsProviderService.Setup(n => n.GetSyndicationFeed()).ReturnsAsync(new Feed { Items = [] });
+        TestHelpers.MockMessageBoxAcceptAll();
+        TestAppBuilder.MessageBoxService.Invocations.Clear();
+        TestAppBuilder.UpdateService.Invocations.Clear();
+        bool newer = true;
+        TestAppBuilder.ManifestReleasesFeedProviderService
+            .Setup(m => m.GetManifest(It.IsAny<FeedInfo>()))
+            .Returns<FeedInfo>(async feed =>
+            {
+                await Task.CompletedTask;
+                bool beta = feed.Filename.Contains(DefaultChannel);
+                if (beta && newer)
+                    return ReleaseManifestValidator.Read("{\"schemaVersion\":5}"u8);
+                return new ReleaseManifest
+                {
+                    Channel = beta ? DefaultChannel : OtherChannel, GeneratedAt = new DateTime(2020, 1, 4), Patches = [], SchemaVersion = 1
+                };
+            });
+
+        MainWindow window = new()
+        {
+            DataContext = TestAppBuilder.ServiceProvider.GetRequiredService<MainWindowViewModel>()
+        };
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+
+        var home = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
+        var banner = window.GetVisualDescendants().OfType<Avalonia.Controls.Border>().Single(b => b.Name == "LauncherUpdateBanner");
+        var text = window.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>().Single(t => t.Name == "FeedNeedsNewerLauncherText");
+        void VerifyBanner()
+        {
+            Assert.That(banner.IsVisible && text.IsVisible, Is.True);
+            Assert.That(text.Text, Does.Contain("newer launcher"));
+            Assert.That(home.FeedRefreshFailed, Is.False, "The list was reached, so the connection warning would mislead.");
+            Assert.That(home.InstallationDisabled, Is.False);
+        }
+
+        VerifyBanner();
+        Assert.That(TestAppBuilder.ServiceProvider.GetRequiredService<SettingsTabViewModel>().ValidChannels,
+            Is.EquivalentTo(new[] { OtherChannel }));
+        await home.RefreshFeedsCommand.ExecuteAsync(null);
+        Dispatcher.UIThread.RunJobs();
+        VerifyBanner();
+        TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.EndsWith("Manifest Failed")), It.IsAny<string>(),
+            MsBox.Avalonia.Enums.ButtonEnum.YesNo, It.IsAny<MsBox.Avalonia.Enums.Icon>(), It.IsAny<object>(),
+            It.IsAny<Avalonia.Controls.WindowStartupLocation>()), Times.Never);
+
+        // The update check found nothing to install, so the button must not appear to do nothing.
+        await home.UpdateLauncher();
+        TestAppBuilder.UpdateService.Verify(u => u.ShowManualDownloadAsync(), Times.Once);
+        TestAppBuilder.UpdateService.Setup(u => u.CheckAndPerformUpdateAsync()).ReturnsAsync(false);
+        await home.UpdateLauncher();
+        TestAppBuilder.UpdateService.Verify(u => u.ShowManualDownloadAsync(), Times.Once);
+
+        newer = false;
+        await home.RefreshFeedsCommand.ExecuteAsync(null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.That(banner.IsVisible, Is.False);
+    }
+
     private static async Task VerifyManifestFailureOffersAlternateMirror(PatchDownloadSource failedSource)
     {
         TestAppBuilder.OperatingSystemService.Setup(o => o.IsLinux()).Returns(false);

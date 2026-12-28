@@ -384,6 +384,7 @@ public sealed class BundleConverter
         var journaled = MergeByFile(journal?.InPlace ?? []);
         var scanned = new ScannedBundle[paths.Count];
         var done = 0;
+        using var tracking = _options.TrackBundles?.Invoke("Scanning stock bundles", paths.Count, () => Volatile.Read(ref done));
 
         Parallel.For(0, paths.Count, ParallelOptions(cancellationToken), index =>
         {
@@ -583,6 +584,7 @@ public sealed class BundleConverter
 
         _fileSystem.Directory.CreateDirectory(Layout.OutputDirectory);
         var done = 0;
+        using var tracking = _options.TrackBundles?.Invoke("Writing converted bundle copies", pending.Count, () => Volatile.Read(ref done));
         var gate = new object();
 
         Parallel.For(0, pending.Count, ParallelOptions(cancellationToken), index =>
@@ -714,6 +716,7 @@ public sealed class BundleConverter
 
         _fileSystem.Directory.CreateDirectory(Layout.OverlayDirectory);
         var done = 0;
+        using var tracking = _options.TrackBundles?.Invoke("Converting cloud textures", pending.Count, () => Volatile.Read(ref done));
         var gate = new object();
 
         Parallel.For(0, pending.Count, ParallelOptions(cancellationToken), index =>

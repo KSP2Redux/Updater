@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Linq.Expressions;
 using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
@@ -7,6 +6,7 @@ using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Moq;
+using Storefront = Ksp2Redux.Tools.Launcher.Models.Distribution;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Cli;
 
@@ -35,21 +35,6 @@ public class InstallCommandTest
 
     private static Task<int> InstallPatch(CliCommandHarness harness, bool dryRun = false) =>
         new InstallCommand().RunWithContextAsync(harness.Context, new InstallSettings { PatchFile = PATCH, IsDryRun = dryRun });
-
-    // Both record the installed version in the launcher config, which an open launcher would
-    // overwrite with its own copy. The guard itself reads a machine wide mutex, so only the opt in
-    // is checked here.
-    [TestCase(typeof(InstallCommand))]
-    [TestCase(typeof(UpdateCommand))]
-    public void RecordsTheInstalledVersion_RefusesWhileTheLauncherIsOpen(Type command)
-    {
-        // Act
-        var changesConfig = command.GetProperty("ChangesConfig", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .GetValue(Activator.CreateInstance(command));
-
-        // Assert
-        Assert.That(changesConfig, Is.True);
-    }
 
     [Test]
     public async Task PatchFile_Missing_FailsBeforeTouchingTheInstall()
@@ -149,5 +134,34 @@ public class InstallCommandTest
         // Assert
         Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
         Assert.That(harness.Json.GetProperty("error").GetString(), Does.StartWith("Boom.").And.Contain("invalid state"));
+    }
+
+    [Test]
+    public async Task MissingEpicStock_IdentifiesTheProfileAndCompatibleRecoveryCommand()
+    {
+        var harness = WithInstall();
+        var id = harness.Installs.ActiveEntry!.Id;
+        harness.InstallPlan.Setup(Apply).ThrowsAsync(
+            FullSourcePreparationService.MissingStockSource(id, Storefront.Epic));
+
+        int exit = await InstallPatch(harness);
+
+        Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(),
+            Does.Contain("Epic").And.Contain($"installs set {id} --stock-source").And.Not.Contain("Steam"));
+    }
+
+    [Test]
+    public async Task ApplyWithRecoveryInstructions_DoesNotSuggestReinstalling()
+    {
+        var harness = WithInstall();
+        var conflict = new InvalidDataException("Move the conflicting file aside and retry.");
+        conflict.Data[FullSourceInstallationService.RECOVERY_GUIDANCE] = true;
+        harness.InstallPlan.Setup(Apply).ThrowsAsync(conflict);
+
+        int exit = await InstallPatch(harness);
+
+        Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(), Is.EqualTo(conflict.Message));
     }
 }

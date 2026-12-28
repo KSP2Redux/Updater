@@ -84,8 +84,7 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(code, Is.Zero, log.ToString());
         Assert.That(fixture.Requests, Is.Empty);
         Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.ManifestSha256, Is.EqualTo(Digest(target.ToJson())));
-        string stage = fs.Directory.EnumerateDirectories(At(fs, output, "full-source-preparation-v1/stages")).Single();
-        Assert.That(fs.Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories), Is.Empty);
+        Assert.That(fs.Directory.EnumerateFileSystemEntries(At(fs, output, "full-source-preparation-v1/stages")), Is.Empty);
         AssertTreeStreaming(fs, install, target);
         Assert.That(HashFile(fs, archive), Is.EqualTo(archiveSha));
         Assert.That(fs.File.ReadAllText(At(fs, install, "mods/sparse-update-user-mod.bin")), Is.EqualTo("independent Windows update mod sentinel"));

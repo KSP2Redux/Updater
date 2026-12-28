@@ -79,7 +79,7 @@ public sealed class VersionCommand : ReduxCommand<VersionSettings>
                 context.Output.Detail($"  latest:     {latest.Version}");
                 if (updateAvailable)
                 {
-                    context.Output.Heading($"An update is available. Run 'redux-launcher-cli self-update' to install {latest.Version}.");
+                    context.Output.Heading(context.DescribeCliUpdate(latest.Version));
                 }
             });
 

@@ -67,9 +67,10 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(async () => await fixture.Service().RetireCompletedPayloadsAsync(fixture.Entry.Id, CancellationToken.None),
             Throws.TypeOf<InvalidDataException>(), "Ordinary retirement must still reject the damaged published generation.");
         await Assert.ThrowsAsync<InvalidDataException>(async () => await Apply(fixture, target: fixture.Target3, initial: false));
-        FullSourceInstallationStatus repaired = await Apply(fixture, target: fixture.Target3, initial: false, repair: true);
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await Apply(fixture, target: fixture.Target3, initial: false, repair: true));
+        FullSourceInstallationStatus repaired = await Apply(fixture, initial: false, repair: true);
         Generation(fixture, repaired);
-        Assert.That(repaired.Release, Is.EqualTo(fixture.Target3.Identity));
+        Assert.That(repaired.Release, Is.EqualTo(fixture.Target2.Identity));
         Assert.That(PreviousPayloads(fixture, previousWork), Is.EquivalentTo(previous),
             "Explicit repair must preserve every remaining prior source, payload and journal byte.");
         Assert.That(fixture.Fs.File.Exists(fixture.Fs.Path.Combine(previousWork, "payload-retirement.complete")), Is.False);

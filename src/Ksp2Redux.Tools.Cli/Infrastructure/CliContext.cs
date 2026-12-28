@@ -82,6 +82,12 @@ public sealed class CliContext
     /// </summary>
     public IEnvironmentProvider EnvironmentProvider { get; }
 
+    // Running the DLL through dotnet makes ProcessPath point at the shared runtime.
+    internal bool IsDotnetHost =>
+        FileSystem.Path.GetFileName(EnvironmentProvider.ProcessPath) is { } name &&
+        (name.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ||
+         name.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
     /// Gets the reader and writer for environment variables, including the user's PATH.
     /// </summary>
@@ -96,6 +102,16 @@ public sealed class CliContext
     /// Gets the version this build reports, or 0.0.0.0 when it has none.
     /// </summary>
     public Version RunningVersion => AssemblyService.GetVersion() ?? new Version(0, 0, 0, 0);
+
+    // A separately signed download can replace itself. Changing a nested executable
+    // independently invalidates the enclosing application's code signature.
+    internal bool IsBundledMacCli => OperatingSystemService.IsMacOS() &&
+        EnvironmentProvider.ProcessPath is { } path &&
+        path.Replace('\\', '/').Contains(".app/Contents/", StringComparison.OrdinalIgnoreCase);
+
+    internal string DescribeCliUpdate(Version version) => IsBundledMacCli
+        ? $"CLI {version} is available. Update KSP2 Redux.app using the latest macOS disk image."
+        : $"CLI {version} is available. Run 'redux-launcher-cli self-update' to install it.";
 
     /// <summary>
     /// Builds a service that reads the CLI's own releases off GitHub.
@@ -240,7 +256,8 @@ public sealed class CliContext
                 {
                     if (!await manifestFeed.UpdateManifest())
                     {
-                        results.Add(new FeedLoadResult(feed, null, "manifest could not be downloaded or parsed"));
+                        results.Add(new FeedLoadResult(feed, null, manifestFeed.NeedsNewerLauncher
+                            ? manifestFeed.LastUpdateException!.Message : "manifest could not be downloaded or parsed"));
                         continue;
                     }
 
@@ -266,15 +283,15 @@ public sealed class CliContext
     // so without retargeting it an install named with --install was planned and patched as the active one.
     public Ksp2InstallEntry? ResolveInstallEntry(string? selector)
     {
+        InstallService.TryLoadKsp2Install();
         var entry = FindInstallEntry(selector);
         InstallService.SetTargetInstall(entry?.Id);
         return entry;
     }
 
-    private Ksp2InstallEntry? FindInstallEntry(string? selector)
+    // Explicit recovery needs the configured profile before loading the game can reconcile it.
+    internal Ksp2InstallEntry? FindInstallEntry(string? selector)
     {
-        InstallService.TryLoadKsp2Install();
-
         if (string.IsNullOrWhiteSpace(selector))
         {
             if (InstallService.ActiveEntry is { } active)
@@ -389,13 +406,15 @@ public sealed class CliContext
         {
             FullSourceReleaseIdentity? release = null;
             string root = _fileSystem.Path.GetDirectoryName(exePath)!;
-            if (FullSourceInstallationService?.HasCatalog(root) == true)
+            // Reconciliation can release the catalog after a clean storefront download.
+            FullSourceInstallationService?.EnsureReady(root);
+            bool hasCatalog = FullSourceInstallationService?.HasCatalog(root) == true;
+            if (hasCatalog)
             {
-                FullSourceInstallationService.EnsureReady(root);
                 var entry = ConfigService.Config.Ksp2Installs.Single(item => item.ExePath == exePath);
-                release = FullSourceInstallationService.GetPublishedIdentity(entry.Id);
+                release = FullSourceInstallationService!.GetPublishedIdentity(entry.Id);
             }
-            return new Ksp2Install(_fileSystem, _moduleDefinitions, exePath, release);
+            return new Ksp2Install(_fileSystem, _moduleDefinitions, exePath, release, hasCatalog);
         }
         catch (Exception e)
         {
@@ -424,6 +443,11 @@ public sealed class CliContext
 
         return Output.ProgressConsole.Prompt(prompt);
     }
+
+    internal int FailInvalidInstall(Ksp2InstallEntry entry) =>
+        Output.Fail(ExitCode.INSTALL_NOT_FOUND, InstallService.Ksp2?.InterruptedLegacyRestoreRoot is not null
+            ? $"Stock restoration was interrupted. Run 'uninstall --install {entry.Id}' to finish restoring the game and keep your settings, then retry."
+            : $"'{entry.Name}' does not point at a valid KSP2 install: {entry.ExePath}");
 
     /// <summary>
     /// Reports that no install matched, listing what the launcher config holds.
