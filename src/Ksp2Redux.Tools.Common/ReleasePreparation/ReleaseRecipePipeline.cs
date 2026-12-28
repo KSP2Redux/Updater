@@ -554,12 +554,13 @@ public partial class ReleaseRecipePipeline
         string expectedTargetSha256, string sourceRoot, StockBaselineManifest sourceContract, string stageRoot,
         string? artifactRoot, string?[]? packFiles, bool stageChangesOnly, CancellationToken ct, bool recipeInputsOnly = false,
         IReadOnlySet<string>? retainedTargetPaths = null, Action<string>? progress = null,
-        ReleaseRecipeSourceOverlay? sourceOverlay = null, Func<int, long, string>? waitForPack = null)
+        ReleaseRecipeSourceOverlay? sourceOverlay = null, Func<int, long, string>? waitForPack = null,
+        ReleaseRecipeManifest? combined = null)
     {
         using var preparationTime = RecipePerformance.Measure("prepare-inclusive");
         sourceRoot = Root(sourceRoot);
         stageRoot = Root(stageRoot);
-        RequireSeparate(stageRoot, [artifactRoot ?? releaseFile, sourceRoot]);
+        RequireSeparate(stageRoot, combined is null ? [artifactRoot ?? releaseFile, sourceRoot] : [sourceRoot]);
         if (sourceOverlay is not null)
         {
             RequireSeparate(stageRoot, [sourceOverlay.Root]);
@@ -569,7 +570,12 @@ public partial class ReleaseRecipePipeline
                 throw new InvalidDataException("Recipe replacements include a path outside the source contract.");
         }
         RequireAbsent(stageRoot);
-        var manifest = ReadManifest(releaseFile, expectedArtifactSha256, expectedTargetSha256, ct, out var target);
+        StockBaselineManifest target;
+        ReleaseRecipeManifest manifest;
+        if (combined is null)
+            manifest = ReadManifest(releaseFile, expectedArtifactSha256, expectedTargetSha256, ct, out target);
+        else
+            (manifest, target) = (combined, StockBaselineManifest.FromJson(combined.TargetManifest));
         var selected = SelectVariant(manifest, sourceContract);
         var staged = stageChangesOnly ? UpdateStageContract(target, sourceContract)
             : retainedTargetPaths is null ? target : RetainedStageContract(target, retainedTargetPaths);
@@ -1033,7 +1039,7 @@ public partial class ReleaseRecipePipeline
         }
     }
 
-    private static void ValidateManifest(ReleaseRecipeManifest manifest, StockBaselineManifest target)
+    private static void ValidateManifest(ReleaseRecipeManifest manifest, StockBaselineManifest target, bool isCombined = false)
     {
         new StockArchiveLimits().Validate(target);
         var limits = PackLimits(manifest.PackProfile);
@@ -1052,7 +1058,7 @@ public partial class ReleaseRecipePipeline
         }
         foreach (var chunk in manifest.Chunks)
         {
-            if (chunk is null || !IsHash(chunk.Sha256) || !hashes.Add(chunk.Sha256) ||
+            if (chunk is null || !IsHash(chunk.Sha256) || (!hashes.Add(chunk.Sha256) && !isCombined) ||
                 chunk.Length is <= 0 or > MAX_CHUNK_BYTES || chunk.StoredLength <= 0 ||
                 chunk.StoredLength > chunk.Length || (chunk.IsCompressed && chunk.StoredLength >= chunk.Length) ||
                 (!chunk.IsCompressed && chunk.StoredLength != chunk.Length) ||

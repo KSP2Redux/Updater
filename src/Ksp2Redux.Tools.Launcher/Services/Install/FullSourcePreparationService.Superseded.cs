@@ -64,6 +64,8 @@ public partial class FullSourcePreparationService
         }
 
         DiscardDownload(artifact.Marker, artifact.Sha256);
+        foreach (var update in artifact.Updates)
+            DiscardDownload(update.Marker, update.Sha256);
         for (int index = 0; index < paths.Length; index++)
         {
             if (paths[index] is { } path)

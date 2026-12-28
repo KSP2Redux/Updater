@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -61,17 +62,20 @@ public class ManifestReleasesFeedProviderService(
     private static readonly int[] MANIFEST_RETRY_SECONDS = [1, 5, 10, 30, 60, 120];
     private const int ASSET_PAGE_SIZE = 100;
     private const int MAX_RELEASE_ASSETS = 1000;
-    // The directory only resolves download URLs. Release authority and byte checks remain separate.
-    private readonly SemaphoreSlim _assetDirectoryGate = new(1, 1);
-    private AssetDirectory? _assetDirectory;
+    // The directories only resolve download URLs. Release authority and byte checks remain separate. Updating past
+    // skipped builds downloads from several release tags at the same time, so each tag keeps its own directory.
+    private readonly ConcurrentDictionary<(string TagUrl, string CredentialHash), AssetDirectory> _assetDirectories = new();
     // One install resolves its release several times. The entry's own digest identifies the descriptor.
     private Tuple<FullSourceReleaseReference, FullSourceReleaseDescriptor>? _descriptor;
 
     internal Func<TimeSpan, CancellationToken, Task> RetryDelayAsync { get; init; } = Task.Delay;
     internal TimeSpan? MetadataIdleTimeout { get; init; }
 
-    private sealed record AssetDirectory(string TagUrl, string CredentialHash, DateTimeOffset Expires,
-        Dictionary<string, string> Assets);
+    private sealed class AssetDirectory
+    {
+        internal readonly SemaphoreSlim Gate = new(1, 1);
+        internal Tuple<DateTimeOffset, Dictionary<string, string>>? Listing;
+    }
 
     /// <inheritdoc />
     public async Task<TrustedReleaseManifest> GetTrustedManifestAsync(FeedInfo feed, CancellationToken ct)
@@ -406,13 +410,12 @@ public class ManifestReleasesFeedProviderService(
         string tagUrl = $"{releaseRoot}/tags/{Uri.EscapeDataString(asset.Tag)}";
         string token = feed.Token!;
         string credentialHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
-        await _assetDirectoryGate.WaitAsync(ct);
+        var directory = _assetDirectories.GetOrAdd((tagUrl, credentialHash), _ => new AssetDirectory());
+        await directory.Gate.WaitAsync(ct);
         try
         {
-            AssetDirectory? cached = Volatile.Read(ref _assetDirectory);
-            if (cached is not null && cached.TagUrl == tagUrl && cached.CredentialHash == credentialHash &&
-                cached.Expires > DateTimeOffset.UtcNow)
-                return cached.Assets.GetValueOrDefault(asset.Name);
+            if (Volatile.Read(ref directory.Listing) is { } cached && cached.Item1 > DateTimeOffset.UtcNow)
+                return cached.Item2.GetValueOrDefault(asset.Name);
 
             using var release = JsonDocument.Parse(await ReadGitHubMetadataAsync(tagUrl, token, ct));
             var assets = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -437,12 +440,12 @@ public class ManifestReleasesFeedProviderService(
                 AddAssets(feed, assets, release.RootElement.GetProperty("assets"));
             }
 
-            Volatile.Write(ref _assetDirectory, new AssetDirectory(tagUrl, credentialHash, DateTimeOffset.UtcNow.AddMinutes(5), assets));
+            Volatile.Write(ref directory.Listing, Tuple.Create(DateTimeOffset.UtcNow.AddMinutes(5), assets));
             return assets.GetValueOrDefault(asset.Name);
         }
         finally
         {
-            _assetDirectoryGate.Release();
+            directory.Gate.Release();
         }
     }
 
@@ -473,9 +476,12 @@ public class ManifestReleasesFeedProviderService(
 
     private void InvalidateAssetDirectory(string assetUrl)
     {
-        AssetDirectory? cached = Volatile.Read(ref _assetDirectory);
-        if (cached is not null && cached.Assets.ContainsValue(assetUrl))
-            Interlocked.CompareExchange(ref _assetDirectory, null, cached);
+        foreach (var directory in _assetDirectories.Values)
+        {
+            var cached = Volatile.Read(ref directory.Listing);
+            if (cached is not null && cached.Item2.ContainsValue(assetUrl))
+                Interlocked.CompareExchange(ref directory.Listing, null, cached);
+        }
     }
 
     private static bool IsRepositoryAssetUrl(FeedInfo feed, string url) =>

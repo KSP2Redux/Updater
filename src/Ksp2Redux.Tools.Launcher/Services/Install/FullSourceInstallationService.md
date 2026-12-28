@@ -94,6 +94,19 @@ current generation again before publication. A changed Unix directory mode stops
 preparation with the path and expected permissions. Repair can restore a missing
 directory but cannot change permissions on a surviving shared directory.
 
+A build publishes an update from the build it follows, so skipped builds leave no direct
+update. The launcher then looks for the shortest chain of published updates in the same
+feed and channel, starting at the installed build. It downloads all their recipes and
+combines them into one that reads only the installed files. Files that change several
+times are built once, and packs that only a skipped build needed are not downloaded.
+Each recipe must match the digest in its own release, and the staged files must match the
+selected release. The chain is looked up again in the fresh feed before the stage is applied.
+
+The launcher uses the release's stock recipe instead if the feed no longer lists the
+installed build, if no chain reaches the selected build, or if a recipe in the chain is
+missing, damaged or cannot be combined. Going back to an older build and repairing always
+use the stock recipe. A connection problem is reported and does not switch to it.
+
 For stock-based updates and repairs on Windows and portable Linux installations,
 preparation retains matching files in place. It requests only the packs needed for
 the remaining files and checks retained files again under the coordinator lock.
