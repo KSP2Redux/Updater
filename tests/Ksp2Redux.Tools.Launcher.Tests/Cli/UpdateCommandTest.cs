@@ -56,6 +56,29 @@ public class UpdateCommandTest
     }
 
     [Test]
+    public async Task LegacySnapshot_DeclinesAutomaticDowngradeAndNamesBothVersions()
+    {
+        var harness = new CliCommandHarness();
+        harness.Modules.Setup(m => m.ReadModule(It.IsAny<string>()))
+            .Returns(() => TestHelpers.GenerateMockVersionID(("VERSION_TEXT", "0.2.9.0.109473"),
+                ("CHANNEL_NAME", "beta"), ("DEBUG_INFO", "12fdf6b1")).module);
+        var entry = harness.Installs.AddInstall(harness.CreateGame(GAME), "Snapshot");
+        entry.ReleaseChannel = "stable";
+        harness.FeedProvider.Setup(p => p.GetManifest(It.IsAny<FeedInfo>())).ReturnsAsync(new ReleaseManifest
+        {
+            Channel = "stable", SchemaVersion = 2, GeneratedAt = DateTime.UtcNow,
+            Patches = [Patch("0.2.8.5.103184", null)]
+        });
+
+        int exit = await new UpdateCommand().RunWithContextAsync(harness.Context, new UpdateSettings());
+
+        Assert.That(exit, Is.EqualTo(ExitCode.FEED_UNAVAILABLE));
+        harness.InstallPlan.Verify(InstallCommandTest.Apply, Times.Never);
+        Assert.That(harness.Json.GetProperty("error").GetString(),
+            Does.Contain("109473").And.Contain("103184").And.Contain("install").And.Not.Contain("Omni"));
+    }
+
+    [Test]
     public async Task AlreadyNewest_ChangesNothing()
     {
         // Arrange
