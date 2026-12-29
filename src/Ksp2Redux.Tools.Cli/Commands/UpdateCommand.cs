@@ -63,6 +63,11 @@ public sealed class UpdateCommand : ReduxCommand<UpdateSettings>
 
         if (install.RequiresExplicitSelection(newest, plan))
         {
+            if (!install.HasManagedCatalog)
+                return context.Output.Fail(ExitCode.FEED_UNAVAILABLE,
+                    $"The latest {ReleaseChannels.DisplayName(channel)} release ({latest}) is older than the installed version ({installed}). " +
+                    "Use 'install' to select an older version explicitly.");
+
             return context.Output.Fail(ExitCode.FEED_UNAVAILABLE,
                 $"The {ReleaseChannels.DisplayName(channel)} feed has no current Omni update for {installed}. " +
                 "Retry later or use install to select a specific version.");

@@ -50,10 +50,25 @@ public class Ksp2Install
     public bool IsInstalledVersion(GameVersion version, InstallPlan? plan = null) =>
         plan?.IsFullSource == true
             ? plan.MatchesInstalledRelease(ManagedRelease)
-            : ManagedRelease is null && version.Equals(GameVersion);
+            : ManagedRelease is null && (version.Equals(GameVersion) || CompareEarlyStableBuild(version) == 0);
 
     public bool IsDowngrade(GameVersion target) =>
-        Distribution == Distribution.Redux && GameVersion?.IsNewerThan(target) == true;
+        Distribution == Distribution.Redux &&
+        (GameVersion?.IsNewerThan(target) == true || CompareEarlyStableBuild(target) > 0);
+
+    // Stable 0.2.7.0 through 0.2.8.2 shipped with 0.2.3.0 in VersionID. Compare those
+    // releases by build, leaving the embedded version intact for delta patch selection.
+    private int? CompareEarlyStableBuild(GameVersion target)
+    {
+        if (HasManagedCatalog || Distribution != Distribution.Redux ||
+            GameVersion is not { VersionNumber: { Major: 0, Minor: 2, Build: 3, Revision: 0 } } player ||
+            target.Channel != ReleaseChannels.STABLE ||
+            target.VersionNumber is not { Major: 0, Minor: 2, Build: 7 or 8, Revision: >= 0 and <= 2 } ||
+            !uint.TryParse(player.BuildNumber, out uint installed) || !uint.TryParse(target.BuildNumber, out uint published))
+            return null;
+
+        return installed.CompareTo(published);
+    }
 
     /// <summary>Keep the installed build on downgrades and when a public Omni feed falls back to legacy patches.</summary>
     /// <param name="version">The newest version visible on the selected channel.</param>

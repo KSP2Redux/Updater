@@ -29,6 +29,30 @@ public class Ksp2InstallTest
     private static Ksp2Install Detect(MockFileSystem fs) =>
         new(fs, new Mock<IModuleDefinitionService>().Object, fs.Path.Combine(InstallDir, Ksp2Install.KSP2_EXE_NAME));
 
+    [TestCase("0.2.7.0", "101933", false, true)]
+    [TestCase("0.2.7.1", "101965", true, false)]
+    [TestCase("0.2.7.2", "102001", false, false)]
+    public void PromotedStableBuild_RecognisesInstalledReleaseAndWarnsBeforeDowngrade(
+        string version, string build, bool installed, bool downgrade)
+    {
+        var fs = MakeReduxInstall();
+        var modules = new Mock<IModuleDefinitionService>();
+        modules.Setup(m => m.ReadModule(ManagedPath(fs, "Assembly-CSharp.dll"))).Returns(
+            TestHelpers.GenerateMockVersionID(("VERSION_TEXT", "0.2.3.0.101965"),
+                ("CHANNEL_NAME", "beta"), ("DEBUG_INFO", "eb916c6f")).module);
+        var install = Detect(fs, modules);
+        var target = new GameVersion { VersionNumber = Version.Parse(version), BuildNumber = build, Channel = "stable" };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(install.IsInstalledVersion(target), Is.EqualTo(installed));
+            Assert.That(install.IsDowngrade(target), Is.EqualTo(downgrade));
+            Assert.That(install.RequiresExplicitSelection(target, null), Is.EqualTo(downgrade));
+            Assert.That(install.GameVersion!.VersionNumber, Is.EqualTo(new Version(0, 2, 3, 0)),
+                "The patch planner still needs the version in the player.");
+        });
+    }
+
     internal static string PutMacLayer(System.IO.Abstractions.IFileSystem fs, string root)
     {
         string Put(string relative, string contents)

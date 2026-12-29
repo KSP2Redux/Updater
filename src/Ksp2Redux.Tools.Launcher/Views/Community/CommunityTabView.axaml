@@ -4,7 +4,6 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:community="clr-namespace:Ksp2Redux.Tools.Launcher.ViewModels.Community"
              xmlns:launcher="clr-namespace:Ksp2Redux.Tools.Launcher"
-             xmlns:controls="clr-namespace:Ksp2Redux.Tools.Launcher.Controls"
              xmlns:loc="using:Ksp2Redux.Tools.Launcher.Localization"
              mc:Ignorable="d" d:DesignWidth="940" d:DesignHeight="530"
              x:Class="Ksp2Redux.Tools.Launcher.Views.Community.CommunityTabView"
@@ -31,9 +30,9 @@
                     <Border Margin="0,12,0,16" Height="1" Background="{StaticResource GlassSurfaceBorderBrush}" />
                 </StackPanel>
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <controls:NewsHtmlPanel Name="Html" LinkClicked="Html_OnLinkClicked"
-                                            BaseStylesheet="{x:Static launcher:App.NewsStylesheet}"
-                                            Text="{Binding Content}"/>
+                    <HtmlPanel Name="Html" LinkClicked="Html_OnLinkClicked"
+                               BaseStylesheet="{x:Static launcher:App.NewsStylesheet}"
+                               Text="{Binding Content}"/>
                 </ScrollViewer>
             </DockPanel>
         </Border>
