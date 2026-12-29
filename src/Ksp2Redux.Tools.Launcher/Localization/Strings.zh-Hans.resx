@@ -206,6 +206,12 @@ https://ksp2redux.org</value>
   <data name="Settings.LaunchViaSteam.Label" xml:space="preserve">
     <value>通过Steam启动</value>
   </data>
+  <data name="Settings.LaunchNatively.Label" xml:space="preserve">
+    <value>启动原生版</value>
+  </data>
+  <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
+    <value>在这台Mac上启动KSP2.app。关闭此选项可使用Wine。原生版与Wine分别保存存档和备份，切换时两个文件夹都会保留。</value>
+  </data>
   <data name="Settings.LaunchViaSteam.Tooltip" xml:space="preserve">
     <value>通过Steam客户端启动KSP2，而不是直接运行KSP2_x64.exe。</value>
   </data>
@@ -214,12 +220,6 @@ https://ksp2redux.org</value>
   </data>
   <data name="Settings.SteamAppId.Tooltip" xml:space="preserve">
     <value>覆盖此项以启动KSP2的Steam“添加非Steam游戏”快捷方式。正常Steam发行版请保留为954850。</value>
-  </data>
-  <data name="Settings.LaunchNatively.Label" xml:space="preserve">
-    <value>启动原生版</value>
-  </data>
-  <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
-    <value>在这台Mac上启动KSP2.app。关闭此选项可使用Wine。原生版与Wine分别保存存档和备份，切换时两个文件夹都会保留。</value>
   </data>
   <data name="Settings.LaunchArguments.Label" xml:space="preserve">
     <value>启动参数</value>
@@ -754,11 +754,14 @@ https://ksp2redux.org</value>
   <data name="Home.Tooltip.Stop" xml:space="preserve">
     <value>停止KSP2。未保存的内容将丢失。</value>
   </data>
+  <data name="Home.Tooltip.NotDetected" xml:space="preserve">
+    <value>未检测到KSP2主程序。  请在“设置”标签页中选择包含KSP2的目录。</value>
+  </data>
   <data name="Home.Tooltip.InterruptedRestore" xml:space="preserve">
     <value>恢复原版游戏时操作中断。请在“设置”中选择“卸载Redux”，以保留你的设置并恢复游戏，然后重新安装。</value>
   </data>
-  <data name="Home.Tooltip.NotDetected" xml:space="preserve">
-    <value>未检测到KSP2主程序。  请在“设置”标签页中选择包含KSP2的目录。</value>
+  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
+    <value>启动器无法验证原版游戏文件夹及其备份。请确认选中了正确的游戏副本，并保留uninstall.zip和UninstallTemp以便恢复。</value>
   </data>
   <data name="Home.Tooltip.VersionUnknown" xml:space="preserve">
     <value>无法检测已安装的游戏版本。通过Steam/Epic验证游戏文件，或重新安装游戏，可能会解决此问题。</value>
@@ -1007,42 +1010,6 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Install.SavesBackupFailed" xml:space="preserve">
     <value>无法备份你的存档，将在没有备份的情况下继续：{0}</value>
   </data>
-  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
-    <value>启动器无法验证原版游戏文件夹及其备份。请确认选中了正确的游戏副本，并保留uninstall.zip和UninstallTemp以便恢复。</value>
-  </data>
-  <data name="Install.LegacyStillInstalled" xml:space="preserve">
-    <value>升级在卸载Redux前已停止。当前安装的游戏未被更改。</value>
-  </data>
-  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
-    <value>已卸载Redux以恢复原版游戏。请解决提示的问题后重新安装。</value>
-  </data>
-  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
-    <value>启动器已恢复原版游戏。请重新选择快照后重试。</value>
-  </data>
-  <data name="Install.Downgrade.Retry" xml:space="preserve">
-    <value>无法安装旧版本，启动器已恢复原版游戏。请解决以下问题后重试。{0}</value>
-  </data>
-  <data name="Install.StockSource.Epic" xml:space="preserve">
-    <value>请选择另一个文件夹，其中应包含此次安装所用的未经修改的Epic Games版KSP2。</value>
-  </data>
-  <data name="Install.StockSource.Portable" xml:space="preserve">
-    <value>请选择另一个文件夹，其中应包含此次安装所用的未经修改的便携版KSP2。</value>
-  </data>
-  <data name="Install.StockSource.Original" xml:space="preserve">
-    <value>请选择另一个文件夹，其中应包含从原商店或安装程序获取的同一版本的KSP2，且游戏文件未经修改。</value>
-  </data>
-  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
-    <value>请选择现有的本地文件夹，并确保它与要修改的游戏目录分开。不能使用驱动器根目录、网络共享或链接文件夹。</value>
-  </data>
-  <data name="Install.Error.MacStorageGroup" xml:space="preserve">
-    <value>游戏与恢复文件夹必须位于同一APFS宗卷且属于同一群组。请选择继承了上级文件夹群组的游戏文件夹。</value>
-  </data>
-  <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
-    <value>KSP2正在运行，或启动器无法确认游戏是否已退出。请关闭游戏后重试。游戏文件和恢复文件均已保留。</value>
-  </data>
-  <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
-    <value>启动器检查游戏文件时，KSP2启动了。请关闭游戏后重试。游戏文件和恢复文件均已保留。</value>
-  </data>
   <data name="Install.Uninstalling" xml:space="preserve">
     <value>正在卸载KSP2 Redux</value>
   </data>
@@ -1265,6 +1232,12 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Bundles.PutBack" xml:space="preserve">
     <value>已放回{0}个原版资产包的Steam副本。</value>
   </data>
+  <data name="Install.LegacyStillInstalled" xml:space="preserve">
+    <value>升级在卸载Redux前已停止。当前安装的游戏未被更改。</value>
+  </data>
+  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
+    <value>已卸载Redux以恢复原版游戏。请解决提示的问题后重新安装。</value>
+  </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <value>Redux已卸载，但游戏文件与原版文件不一致。请运行Steam的“验证游戏文件的完整性”或Epic的“验证”，然后重试。未下载任何原版文件。</value>
   </data>
@@ -1273,5 +1246,32 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Install.Progress.ManifestRetry" xml:space="preserve">
     <value>清单下载中断。将在 {2} 秒后重试（第 {0}/{1} 次）</value>
+  </data>
+  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
+    <value>启动器已恢复原版游戏。请重新选择快照后重试。</value>
+  </data>
+  <data name="Install.Downgrade.Retry" xml:space="preserve">
+    <value>无法安装旧版本，启动器已恢复原版游戏。请解决以下问题后重试。{0}</value>
+  </data>
+  <data name="Install.Error.MacStorageGroup" xml:space="preserve">
+    <value>游戏与恢复文件夹必须位于同一APFS宗卷且属于同一群组。请选择继承了上级文件夹群组的游戏文件夹。</value>
+  </data>
+  <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
+    <value>KSP2正在运行，或启动器无法确认游戏是否已退出。请关闭游戏后重试。游戏文件和恢复文件均已保留。</value>
+  </data>
+  <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
+    <value>启动器检查游戏文件时，KSP2启动了。请关闭游戏后重试。游戏文件和恢复文件均已保留。</value>
+  </data>
+  <data name="Install.StockSource.Epic" xml:space="preserve">
+    <value>请选择另一个文件夹，其中应包含此次安装所用的未经修改的Epic Games版KSP2。</value>
+  </data>
+  <data name="Install.StockSource.Portable" xml:space="preserve">
+    <value>请选择另一个文件夹，其中应包含此次安装所用的未经修改的便携版KSP2。</value>
+  </data>
+  <data name="Install.StockSource.Original" xml:space="preserve">
+    <value>请选择另一个文件夹，其中应包含从原商店或安装程序获取的同一版本的KSP2，且游戏文件未经修改。</value>
+  </data>
+  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
+    <value>请选择现有的本地文件夹，并确保它与要修改的游戏目录分开。不能使用驱动器根目录、网络共享或链接文件夹。</value>
   </data>
 </root>

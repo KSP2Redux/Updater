@@ -205,6 +205,12 @@ https://ksp2redux.org</value>
   <data name="Settings.LaunchViaSteam.Label" xml:space="preserve">
     <value>Steamから起動する</value>
   </data>
+  <data name="Settings.LaunchNatively.Label" xml:space="preserve">
+    <value>ネイティブ版を起動</value>
+  </data>
+  <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
+    <value>このMacでKSP2.appを起動します。Wineを使う場合はオフにしてください。ネイティブ版とWineのセーブデータとバックアップは別々に保存されます。切り替えても両方のフォルダはそのまま残ります。</value>
+  </data>
   <data name="Settings.LaunchViaSteam.Tooltip" xml:space="preserve">
     <value>KSP2_x64.exeを直接実行するのではなく、Steamクライアント経由でKSP2を起動します。</value>
   </data>
@@ -213,12 +219,6 @@ https://ksp2redux.org</value>
   </data>
   <data name="Settings.SteamAppId.Tooltip" xml:space="preserve">
     <value>KSP2を「非Steamゲームを追加」ショートカットで起動するための上書き設定です。通常のSteam版の場合は、954850のままにしておいてください。</value>
-  </data>
-  <data name="Settings.LaunchNatively.Label" xml:space="preserve">
-    <value>ネイティブ版を起動</value>
-  </data>
-  <data name="Settings.LaunchNatively.Tooltip" xml:space="preserve">
-    <value>このMacでKSP2.appを起動します。Wineを使う場合はオフにしてください。ネイティブ版とWineのセーブデータとバックアップは別々に保存されます。切り替えても両方のフォルダはそのまま残ります。</value>
   </data>
   <data name="Settings.LaunchArguments.Label" xml:space="preserve">
     <value>起動オプション</value>
@@ -753,11 +753,14 @@ Steamアカウントを使用してダウンロードしますか？ 設定タ�
   <data name="Home.Tooltip.Stop" xml:space="preserve">
     <value>KSP2を終了します。保存されていないデータはすべて失われます。</value>
   </data>
+  <data name="Home.Tooltip.NotDetected" xml:space="preserve">
+    <value>KSP2のインストールが検出されませんでした。 設定タブで、KSP2が含まれるディレクトリーを選択してください。</value>
+  </data>
   <data name="Home.Tooltip.InterruptedRestore" xml:space="preserve">
     <value>元のゲームへの復元が中断されました。「設定」で「Reduxをアンインストール」を選ぶと、設定を保持したままゲームを復元できます。復元後、もう一度インストールしてください。</value>
   </data>
-  <data name="Home.Tooltip.NotDetected" xml:space="preserve">
-    <value>KSP2のインストールが検出されませんでした。 設定タブで、KSP2が含まれるディレクトリーを選択してください。</value>
+  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
+    <value>元のゲームフォルダとバックアップを確認できませんでした。正しいインストール先を選んだか確認してください。復元に必要なuninstall.zipとUninstallTempは削除しないでください。</value>
   </data>
   <data name="Home.Tooltip.VersionUnknown" xml:space="preserve">
     <value>インストールされているゲームのバージョンを検出できませんでした。SteamもしくはEpicを通じてゲームファイルの整合性を確認するか、ゲームを再インストールすることで解決できる可能性があります。</value>
@@ -1006,42 +1009,6 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Install.SavesBackupFailed" xml:space="preserve">
     <value>セーブデータをバックアップできませんでした。バックアップなしで続行します: {0}</value>
   </data>
-  <data name="Install.LegacyRestore.Unsafe" xml:space="preserve">
-    <value>元のゲームフォルダとバックアップを確認できませんでした。正しいインストール先を選んだか確認してください。復元に必要なuninstall.zipとUninstallTempは削除しないでください。</value>
-  </data>
-  <data name="Install.LegacyStillInstalled" xml:space="preserve">
-    <value>Reduxをアンインストールする前にアップグレードが停止しました。現在のインストールに変更はありません。</value>
-  </data>
-  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
-    <value>元のゲームに戻すため、Reduxをアンインストールしました。表示された問題を解決してから、もう一度インストールしてください。</value>
-  </data>
-  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
-    <value>ランチャーが元のゲームを復元しました。再試行するには、もう一度スナップショットを選んでください。</value>
-  </data>
-  <data name="Install.Downgrade.Retry" xml:space="preserve">
-    <value>以前のバージョンをインストールできなかったため、元のゲームに戻しました。次の問題を解決してから、もう一度お試しください。{0}</value>
-  </data>
-  <data name="Install.StockSource.Epic" xml:space="preserve">
-    <value>今回のインストールに使用したEpic Games版KSP2の未変更のファイルが入った、別のフォルダを選んでください。</value>
-  </data>
-  <data name="Install.StockSource.Portable" xml:space="preserve">
-    <value>今回のインストールに使用したポータブル版KSP2の未変更のファイルが入った、別のフォルダを選んでください。</value>
-  </data>
-  <data name="Install.StockSource.Original" xml:space="preserve">
-    <value>元のストアまたはインストーラーから入手した、同じバージョンの未変更のKSP2が入った別のフォルダを選んでください。</value>
-  </data>
-  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
-    <value>変更対象のインストール先とは別の、既存のローカルフォルダを選んでください。ドライブのルート、ネットワーク共有、リンク先のフォルダは使用できません。</value>
-  </data>
-  <data name="Install.Error.MacStorageGroup" xml:space="preserve">
-    <value>ゲームと復元用フォルダは同じAPFSボリューム上にあり、同じグループに属している必要があります。親フォルダのグループを継承しているゲームフォルダを選択してください。</value>
-  </data>
-  <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
-    <value>KSP2が実行中か、終了したことをランチャーが確認できません。ゲームを終了してからもう一度お試しください。ゲームと復元用のファイルは保持されています。</value>
-  </data>
-  <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
-    <value>ゲームファイルの確認中にKSP2が起動しました。ゲームを終了してからもう一度お試しください。ゲームと復元用のファイルは保持されています。</value>
-  </data>
   <data name="Install.Uninstalling" xml:space="preserve">
     <value>KSP2 Redux をアンインストールしています</value>
   </data>
@@ -1264,6 +1231,12 @@ softwareupdate --install-rosetta --agree-to-license</value>
   <data name="Bundles.PutBack" xml:space="preserve">
     <value>Steam版の {0} 件のバニラゲームのバンドルを元に戻しています。</value>
   </data>
+  <data name="Install.LegacyStillInstalled" xml:space="preserve">
+    <value>Reduxをアンインストールする前にアップグレードが停止しました。現在のインストールに変更はありません。</value>
+  </data>
+  <data name="Install.LegacyRemovedRetry" xml:space="preserve">
+    <value>元のゲームに戻すため、Reduxをアンインストールしました。表示された問題を解決してから、もう一度インストールしてください。</value>
+  </data>
   <data name="Install.LegacyStockVerificationFailed" xml:space="preserve">
     <value>Reduxはアンインストールされましたが、ゲームファイルがオリジナルの正規ファイルと一致していません。Steamの「ゲームファイルの整合性を確認」機能、またはEpic Gamesの「確認」機能を使用して修復を行い、再度試してください。正規ファイルはダウンロードされていません。</value>
   </data>
@@ -1272,5 +1245,32 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Install.Progress.ManifestRetry" xml:space="preserve">
     <value>マニフェストのダウンロードが中断されました。{2} 秒後に再試行します（{0}/{1} 回目）</value>
+  </data>
+  <data name="Install.Downgrade.StockRestored" xml:space="preserve">
+    <value>ランチャーが元のゲームを復元しました。再試行するには、もう一度スナップショットを選んでください。</value>
+  </data>
+  <data name="Install.Downgrade.Retry" xml:space="preserve">
+    <value>以前のバージョンをインストールできなかったため、元のゲームに戻しました。次の問題を解決してから、もう一度お試しください。{0}</value>
+  </data>
+  <data name="Install.Error.MacStorageGroup" xml:space="preserve">
+    <value>ゲームと復元用フォルダは同じAPFSボリューム上にあり、同じグループに属している必要があります。親フォルダのグループを継承しているゲームフォルダを選択してください。</value>
+  </data>
+  <data name="Install.Error.GameRunningOrUnknown" xml:space="preserve">
+    <value>KSP2が実行中か、終了したことをランチャーが確認できません。ゲームを終了してからもう一度お試しください。ゲームと復元用のファイルは保持されています。</value>
+  </data>
+  <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
+    <value>ゲームファイルの確認中にKSP2が起動しました。ゲームを終了してからもう一度お試しください。ゲームと復元用のファイルは保持されています。</value>
+  </data>
+  <data name="Install.StockSource.Epic" xml:space="preserve">
+    <value>今回のインストールに使用したEpic Games版KSP2の未変更のファイルが入った、別のフォルダを選んでください。</value>
+  </data>
+  <data name="Install.StockSource.Portable" xml:space="preserve">
+    <value>今回のインストールに使用したポータブル版KSP2の未変更のファイルが入った、別のフォルダを選んでください。</value>
+  </data>
+  <data name="Install.StockSource.Original" xml:space="preserve">
+    <value>元のストアまたはインストーラーから入手した、同じバージョンの未変更のKSP2が入った別のフォルダを選んでください。</value>
+  </data>
+  <data name="Install.StockSource.InvalidFolder" xml:space="preserve">
+    <value>変更対象のインストール先とは別の、既存のローカルフォルダを選んでください。ドライブのルート、ネットワーク共有、リンク先のフォルダは使用できません。</value>
   </data>
 </root>
