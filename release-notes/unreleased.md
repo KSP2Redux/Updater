@@ -1,5 +1,9 @@
 # Unreleased launcher changes
 
+* Recognizes installed Stable builds from 0.2.7.0 through 0.2.8.2 and warns before downgrading between them. Home now shows the published version for these builds.
+* Shows both versions when a CLI update would downgrade a non-Omni install and explains how to choose the older build.
+* Keeps Windows game output separate from the CLI response. Scripts can read the launch result while the game is running.
+* Updates the news renderer to Avalonia.HtmlRenderer 12.1.0, which fixes article styling on systems using the Thai calendar.
 * Lists Omni builds alongside previous snapshots on Windows, Linux and Apple Silicon Macs. Choose an older snapshot on Home to go back. If a mirror is out of date, the launcher keeps your installed Omni build selected.
 * Tells you on Home when a channel's builds need a newer launcher, instead of saying the list could not be refreshed or asking you to switch mirrors.
 * Supports installs, repair and recovery on APFS. Mac players can use Wine or choose **Launch natively** when a build includes a native player. The two modes keep separate saves and backups.
