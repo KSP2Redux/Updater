@@ -90,7 +90,12 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
                 $"KSP2 runs on Linux through Steam's Proton. Turn on launching through Steam with 'redux-launcher-cli installs set \"{entry.Name}\" --steam-launch on' and try again.");
         }
 
-        ProcessStartInfo startInfo = new(install.ExePath) { WorkingDirectory = install.InstallDir };
+        // A direct Windows player must not inherit the CLI pipes. Unity writes to them even at shutdown.
+        ProcessStartInfo startInfo = new(install.ExePath)
+        {
+            WorkingDirectory = install.InstallDir,
+            UseShellExecute = true
+        };
         if (!string.IsNullOrWhiteSpace(entry.LaunchArguments))
         {
             startInfo.Arguments = entry.LaunchArguments;
