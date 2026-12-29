@@ -246,10 +246,10 @@ command line tool when they wanted the launcher.
 Publishing to winget is a separate manual step, see `packaging/winget`.
 
 Please report problems with the launcher in
-[Issues](https://github.com/KSP2Redux/Updater/issues) or in the [KSP2 Redux Discord server](https://discord.gg/ksp2redux).
+[Issues](https://github.com/KSP2Redux/Updater/issues) or in the [KSP2 Redux Discord server](https://discord.gg/uAAf7dHjn4).
 
 ## KSP2 Redux
 For more information about KSP2 Redux, see [our website](https://ksp2redux.org) or the [Redux GitHub page](https://github.com/KSP2Redux/Redux).
 
 ## Contact
-You can contact us in the [KSP2 Redux Discord server](https://discord.gg/ksp2redux).
+You can contact us in the [KSP2 Redux Discord server](https://discord.gg/uAAf7dHjn4).
