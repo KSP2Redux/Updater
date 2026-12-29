@@ -814,13 +814,13 @@ public partial class HomeTabViewModel : ViewModelBase
         Versions.Clear();
         
         GameVersionViewModel? currentVersion = null;
-        if (_ksp2InstallService.Ksp2?.GameVersion is { } installedVersion)
+        if (_ksp2InstallService.Ksp2 is { GameVersion: { } installedVersion } install)
         {
             // Promoted builds can still embed the beta channel. Published metadata
             // supplies the current channel and label, with stable taking precedence.
-            var publishedVersion = _ksp2InstallService.Ksp2.ManagedRelease is not null ? null : _releasesFeedService.ReleasesFeed.Values
+            var publishedVersion = install.ManagedRelease is not null ? null : _releasesFeedService.ReleasesFeed.Values
                 .SelectMany(feed => feed.GetAllVersions())
-                .Where(version => version.Equals(installedVersion))
+                .Where(version => install.IsInstalledVersion(version))
                 .OrderByDescending(version => version.Channel == ReleaseChannels.STABLE)
                 .FirstOrDefault();
             currentVersion = new GameVersionViewModel(publishedVersion ?? installedVersion)
@@ -898,9 +898,11 @@ public partial class HomeTabViewModel : ViewModelBase
 
         if (!repair && ksp2.IsDowngrade(selectedVersion!.Version))
         {
+            var displayed = Versions.FirstOrDefault(item => item.Channel == "installed")?.Version;
+            var current = displayed is not null && ksp2.IsInstalledVersion(displayed) ? displayed : ksp2.GameVersion;
             var answer = await _messageBoxService.ShowMessageBoxAsOwnedAsync(
                 _localization["Home.Downgrade.Title"],
-                _localization.Format("Home.Downgrade.Message", ksp2.GameVersion, selectedVersion.Version),
+                _localization.Format("Home.Downgrade.Message", current, selectedVersion.Version),
                 ButtonEnum.YesNo, Icon.Warning, windowStartupLocation: WindowStartupLocation.CenterOwner);
             if (answer != ButtonResult.Yes) return;
         }
