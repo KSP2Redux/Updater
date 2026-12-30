@@ -85,7 +85,7 @@ public partial class SidebarView : UserControl
 
     private void DiscordLink_OnClick(object? sender, RoutedEventArgs e)
     {
-        LaunchUri("https://discord.gg/8yq8d5VGQR");
+        LaunchUri("https://discord.gg/uAAf7dHjn4");
     }
 
     private void TikTokLink_OnClick(object? sender, RoutedEventArgs e)
