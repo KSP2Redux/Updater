@@ -146,7 +146,7 @@ public partial class InstallTransactionEngine
             try
             {
                 if (!verified || !IsNativeWindows || !CanReadWindowsRange(handle, file.Length))
-                    VerifyStream(input, null, file, ct, item: item);
+                    VerifyStream(item.TrackFile(input, file.Length), null, file, ct);
             }
             catch (InvalidDataException) when (allowMismatch)
             {

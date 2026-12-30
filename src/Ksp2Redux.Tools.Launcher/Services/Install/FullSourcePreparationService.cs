@@ -1702,7 +1702,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         // A full scan already knows the byte total. Retention can skip reads, so it only reports files.
         using var files = new FileWorkProgress(
             new InstallProgressMessage("Verifying local game files", "Install.Progress.VerifyingLocalGameFiles"), count,
-            totalBytes, showReadProgress: true);
+            totalBytes, showByteProgress: true);
         if (_fs is RealFileSystem && count >= 64)
         {
             int mismatch = 0;

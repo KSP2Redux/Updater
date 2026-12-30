@@ -1,6 +1,6 @@
 namespace Ksp2Redux.Tools.Common.Services;
 
-/// <summary>Tracks whole items and optional in-flight reads for a sampled install phase.</summary>
+/// <summary>Tracks whole items and optional byte counts for a sampled install phase.</summary>
 public sealed class FileWorkProgress : IDisposable
 {
     private const int MIB = 1024 * 1024;
@@ -36,7 +36,7 @@ public sealed class FileWorkProgress : IDisposable
     }
 
     internal FileWorkProgress(InstallProgressMessage phase, int total, long totalBytes, InstallProgressMessage? unit = null,
-        bool showReadProgress = false)
+        bool showByteProgress = false)
     {
         _phase = phase;
         _total = total;
@@ -45,7 +45,7 @@ public sealed class FileWorkProgress : IDisposable
         _unit = unit ?? InstallProgressMessages.Files;
         // A handful of very large bundles can account for most of a stock install. Choose
         // one scale for the whole scan, keeping file counts for small or unknown totals.
-        if (showReadProgress && _clock?.HasProgressDisplay == true &&
+        if (showByteProgress && _clock?.HasProgressDisplay == true &&
             totalBytes >= 64L * MIB && totalBytes <= (long)int.MaxValue * MIB)
         {
             _totalMiB = (int)((totalBytes + MIB - 1) / MIB);
@@ -70,7 +70,7 @@ public sealed class FileWorkProgress : IDisposable
         }
     }
 
-    private void RecordRead(long item, long bytes)
+    private void RecordBytes(long item, long bytes)
     {
         lock (_gate)
         {
@@ -105,10 +105,9 @@ public sealed class FileWorkProgress : IDisposable
             long bytes = _completedBytes;
             if (_totalMiB != 0)
             {
-                // Finish removes the in-flight count before adding a verified file. Reading
-                // the last byte alone must never mark an unverified or cancelled scan done.
-                foreach (long read in _active.Values)
-                    bytes += read;
+                // Only Finish can complete a file. Its bytes replace the in-flight count.
+                foreach (long processed in _active.Values)
+                    bytes += processed;
                 total = _totalMiB;
                 completed = _completed == _total ? total : (int)Math.Min(bytes / MIB, total - 1);
             }
@@ -126,6 +125,50 @@ public sealed class FileWorkProgress : IDisposable
     /// <inheritdoc />
     public void Dispose() => _activity?.Dispose();
 
+    // Exact copies, bundle writers and the transaction checksum all use seekable files.
+    // Track the furthest offset so a UnityFS header rewrite does not count twice.
+    // The caller owns and closes the underlying file.
+    private sealed class MeasuredFile(Stream file, WorkItem item) : Stream
+    {
+        private long _sinceSample;
+
+        public override bool CanRead => file.CanRead;
+        public override bool CanWrite => file.CanWrite;
+        public override bool CanSeek => file.CanSeek;
+        public override long Length => file.Length;
+        public override long Position { get => file.Position; set => file.Position = value; }
+        public override long Seek(long offset, SeekOrigin origin) => file.Seek(offset, origin);
+        public override void SetLength(long value) => file.SetLength(value);
+        public override void Flush() => file.Flush();
+
+        public override int Read(byte[] buffer, int offset, int count) => Record(file.Read(buffer, offset, count));
+        public override int Read(Span<byte> buffer) => Record(file.Read(buffer));
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            file.Write(buffer, offset, count);
+            Record(count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            file.Write(buffer);
+            Record(buffer.Length);
+        }
+
+        // HashData can issue small reads. Only take the progress lock once per MiB.
+        private int Record(int count)
+        {
+            _sinceSample += count;
+            if (_sinceSample >= MIB)
+            {
+                _sinceSample %= MIB;
+                item.ReportBytes(file.Position);
+            }
+            return count;
+        }
+    }
+
     /// <summary>Tracks one item without publishing a per-item log line.</summary>
     public readonly struct WorkItem : IDisposable
     {
@@ -136,11 +179,14 @@ public sealed class FileWorkProgress : IDisposable
 
         internal bool ReportsBytes => _owner?._totalMiB > 0;
 
-        /// <summary>Record the absolute number of bytes read from this file without publishing a log line.</summary>
+        internal Stream TrackFile(Stream file, long length) =>
+            ReportsBytes && length >= MIB ? new MeasuredFile(file, this) : file;
+
+        /// <summary>Record an absolute file offset without publishing a log line.</summary>
         internal void ReportBytes(long bytes)
         {
             if (ReportsBytes)
-                _owner!.RecordRead(_item, bytes);
+                _owner!.RecordBytes(_item, bytes);
         }
 
         /// <summary>Count this item once.</summary>

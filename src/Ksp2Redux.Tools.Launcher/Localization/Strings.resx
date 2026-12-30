@@ -2126,6 +2126,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Verifying the staged game files</value>
     <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
   </data>
+  <data name="Install.Progress.VerifyingStockBackup" xml:space="preserve">
+    <value>Verifying the original game backup</value>
+    <comment>Title of an install progress phase while checking the saved ZIP checksum.</comment>
+  </data>
   <data name="Install.Progress.VerifyingStockZipEntries" xml:space="preserve">
     <value>Verifying stock ZIP entries</value>
     <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>

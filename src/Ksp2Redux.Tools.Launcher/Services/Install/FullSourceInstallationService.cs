@@ -1119,8 +1119,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         try
         {
             _engine.ValidateControlledPath(archive.Path);
-            StockBaselineFile actual = ObserveFile(archive.Path, archive.Path, ct);
-            bool matched = actual.Length == archive.Length && actual.Sha256 == archive.Sha256;
+            bool matched = BackupMatches(archive with { UnixMode = null }, ct);
             _lastArchiveChecks[catalog.InstallationId] = (archive, matched);
             if (!matched)
                 throw new InvalidDataException("The immutable original stock archive bytes changed.");
@@ -1345,21 +1344,21 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             }
         }
         VisitManifestFiles(manifest, phase ?? new InstallProgressMessage("Verifying files on disk", "Install.Progress.VerifyDiskFiles"),
-            ct, VerifyFile);
+            ct, VerifyFile, showByteProgress: true);
 
-        void VerifyFile(int index, InstallTransactionEngine.StablePathListings? listings)
+        void VerifyFile(int index, InstallTransactionEngine.StablePathListings? listings, FileWorkProgress.WorkItem item)
         {
             StockBaselineFile file = manifest.Files[index];
             string path = At(root, file.Path);
             if (publicationPins?.Includes(path) == true)
             {
-                _engine.VerifyAndHold(publicationPins, path, file, listings, ct, directPublication: true);
+                _engine.VerifyAndHold(publicationPins, path, file, listings, ct, directPublication: true, item: item);
                 return;
             }
             StockBaselineFile actual;
             try
             {
-                actual = ObserveFile(path, file.Path, ct, file.UnixMode, listings);
+                actual = ObserveFile(path, file.Path, ct, file.UnixMode, listings, item);
             }
             catch (IOException cause) when (managedInstall && cause is (FileNotFoundException or DirectoryNotFoundException))
             {
@@ -1584,7 +1583,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private StockBaselineFile ObserveFile(string path, string relative, CancellationToken ct, int? expectedUnixMode = null,
-        InstallTransactionEngine.StablePathListings? listings = null)
+        InstallTransactionEngine.StablePathListings? listings = null, FileWorkProgress.WorkItem item = default)
     {
         if (listings is null)
             _engine.ValidateControlledPath(path);
@@ -1604,6 +1603,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 if (length > 130L * 1024 * 1024 * 1024)
                     throw new InvalidDataException("Observed bytes exceed the operation budget.");
                 hash.AppendData(buffer, 0, read);
+                item.ReportBytes(length);
             }
         }
         finally
@@ -1615,10 +1615,11 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private void VisitManifestFiles(StockBaselineManifest manifest, InstallProgressMessage phase, CancellationToken ct,
-        Action<int, InstallTransactionEngine.StablePathListings?> visit)
+        Action<int, InstallTransactionEngine.StablePathListings?, FileWorkProgress.WorkItem> visit, bool showByteProgress = false)
     {
         var listings = _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
-        using var files = new FileWorkProgress(phase, manifest.Files.Count);
+        using var files = new FileWorkProgress(phase, manifest.Files.Count, showByteProgress ? manifest.TotalBytes : 0,
+            showByteProgress: showByteProgress);
         if (listings is null || manifest.Files.Count < 64)
         {
             for (int index = 0; index < manifest.Files.Count; index++)
@@ -1640,8 +1641,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         {
             ct.ThrowIfCancellationRequested();
             using var item = files.BeginFile();
-            visit(index, listings);
-            item.Complete();
+            visit(index, listings, item);
+            item.Complete(manifest.Files[index].Length);
         }
     }
 
@@ -1660,7 +1661,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
         var observed = new StockBaselineFile?[owned.Files.Count];
         VisitManifestFiles(owned, new InstallProgressMessage("Checking the existing installation", "Install.Progress.VerifyExistingInstallation"),
-            ct, (index, listings) =>
+            ct, (index, listings, _) =>
             {
                 StockBaselineFile file = owned.Files[index];
                 string path = At(root, file.Path);

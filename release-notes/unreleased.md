@@ -5,7 +5,7 @@
 * Asks before the first switch to Omni. The prompt explains the backup choice, how to switch back and how much space you need on each drive.
 * Includes the install type, backup status and availability of the original game folder in copied diagnostics. Reports the current selection and the last update attempt separately.
 * Explains whether the launcher is applying a direct Omni update, combining several updates or rebuilding from original files.
-* Shows progress within large files while verifying the game, and counts files while preparing a rollback.
+* Shows progress within large files while rebuilding and verifying the game, and counts files while preparing a rollback.
 * Keeps embedded styles out of Community article previews.
 * Recognizes installed Stable builds from 0.2.7.0 through 0.2.8.2 and warns before downgrading between them. Home now shows the published version for these builds.
 * Shows both versions when a CLI update would downgrade a non-Omni install and explains how to choose the older build.

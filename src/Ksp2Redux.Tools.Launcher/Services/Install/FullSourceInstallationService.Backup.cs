@@ -1,4 +1,5 @@
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
 using System.Collections.Concurrent;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
@@ -90,9 +91,20 @@ public partial class FullSourceInstallationService
 
     private void RequireBackupPin(StockBaselineFile expected, CancellationToken ct)
     {
-        StockBaselineFile actual = ObserveFile(expected.Path, expected.Path, ct);
-        if (actual != expected)
+        if (!BackupMatches(expected, ct))
             throw new InvalidDataException("Backup bytes differ from their independently saved archive pin. All evidence retained.");
+    }
+
+    private bool BackupMatches(StockBaselineFile expected, CancellationToken ct)
+    {
+        var phase = new InstallProgressMessage("Verifying the original game backup", "Install.Progress.VerifyingStockBackup");
+        using var verification = new FileWorkProgress(phase, 1, expected.Length, showByteProgress: true);
+        using var item = verification.BeginFile();
+        StockBaselineFile actual = ObserveFile(expected.Path, expected.Path, ct, item: item);
+        if (actual != expected)
+            return false;
+        item.Complete(actual.Length);
+        return true;
     }
 
     private void ValidateRecoveryInputPaths(Ksp2InstallEntry entry, StockBaselineManifest stock)

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Ksp2Redux.Tools.Common.Services;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
@@ -7,6 +8,68 @@ public class InstallProgressClockTest
     private const int MIB = 1024 * 1024;
 
     [Test]
+    public void VerificationSamplesPartialReadsAndLeavesTheChecksumUnchanged()
+    {
+        var time = new ManualTime();
+        var samples = new List<InstallPhaseProgress>();
+        using var clock = new InstallProgressClock(_ => { }, samples.Add, time);
+        using var context = clock.Enter();
+        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 2, 64 * MIB, showByteProgress: true);
+        using var item = files.BeginFile();
+        byte[] content = new byte[3 * MIB];
+        new Random(7).NextBytes(content);
+        using var file = new MemoryStream(content, writable: false);
+        Stream input = item.TrackFile(file, content.Length);
+        byte[] chunk = new byte[4096];
+        for (int i = 0; i < MIB / chunk.Length; i++)
+            input.ReadExactly(chunk);
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples[^1].Completed, Is.EqualTo(1));
+        input.Position = 0;
+        Assert.That(SHA256.HashData(input), Is.EqualTo(SHA256.HashData(content)));
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples[^1].Completed, Is.EqualTo(3));
+        item.Complete(content.Length);
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples[^1].Completed, Is.EqualTo(3));
+    }
+
+    [Test]
+    public void StagedWritesAdvanceWithinOneFileAndExcludeHeaderRewrites()
+    {
+        var time = new ManualTime();
+        var events = new List<string>();
+        var samples = new List<InstallPhaseProgress>();
+        using var clock = new InstallProgressClock(events.Add, samples.Add, time);
+        using var context = clock.Enter();
+        using var files = new FileWorkProgress(new InstallProgressMessage("Building"), 2, 64 * MIB, showByteProgress: true);
+        files.BeginFile().Complete(60 * MIB);
+        using var item = files.BeginFile();
+        using var file = new MemoryStream(4 * MIB);
+        Stream output = item.TrackFile(file, 4 * MIB);
+        byte[] block = new byte[MIB];
+        output.Write(block, 0, block.Length);
+        time.AdvanceMilliseconds(330);
+        output.Write(block.AsSpan());
+        time.AdvanceMilliseconds(330);
+        output.Seek(0, SeekOrigin.Begin);
+        output.Write("UnityFS"u8);
+        output.Write(block, 7, MIB - 7);
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples.Select(p => p.Completed), Is.EqualTo(new[] { 0, 61, 62, 62 }));
+        Assert.That(file.GetBuffer()[..7], Is.EqualTo("UnityFS"u8.ToArray()));
+        output.Position = 2 * MIB;
+        output.Write(block.AsSpan());
+        output.Write(block.AsSpan());
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples[^1].Completed, Is.EqualTo(63));
+        Assert.That(events, Has.Count.EqualTo(1));
+        item.Complete(4 * MIB);
+        Assert.That(samples[^1].Completed, Is.EqualTo(64));
+        Assert.That(events, Has.Count.EqualTo(2));
+    }
+
+    [Test]
     public void LargeScanSamplesInFlightBytesOnceAcrossWorkersAndWaitsForVerification()
     {
         var events = new List<string>();
@@ -14,7 +77,7 @@ public class InstallProgressClockTest
         var time = new ManualTime();
         using var clock = new InstallProgressClock(events.Add, samples.Add, time);
         using var context = clock.Enter();
-        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 2, 128 * MIB, showReadProgress: true);
+        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 2, 128 * MIB, showByteProgress: true);
         using var first = files.BeginFile();
         using var second = files.BeginFile();
         first.ReportBytes(16 * MIB);
@@ -45,13 +108,13 @@ public class InstallProgressClockTest
     [TestCase(0, true)]
     [TestCase(64 * MIB - 1, true)]
     [TestCase(128 * MIB, false)]
-    public void OrdinaryScansKeepFileUnits(int totalBytes, bool showReadProgress)
+    public void OrdinaryScansKeepFileUnits(int totalBytes, bool showByteProgress)
     {
         var samples = new List<InstallPhaseProgress>();
         var time = new ManualTime();
         using var clock = new InstallProgressClock(_ => { }, samples.Add, time);
         using var context = clock.Enter();
-        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 2, totalBytes, showReadProgress: showReadProgress);
+        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 2, totalBytes, showByteProgress: showByteProgress);
         using var item = files.BeginFile();
         Assert.That(item.ReportsBytes, Is.False);
         item.ReportBytes(10 * MIB);
@@ -68,7 +131,7 @@ public class InstallProgressClockTest
         var events = new List<string>();
         using var clock = new InstallProgressClock(events.Add);
         using var context = clock.Enter();
-        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 1, 64 * MIB, showReadProgress: true);
+        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 1, 64 * MIB, showByteProgress: true);
         using var item = files.BeginFile();
         Assert.That(item.ReportsBytes, Is.False);
         item.Complete(64 * MIB);

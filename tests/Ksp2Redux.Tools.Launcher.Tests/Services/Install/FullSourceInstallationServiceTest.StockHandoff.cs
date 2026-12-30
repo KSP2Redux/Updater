@@ -1446,6 +1446,29 @@ public partial class FullSourceInstallationServiceTest
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, userFile)), Is.EqualTo(USER_BYTES));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task BackupProgress_OnlyFinishesWhenTheChecksumMatches(bool damaged)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        if (damaged)
+        {
+            byte[] bytes = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+            bytes[^1] ^= 1;
+            fixture.Fs.File.WriteAllBytes(fixture.Archive, bytes);
+        }
+
+        var samples = new List<InstallPhaseProgress>();
+        using var clock = new InstallProgressClock(_ => { }, samples.Add, new InstallProgressClockTest.ManualTime());
+        using var context = clock.Enter();
+        var status = fixture.Service().Reconcile(fixture.Entry.Id);
+        Assert.That(status!.ArchiveFailure is not null, Is.EqualTo(damaged));
+        var checks = samples.Where(sample => sample.Caption.StartsWith("Verifying the original game backup", StringComparison.Ordinal));
+        Assert.That(checks.Any(sample => sample.Completed == 0), Is.True);
+        Assert.That(checks.Any(sample => sample.Completed == sample.Total), Is.EqualTo(!damaged));
+    }
+
     [Test]
     public async Task Diagnostics_DistinguishAnInactiveArchiveFromTheCurrentStockBackup()
     {
