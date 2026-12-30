@@ -150,7 +150,9 @@ publish commands, for example `-p:Version=0.6.5.4-preview.9`. Use the same versi
 in the macOS package workflow. The SDK adds the commit to the informational
 version. For a source archive without Git metadata, also pass
 `-p:SourceRevisionId=<full commit hash>`. Keep the shared version in
-`Directory.Build.props` unchanged until the next stable release.
+`Directory.Build.props` unchanged until the next stable release. The automatic
+updater compares numeric versions only. To reach users of the 0.6.5.4 previews,
+the next stable launcher must be 0.6.5.5 or newer.
 
 Each channel has one release feed that lists every build it offers, legacy patches and
 Omni builds together. The public feeds are `manifest-beta.json` and `manifest-stable.json`
