@@ -4,6 +4,77 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public class InstallProgressClockTest
 {
+    private const int MIB = 1024 * 1024;
+
+    [Test]
+    public void LargeScanSamplesInFlightBytesOnceAcrossWorkersAndWaitsForVerification()
+    {
+        var events = new List<string>();
+        var samples = new List<InstallPhaseProgress>();
+        var time = new ManualTime();
+        using var clock = new InstallProgressClock(events.Add, samples.Add, time);
+        using var context = clock.Enter();
+        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 2, 128 * MIB, showReadProgress: true);
+        using var first = files.BeginFile();
+        using var second = files.BeginFile();
+        first.ReportBytes(16 * MIB);
+        second.ReportBytes(48 * MIB);
+        Assert.That(samples, Has.Count.EqualTo(1));
+        time.AdvanceMilliseconds(30_030);
+        Assert.That(samples[^1].Caption, Is.EqualTo("Checking (64/128 MiB)"));
+        Assert.That(samples[^1].Remaining, Is.EqualTo(TimeSpan.FromSeconds(30)));
+        Assert.That(samples[^1].IsStalled, Is.True);
+        second.ReportBytes(49 * MIB);
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples[^1].Completed, Is.EqualTo(65));
+        Assert.That(samples[^1].IsStalled, Is.False);
+        first.Complete(16 * MIB);
+        first.ReportBytes(17 * MIB);
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples[^1].Completed, Is.EqualTo(65));
+        second.ReportBytes(112 * MIB);
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples[^1].Completed, Is.EqualTo(127));
+        Assert.That(samples[^1].Remaining, Is.Null);
+        Assert.That(events, Is.EqualTo(new[] { "Checking..." }));
+        second.Complete(112 * MIB);
+        Assert.That(samples[^1].Caption, Is.EqualTo("Checking (128/128 MiB)"));
+        Assert.That(events, Is.EqualTo(new[] { "Checking...", "Finished checking." }));
+    }
+
+    [TestCase(0, true)]
+    [TestCase(64 * MIB - 1, true)]
+    [TestCase(128 * MIB, false)]
+    public void OrdinaryScansKeepFileUnits(int totalBytes, bool showReadProgress)
+    {
+        var samples = new List<InstallPhaseProgress>();
+        var time = new ManualTime();
+        using var clock = new InstallProgressClock(_ => { }, samples.Add, time);
+        using var context = clock.Enter();
+        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 2, totalBytes, showReadProgress: showReadProgress);
+        using var item = files.BeginFile();
+        Assert.That(item.ReportsBytes, Is.False);
+        item.ReportBytes(10 * MIB);
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples[^1].Caption, Is.EqualTo("Checking (0/2 files)"));
+        item.Complete(10 * MIB);
+        time.AdvanceMilliseconds(330);
+        Assert.That(samples[^1].Caption, Is.EqualTo("Checking (1/2 files)"));
+    }
+
+    [Test]
+    public void LogOnlyVerificationSkipsReadTracking()
+    {
+        var events = new List<string>();
+        using var clock = new InstallProgressClock(events.Add);
+        using var context = clock.Enter();
+        using var files = new FileWorkProgress(new InstallProgressMessage("Checking"), 1, 64 * MIB, showReadProgress: true);
+        using var item = files.BeginFile();
+        Assert.That(item.ReportsBytes, Is.False);
+        item.Complete(64 * MIB);
+        Assert.That(events, Is.EqualTo(new[] { "Checking...", "Finished checking." }));
+    }
+
     [Test]
     public void BarSamplesEvery330MillisecondsAndFinishesImmediatelyWithoutLoggingCounts()
     {

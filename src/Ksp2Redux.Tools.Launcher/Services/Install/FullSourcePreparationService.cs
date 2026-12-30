@@ -1,4 +1,5 @@
 using Ksp2Redux.Tools.BundleConversion.Bundles;
+using System.Buffers;
 using System.Collections.Frozen;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
@@ -468,7 +469,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 var owned = current?.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
                 var paths = new HashSet<string>(StringComparer.Ordinal);
                 var files = (linuxTarget ?? StockBaselineManifest.FromJson(descriptor.TargetManifest)).Files;
-                await CheckFilesAsync(files, files.Count, ct, async (file, listings, token) =>
+                await CheckFilesAsync(files, files.Count, ct, async (file, listings, _, token) =>
                 {
                     // Compare verified contracts without rereading owned files. Retained unowned
                     // files are absent from the ownership contract and need a live comparison.
@@ -1688,19 +1689,20 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         if (!TreeDirectoriesMatch(root, manifest, ct, externalStock, mismatchPath))
             return false;
 
-        return await CheckFilesAsync(remaining, count, ct, (file, listings, token) =>
-            MatchesAsync(At(root, file.Path), file, token, listings, externalStock, pins), mismatchPath, bytes);
+        return await CheckFilesAsync(remaining, count, ct, (file, listings, item, token) =>
+            MatchesAsync(At(root, file.Path), file, token, listings, externalStock, pins, item), mismatchPath, bytes);
     }
 
     // A check can stop on the first failure (stock or installed generation) or visit
     // every path to collect the files that Repair can keep. No files change in this pass.
     private async Task<bool> CheckFilesAsync(IEnumerable<StockBaselineFile> candidates, int count, CancellationToken ct,
-        Func<StockBaselineFile, InstallTransactionEngine.StablePathListings?, CancellationToken, Task<bool>> check,
+        Func<StockBaselineFile, InstallTransactionEngine.StablePathListings?, FileWorkProgress.WorkItem, CancellationToken, Task<bool>> check,
         Action<string>? mismatchPath = null, long totalBytes = 0)
     {
         // A full scan already knows the byte total. Retention can skip reads, so it only reports files.
         using var files = new FileWorkProgress(
-            new InstallProgressMessage("Verifying local game files", "Install.Progress.VerifyingLocalGameFiles"), count, totalBytes);
+            new InstallProgressMessage("Verifying local game files", "Install.Progress.VerifyingLocalGameFiles"), count,
+            totalBytes, showReadProgress: true);
         if (_fs is RealFileSystem && count >= 64)
         {
             int mismatch = 0;
@@ -1714,7 +1716,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 if (Volatile.Read(ref mismatch) != 0)
                     return;
                 using var item = files.BeginFile();
-                if (!await check(file, listings, token))
+                if (!await check(file, listings, item, token))
                 {
                     if (Interlocked.Exchange(ref mismatch, 1) == 0)
                         mismatchPath?.Invoke(file.Path);
@@ -1729,7 +1731,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             ct.ThrowIfCancellationRequested();
             using var item = files.BeginFile();
-            if (!await check(file, null, ct))
+            if (!await check(file, null, item, ct))
             {
                 mismatchPath?.Invoke(file.Path);
                 return false;
@@ -1762,21 +1764,49 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private async Task<bool> MatchesAsync(string path, StockBaselineFile expected, CancellationToken ct,
         InstallTransactionEngine.StablePathListings? listings = null, bool externalStock = false,
-        InstallTransactionEngine.ReadPins? pins = null)
+        InstallTransactionEngine.ReadPins? pins = null, FileWorkProgress.WorkItem item = default)
     {
         ct.ThrowIfCancellationRequested();
         if (pins?.Includes(path) == true)
-            return _paths.VerifyAndHold(pins, path, expected, listings, ct, allowMismatch: true);
+            return _paths.VerifyAndHold(pins, path, expected, listings, ct, allowMismatch: true, item: item);
         if (listings is null)
             _paths.ValidateControlledPath(path);
         else
             _paths.ValidateStableControlledPath(path, listings);
         if (!_fs.File.Exists(path) || _fs.FileInfo.New(path).Length != expected.Length)
             return false;
-        int bufferSize = (int)Math.Clamp(expected.Length, 4096, 1024 * 1024);
+        bool measure = item.ReportsBytes && expected.Length >= 1024 * 1024;
+        int bufferSize = measure ? 1 : (int)Math.Clamp(expected.Length, 4096, 1024 * 1024);
         await using var input = _fs.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize, true);
-        return Convert.ToHexString(await SHA256.HashDataAsync(input, ct)).Equals(expected.Sha256, StringComparison.OrdinalIgnoreCase) &&
+        byte[] hash = measure ? await HashWithProgressAsync(input, item, ct) : await SHA256.HashDataAsync(input, ct);
+        return Convert.ToHexString(hash).Equals(expected.Sha256, StringComparison.OrdinalIgnoreCase) &&
             (expected.UnixMode is null || StockArchive.UnixPermissionsMatch(_fs, path, expected.UnixMode.Value, externalStock));
+    }
+
+    // Reuse the verification read for the progress bar, with a single pooled buffer instead
+    // of a second buffering layer on the file stream. Only the clock publishes samples.
+    internal static async Task<byte[]> HashWithProgressAsync(Stream input, FileWorkProgress.WorkItem item, CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
+        try
+        {
+            long processed = 0;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                int read = await input.ReadAsync(buffer.AsMemory(), ct);
+                if (read == 0)
+                    return hash.GetHashAndReset();
+                hash.AppendData(buffer, 0, read);
+                processed += read;
+                item.ReportBytes(processed);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private async Task CopyFileAsync(string source, string destination, StockBaselineFile expected, CancellationToken ct)

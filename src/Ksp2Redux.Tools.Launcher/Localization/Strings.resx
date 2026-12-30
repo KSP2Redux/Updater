@@ -2102,6 +2102,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>updates</value>
     <comment>Unit after a progress count of updates being combined.</comment>
   </data>
+  <data name="Install.Progress.Units.Mebibytes" xml:space="preserve">
+    <value>MiB</value>
+    <comment>Unit after the checked size and total size of a large file scan, in mebibytes (1,048,576 bytes).</comment>
+  </data>
   <data name="Install.Progress.Units.Packs" xml:space="preserve">
     <value>packs</value>
     <comment>Unit label after the completed and total counts in an install progress phase.</comment>

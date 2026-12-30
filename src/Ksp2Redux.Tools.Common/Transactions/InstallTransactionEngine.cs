@@ -1165,7 +1165,8 @@ public partial class InstallTransactionEngine
         }
     }
 
-    private void VerifyStream(Stream input, Stream? output, StockBaselineFile file, CancellationToken ct, string name = "verify")
+    private void VerifyStream(Stream input, Stream? output, StockBaselineFile file, CancellationToken ct, string name = "verify",
+        FileWorkProgress.WorkItem item = default)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(BUFFER_BYTES);
@@ -1182,6 +1183,7 @@ public partial class InstallTransactionEngine
                 if (output is not null)
                     Mutate($"{name}:write", () => output.Write(buffer, 0, read));
                 remaining -= read;
+                item.ReportBytes(file.Length - remaining);
             }
             if (input.ReadByte() != -1 || Convert.ToHexString(hash.GetHashAndReset()) != file.Sha256)
                 throw new InvalidDataException($"Unexpected bytes at '{file.Path}'.");

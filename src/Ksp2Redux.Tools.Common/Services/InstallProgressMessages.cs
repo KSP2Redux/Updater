@@ -49,6 +49,7 @@ internal static class InstallProgressMessages
     internal static readonly InstallProgressMessage CheckingInstalledGameFiles = Register("Install.Progress.CheckingInstalledGameFiles", "Checking the installed game files...");
 
     internal static readonly InstallProgressMessage Files = Register("Install.Progress.Units.Files", "files");
+    internal static readonly InstallProgressMessage Mebibytes = Register("Install.Progress.Units.Mebibytes", "MiB");
     internal static readonly InstallProgressMessage Entries = Register("Install.Progress.Units.Entries", "entries");
     internal static readonly InstallProgressMessage Paths = Register("Install.Progress.Units.Paths", "paths");
     internal static readonly InstallProgressMessage Packs = Register("Install.Progress.Units.Packs", "packs");
