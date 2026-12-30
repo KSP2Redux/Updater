@@ -41,11 +41,11 @@ public class ExecutingAssemblyService : IAssemblyService
 #pragma warning restore RS0030
 
     // Version comparisons use the numeric assembly version. Only the informational version distinguishes previews.
-    internal static string DisplayVersion(IAssemblyService assembly, bool compact = false)
+    internal static string DisplayVersion(IAssemblyService assembly, bool compact = false, string fallback = "?")
     {
         string? stamp = assembly.GetInformationalVersion();
         if (string.IsNullOrWhiteSpace(stamp))
-            return assembly.GetVersion()?.ToString() ?? "?";
+            return assembly.GetVersion()?.ToString() ?? fallback;
 
         string[] parts = stamp.Split('+', 2);
         string label = parts[0].Replace("-preview.", " Preview ", StringComparison.Ordinal);

@@ -119,7 +119,8 @@ public partial class App(IServiceProvider? serviceProvider = null) : Application
     {
         if (_serviceProvider is null) return;
         var localization = _serviceProvider.GetRequiredService<ILocalizationService>();
-        string version = ExecutingAssemblyService.DisplayVersion(_serviceProvider.GetRequiredService<IAssemblyService>(), compact: true);
+        string version = ExecutingAssemblyService.DisplayVersion(_serviceProvider.GetRequiredService<IAssemblyService>(),
+            compact: true, fallback: localization["App.About.UnknownVersion"]);
         await _serviceProvider.GetRequiredService<IMessageBoxService>().ShowMessageBoxAsOwnedAsync(
             localization["App.About.Title"],
             localization.Format("App.About.Message", version));
