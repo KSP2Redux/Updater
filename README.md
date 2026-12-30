@@ -130,6 +130,12 @@ newer saves and mods, so keep a separate copy of saves you want to use again.
 If installation stops after restoring the original game, fix the reported problem
 and choose the desired release again.
 
+When you switch back to a legacy build, the launcher can move the Omni stock
+backup outside the game folder for reuse. A later Omni install with backups off
+can still have that separate archive on disk. Settings diagnostics and
+`redux-launcher-cli doctor --offline` distinguish it from an active backup.
+Leave recovery files in place while a restore is pending.
+
 If a legacy restore was interrupted while the game executable was missing, keep
 `uninstall.zip` and `UninstallTemp` in place. Select that profile and use **Uninstall
 Redux** in Settings or `redux-launcher-cli uninstall`. The launcher verifies the

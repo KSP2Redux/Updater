@@ -1356,6 +1356,8 @@ public partial class FullSourceInstallationServiceTest
 
         var restarted = fixture.Service();
         var state = new InstallationStateService(fixture.Fs, new ZipFileService(fixture.Fs), restarted);
+        Assert.That(restarted.DescribeStockBackup(fixture.Entry.Id), Is.EqualTo("pending recovery"),
+            "The archive moved before the interruption. Reporting it missing would send the user looking for a replacement.");
         Assert.Throws<IOException>(() => state.EnsureLegacyMutationAllowed(fixture.Install));
         using (state.AcquireLaunchLease(fixture.Install)) { }
         Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
@@ -1442,6 +1444,26 @@ public partial class FullSourceInstallationServiceTest
             Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, releaseFile)), Is.False);
         }
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, userFile)), Is.EqualTo(USER_BYTES));
+    }
+
+    [Test]
+    public async Task Diagnostics_DistinguishAnInactiveArchiveFromTheCurrentStockBackup()
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+        string archive = fixture.Fs.Directory.EnumerateFiles(fixture.Root, "*-released-stock.zip", SearchOption.AllDirectories).Single();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+
+        var service = fixture.Service();
+        var before = LiveUseSnapshot(fixture);
+        Assert.That(service.DescribeStockBackup(fixture.Entry.Id),
+            Is.EqualTo("not kept for this install (separate archive found, contents unchecked)"));
+        Assert.That(LiveUseSnapshot(fixture), Is.EquivalentTo(before));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        fixture.Fs.File.Move(archive, archive + ".parked");
+        Assert.That(service.DescribeStockBackup(fixture.Entry.Id), Is.EqualTo("not kept"));
     }
 
     [Test]

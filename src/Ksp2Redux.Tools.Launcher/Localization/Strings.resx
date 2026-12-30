@@ -2281,7 +2281,7 @@ Back up your saves separately. Continue?</value>
     <comment>Shown before the first Omni installation if the profile keeps a stock backup.</comment>
   </data>
   <data name="Install.FirstConversion.WithoutBackup" xml:space="preserve">
-    <value>The launcher won't keep a backup of the original game. To restore KSP2 or return to an older Stable or Snapshot build, you'll need a clean copy of KSP2 from the same store.</value>
+    <value>The launcher won't keep a backup in this game folder. To restore KSP2 or return to an older Stable or Snapshot build, you'll need a clean copy of KSP2 from the same store.</value>
     <comment>Shown before the first Omni installation if the profile will not keep a stock backup.</comment>
   </data>
   <data name="Install.FirstConversion.EnableBackup" xml:space="preserve">

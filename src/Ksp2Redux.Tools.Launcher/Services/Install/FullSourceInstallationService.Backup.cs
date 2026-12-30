@@ -17,10 +17,20 @@ public partial class FullSourceInstallationService
         var entry = Entry(installationId);
         var catalog = ReadCatalog(entry, persistMigration: false);
         if (catalog is null) return "unknown";
-        if (catalog.Pending is not null || catalog.BackupToRemove is not null) return "pending recovery";
+        if (catalog.Pending is not null || catalog.BackupToRemove is not null || IsCommittedStockHandoff(catalog))
+            return "pending recovery";
         string path = At(Root(entry), "uninstall.zip");
         _engine.ValidateControlledPath(path);
-        if (!Exists(path)) return catalog.BackupOmitted ? "not kept" : "missing";
+        if (!Exists(path))
+        {
+            if (!catalog.BackupOmitted) return "missing";
+            // A previous switch to a legacy build can leave an inactive archive beside the game.
+            string retained = ReleasedStockArchivePath(entry, catalog.Stock);
+            _engine.ValidateControlledPath(retained);
+            return _fs.File.Exists(retained)
+                ? "not kept for this install (separate archive found, contents unchecked)"
+                : "not kept";
+        }
         if (catalog.Archive is not { } archive) return "invalid (unrecorded archive)";
         if (_fs.FileInfo.New(path).Length != archive.Length) return "invalid (size mismatch)";
         if (_lastArchiveChecks.TryGetValue(installationId, out var check) && check.Pin == archive)
