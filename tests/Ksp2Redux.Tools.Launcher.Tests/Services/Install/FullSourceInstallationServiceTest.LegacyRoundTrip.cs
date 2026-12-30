@@ -2,6 +2,7 @@ using System.IO.Abstractions;
 using System.IO.Compression;
 using System.Text;
 using Ksp2Redux.Tools.BundleConversion;
+using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.Restoration;
@@ -528,7 +529,9 @@ public partial class FullSourceInstallationServiceTest
             byte[] damaged = v3Archive.ToArray();
             damaged[damaged.Length / 2] ^= 1;
             fs.File.WriteAllBytes(fixture.Archive, damaged);
-            await Assert.ThrowsAsync<IOException>(() => ApplyAsync(fromOmni));
+            var corrupt = await Assert.ThrowsAsync<IOException>(() => ApplyAsync(fromOmni));
+            Assert.That(FullSourceInstallationService.HasRecoveryGuidance(corrupt!), Is.True);
+            Assert.That(InstallWorkflow.RecoveryMessage(corrupt!), Does.Contain("uninstall.zip").And.Contain("outside the game folder"));
             Assert.That(requestedPatches, Is.EqualTo(before), "A damaged backup must stop the download.");
             Assert.That(coordinator.DescribeStockBackup(fixture.Entry.Id), Does.Contain("last checksum failed"),
                 "A same-size corruption found during the attempted rollback must be reported.");

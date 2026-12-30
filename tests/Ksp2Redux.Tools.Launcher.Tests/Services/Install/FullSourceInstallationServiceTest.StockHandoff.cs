@@ -1268,6 +1268,65 @@ public partial class FullSourceInstallationServiceTest
         Preserved(fixture);
     }
 
+    [TestCase(false, false, false)]
+    [TestCase(true, false, false)]
+    [TestCase(false, true, false)]
+    [TestCase(true, true, false)]
+    [TestCase(false, false, true)]
+    [TestCase(true, true, true)]
+    public async Task StockHandoff_RetryChecksRestoredBytesBeforeAndAfterDownloading(bool moved, bool damageArchive,
+        bool duringDownload)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        var interrupted = fixture.Service((operation, after) =>
+        {
+            if (operation == "release-stock-backup" && after == moved)
+                throw new IOException("Interrupted while releasing the original backup.");
+        });
+        await Assert.ThrowsAsync<IOException>(() =>
+            interrupted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        var fs = fixture.Fs;
+        string archive = moved ? fs.Directory.EnumerateFiles(fixture.Root, "*-released-stock.zip", SearchOption.AllDirectories).Single()
+            : fixture.Archive;
+        string path = damageArchive ? archive : fixture.Entry.ExePath;
+        byte[] changed = fs.File.ReadAllBytes(path);
+        changed[^1] ^= 1;
+        if (!duringDownload)
+            fs.File.WriteAllBytes(path, changed);
+
+        bool downloaded = false;
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Service().UninstallToStockWithMessagesAsync(
+            fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install,
+            _ => throw new AssertionException("Patching started with damaged recovery data."), () =>
+            {
+                downloaded = true;
+                if (duringDownload)
+                    fs.File.WriteAllBytes(path, changed);
+                return Task.CompletedTask;
+            }));
+        Assert.That(downloaded, Is.EqualTo(duringDownload));
+        Assert.That(FullSourceInstallationService.HasRecoveryGuidance(error!), Is.True);
+        Assert.That(fs.File.ReadAllBytes(path), Is.EqualTo(changed));
+        Assert.That(fs.File.Exists(fixture.Head), Is.True);
+
+        changed[^1] ^= 1;
+        fs.File.WriteAllBytes(path, changed);
+        var retry = new List<string>();
+        await fixture.Service().UninstallToStockWithMessagesAsync(fixture.Entry.Id, _ => { }, CancellationToken.None,
+            fixture.Install, _ =>
+            {
+                retry.Add("patch");
+                return Task.CompletedTask;
+            }, () =>
+            {
+                retry.Add("download");
+                return Task.CompletedTask;
+            });
+        Assert.That(retry, Is.EqualTo(new[] { "download", "patch" }));
+        Assert.That(fs.File.Exists(fixture.Head), Is.False);
+    }
+
     [Test]
     public async Task Recover_InterruptedAfterMovingBackup_BlocksLegacyAndResumesFromVerifiedStock()
     {

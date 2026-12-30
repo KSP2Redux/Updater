@@ -2211,8 +2211,8 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Error after installation recovery when the backup of the original game could not be verified.</comment>
   </data>
   <data name="Install.Backup.RestoreRequiresVerified" xml:space="preserve">
-    <value>Original stock restoration requires a healthy verified backup.</value>
-    <comment>Error when restoring the original KSP2 game without a usable verified backup.</comment>
+    <value>The launcher couldn't verify uninstall.zip. Check that the file is accessible and try again. If the backup is damaged or belongs to another installation, move it outside the game folder and retry with a clean copy of KSP2 from the same store.</value>
+    <comment>Recovery guidance when the original game backup cannot be verified. Keep the file name uninstall.zip unchanged.</comment>
   </data>
   <data name="Install.Backup.TooManyBootSettings" xml:space="preserve">
     <value>The original boot.config in the backup has too many settings to restore.</value>
@@ -2355,6 +2355,10 @@ Back up your saves separately. Continue?</value>
   <data name="Install.Restore.BootSettingsFailed" xml:space="preserve">
     <value>Stock boot settings could not be restored. Retry Uninstall Redux to finish.</value>
     <comment>Error when restoring startup settings for the original KSP2 game. Uninstall Redux is the action name.</comment>
+  </data>
+  <data name="Install.Restore.HandoffBackup" xml:space="preserve">
+    <value>The launcher couldn't verify the backup while finishing the restore. Keep the game folder and recovery files. Check that the original backup is accessible, then retry. If this continues, share the launcher log with support.</value>
+    <comment>Recovery guidance after the original game has been restored but the launcher cannot safely finish moving or checking the backup.</comment>
   </data>
   <data name="Install.Restore.ModifiedFile" xml:space="preserve">
     <value>A file added by Redux has changed. Move it outside the game folder and retry Uninstall Redux. The file was preserved at {0}.</value>

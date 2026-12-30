@@ -689,9 +689,11 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         Catalog catalog = ReadCatalog(entry)!;
         bool hasBackup = Exists(_fs.Path.Combine(Root(entry), "uninstall.zip"));
         if (hasBackup && status.ArchiveFailure is { } archiveFailure)
-            throw Loc.Message("Install.Backup.RestoreRequiresVerified").ToException(message => new IOException(message, archiveFailure));
+            throw Loc.Message("Install.Backup.RestoreRequiresVerified").ToException(message =>
+                new IOException(message, archiveFailure) { Data = { [RECOVERY_GUIDANCE] = true } });
         if (hasBackup && catalog.Archive is null)
-            throw new InvalidDataException("The live backup has no matching stock archive record.");
+            throw Loc.Message("Install.Backup.RestoreRequiresVerified").ToException(message =>
+                new InvalidDataException(message) { Data = { [RECOVERY_GUIDANCE] = true } });
         StockBaselineManifest current = Manifest(catalog.Ownership);
         StockBaselineManifest stock = Manifest(catalog.Stock);
         StockBaselineManifest? restored = catalog.Release is not null || !hasBackup
