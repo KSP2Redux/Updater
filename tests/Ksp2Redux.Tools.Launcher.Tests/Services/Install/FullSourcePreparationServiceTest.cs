@@ -670,11 +670,13 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, prepared.SourceRoot, target);
     }
 
-    /// <summary>The install log distinguishes local preparation from pack downloads and reconstruction.</summary>
-    [Test]
-    public async Task FreshInstallReportsLocalPreparationBetweenManifestAndPacks()
+    /// <summary>Explain the backup choice before checking stock, then distinguish preparation from downloads and reconstruction.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task FreshInstallReportsBackupChoiceAndPreparationBeforePacks(bool keepBackup)
     {
         Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = keepBackup;
         var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
         fixture.ResponseOverride = (url, offset, _) =>
         {
@@ -688,7 +690,8 @@ public partial class FullSourcePreparationServiceTest
             CancellationToken.None, reportPreparation: message => events.Enqueue(message.English));
 
         string[] order = events.ToArray();
-        Assert.That(order[0], Is.EqualTo("Checking the original game files..."));
+        string notice = keepBackup ? "Install.FirstConversion.WithBackup" : "Install.FirstConversion.WithoutBackup";
+        int checking = Array.IndexOf(order, LocalizationService.Default.Message("Install.Preparation.CheckingStock").English);
         int manifest = Array.IndexOf(order, "release.json");
         int stock = Array.IndexOf(order, LocalizationService.Default.Message("Install.Preparation.PreparingStock").English);
         int fetching = Array.IndexOf(order, "Downloading only the packs you don’t have...");
@@ -697,7 +700,9 @@ public partial class FullSourcePreparationServiceTest
         Assert.Multiple(() =>
         {
             Assert.That(plan.UpdateRoute, Is.EqualTo(FullSourceUpdateRoute.Stock));
-            Assert.That(manifest, Is.GreaterThan(0));
+            Assert.That(order[0], Is.EqualTo(LocalizationService.Default.Message(notice).English));
+            Assert.That(checking, Is.GreaterThan(0));
+            Assert.That(manifest, Is.GreaterThan(checking));
             Assert.That(stock, Is.GreaterThan(manifest));
             Assert.That(fetching, Is.GreaterThan(stock));
             Assert.That(firstPack, Is.GreaterThan(fetching));
