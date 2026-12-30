@@ -52,7 +52,7 @@ public partial class FullSourcePreparationService
 
     // Before legacy restore we cannot know which stock contract will verify. Check the minimum
     // viable route now, then check the exact transaction after stock admission.
-    private void CheckLegacyUpgradeSpace(Guid id, FullSourceReleaseDescriptor descriptor, StockBaselineManifest? prepatch,
+    private (long InstallBytes, long CacheBytes) CheckLegacyUpgradeSpace(Guid id, FullSourceReleaseDescriptor descriptor, StockBaselineManifest? prepatch,
         ReleaseRecipeManifest recipe, long restoreGrowth, long legacyZipBytes, long rollbackBytes, bool cached, Action<LogMessage> log, CancellationToken ct)
     {
         var entry = Entry(id);
@@ -69,11 +69,12 @@ public partial class FullSourcePreparationService
             : prepatch.HasUnixMetadata ? prepatch.TotalBytes : PrepatchWorkingBytes(descriptor, prepatch, baselines);
         bool shared = SameVolume(stages, install);
         bool stageOnGameDrive = !shared && StageDirectory(stages, id) != stages;
+        long cacheBytes = 0;
         if (!shared)
         {
             long cachedStage = stageOnGameDrive ? 0 : target.TotalBytes;
-            DiskSpaceService.Check(_space, stages, checked(working + cachedStage + packs + PREPARATION_RESERVE_BYTES),
-                "Install.Disk.Download", log);
+            cacheBytes = checked(working + cachedStage + packs + PREPARATION_RESERVE_BYTES);
+            DiskSpaceService.Check(_space, stages, cacheBytes, "Install.Disk.Download", log);
         }
         // Extraction can reclaim the overlay immediately, but the ZIP remains until extraction succeeds.
         long peak = shared ? checked(working + EstimateSharedPeak(stages, install, target.TotalBytes, archive, packs, transaction))
@@ -81,6 +82,7 @@ public partial class FullSourcePreparationService
         long afterRestore = checked(restoreGrowth - legacyZipBytes + peak);
         long required = checked(rollbackBytes + Math.Max(0, Math.Max(restoreGrowth, afterRestore)));
         DiskSpaceService.Check(_space, install, required, "Install.Disk.Install", log);
+        return (required, cacheBytes);
 
         long RequiredPackBytes(StockBaselineManifest source) => EstimatePackCacheGrowth(
             ReleaseRecipePipeline.GetRequiredPackIndices(recipe, source).Select(index => recipe.Packs[index]), ct);
@@ -118,7 +120,8 @@ public partial class FullSourcePreparationService
     private static long EstimateGamePeak(long staged, long archive, long transaction, bool stageOnGameDrive) =>
         checked(staged + Math.Max(archive + transaction, stageOnGameDrive ? PREPARATION_RESERVE_BYTES : 0));
 
-    private bool CheckPreparationSpace(string cacheStages, string stages, StockBaselineManifest staged, StockBaselineManifest target,
+    private (bool CreateArchive, long InstallBytes, long CacheBytes) CheckPreparationSpace(
+        string cacheStages, string stages, StockBaselineManifest staged, StockBaselineManifest target,
         long cacheGrowth, FullSourceStockPreparation? stock, ManagedInstallBudget? installed,
         Action<LogMessage>? log, CancellationToken ct)
     {
@@ -129,7 +132,7 @@ public partial class FullSourcePreparationService
             DiskSpaceService.Check(_space, cacheStages, preparation, "Install.Disk.Download", log);
             if (stages != cacheStages)
                 DiskSpaceService.Check(_space, stages, checked(staged.TotalBytes + PREPARATION_RESERVE_BYTES), "Install.Disk.Install", log);
-            return false;
+            return (false, 0, preparation);
         }
 
         string install = InstallRoot(Entry(id));
@@ -159,14 +162,12 @@ public partial class FullSourcePreparationService
         {
             long peak = EstimateSharedPeak(stages, install, staged.TotalBytes, archive, cacheGrowth, transaction);
             DiskSpaceService.Check(_space, stages, peak, "Install.Disk.Install", log);
+            return (createArchive, peak, 0);
         }
-        else
-        {
-            DiskSpaceService.Check(_space, cacheStages, preparation, "Install.Disk.Download", log);
-            DiskSpaceService.Check(_space, install, EstimateGamePeak(staged.TotalBytes, archive, transaction, stages != cacheStages),
-                "Install.Disk.Install", log);
-        }
-        return createArchive;
+        long gamePeak = EstimateGamePeak(staged.TotalBytes, archive, transaction, stages != cacheStages);
+        DiskSpaceService.Check(_space, cacheStages, preparation, "Install.Disk.Download", log);
+        DiskSpaceService.Check(_space, install, gamePeak, "Install.Disk.Install", log);
+        return (createArchive, gamePeak, preparation);
     }
 
     private bool HasReleasedBackup(string storage) =>

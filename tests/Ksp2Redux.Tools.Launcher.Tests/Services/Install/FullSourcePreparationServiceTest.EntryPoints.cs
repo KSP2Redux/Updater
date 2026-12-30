@@ -400,6 +400,32 @@ public partial class FullSourcePreparationServiceTest
     }
 
     [AvaloniaTest]
+    [TestCase(false, ButtonResult.No)]
+    [TestCase(true, ButtonResult.Cancel)]
+    [TestCase(false, ButtonResult.Yes)]
+    [TestCase(true, ButtonResult.Yes)]
+    public async Task FirstOmniInstall_HomeExplainsRecoveryAndRespectsTheAnswer(bool keep, ButtonResult answer)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = keep;
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
+            ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(answer);
+        var home = await OpenHomeAsync(fixture, messages: messages.Object);
+        home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+        await home.UpdateRedux();
+
+        messages.Verify(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.Contains("Omni")),
+            It.Is<string>(text => text.Contains(VERSION) && text.Contains("game drive") && text.Contains("MiB") &&
+                text.Contains("saves") && text.Contains(keep ? "will keep" : "won't keep") && text.Contains("Settings") == !keep),
+            ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner), Times.Once);
+        bool installed = answer == ButtonResult.Yes;
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.EqualTo(installed));
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.EqualTo(installed && keep));
+        AssertTree(fixture.Fs, fixture.Install, installed ? fixture.Target : fixture.Stock);
+    }
+
+    [AvaloniaTest]
     [TestCase(true)]
     [TestCase(false)]
     public async Task PublicChannel_OfflineStartOrChangingProfilesKeepsTheInstalledBuild(bool offline)

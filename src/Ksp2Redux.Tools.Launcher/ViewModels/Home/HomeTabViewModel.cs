@@ -1234,6 +1234,24 @@ public partial class HomeTabViewModel : ViewModelBase
         }
     }
 
+    private async Task<bool> ConfirmConversionAsync(string version, InstallPlan.OmniConversion estimate, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        string gameSpace = DiskCapacity.Format(estimate.InstallBytes);
+        string space = estimate.CacheBytes > 0
+            ? _localization.Format("Install.FirstConversion.SeparateCache", gameSpace, DiskCapacity.Format(estimate.CacheBytes))
+            : _localization.Format("Install.FirstConversion.Space", gameSpace);
+        string recovery = estimate.KeepStockBackup
+            ? _localization["Install.FirstConversion.WithBackup"]
+            : _localization["Install.FirstConversion.WithoutBackup"] + "\n\n" +
+              _localization.Format("Install.FirstConversion.EnableBackup", _localization["Settings.StockBackup.Label"]);
+        var answer = await _messageBoxService.ShowMessageBoxAsOwnedAsync(
+            _localization["Install.FirstConversion.Title"],
+            _localization.Format("Install.FirstConversion.Message", version, space, recovery),
+            ButtonEnum.YesNo, Icon.Question, windowStartupLocation: WindowStartupLocation.CenterOwner);
+        return answer == ButtonResult.Yes;
+    }
+
     private async Task RunPlanOnInstall(InstallPlan plan, string installDir)
     {
         UpdateStepsProgress(0, plan.Steps.Count);
@@ -1244,6 +1262,9 @@ public partial class HomeTabViewModel : ViewModelBase
         bool finished = false;
         if (plan.IsFullSource || plan.RestoreManagedStock)
             InstallPhase = new("");
+        if (plan.FullSourceVersion is { } version && !plan.IsFullSourceRepair)
+            plan.ConfirmConversionAsync = estimate => Dispatcher.UIThread.InvokeAsync(
+                () => ConfirmConversionAsync(version, estimate, operation.Token));
         try
         {
             while (true)
@@ -1269,6 +1290,7 @@ public partial class HomeTabViewModel : ViewModelBase
         }
         finally
         {
+            plan.ConfirmConversionAsync = null;
             if (sourceProfile is not null) sourceProfile.PendingStockSourceFolder = null;
             finished = true;
             InstallPhase = null;

@@ -50,6 +50,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         // Every Omni release the same feed lists in this channel.
         internal IReadOnlyList<AuthorityRelease> Listed { get; init; } = [];
         internal RecipeArtifact? LegacyRecipe { get; init; }
+        internal InstallPlan? InitialPlan { get; init; }
         internal InstallTransactionEngine.ReadPins? VerifiedInputs { get; init; }
         internal long? StockScanStarted { get; init; }
         internal bool ApplyImmediately { get; init; }
@@ -223,13 +224,29 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             ReleaseRecipePipeline.ValidateFeedArtifact(recipe.Manifest, descriptor, release.Patch.Size);
             bool cached = prepatch is not null && await CanReusePrepatchAsync(prepatch,
                 ReleaseRecipePipeline.GetRecipeInputContract(recipe.Manifest, prepatch), log, ct);
-            CheckLegacyUpgradeSpace(installationId, descriptor, prepatch, recipe.Manifest, restoreGrowth, legacyZipBytes, rollbackBytes, cached, log, ct);
+            var space = CheckLegacyUpgradeSpace(installationId, descriptor, prepatch, recipe.Manifest, restoreGrowth,
+                legacyZipBytes, rollbackBytes, cached, log, ct);
+            await ConfirmConversionAsync(plan, installationId, space.InstallBytes, space.CacheBytes, log, ct);
             return recipe;
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    private async Task ConfirmConversionAsync(InstallPlan plan, Guid id, long installBytes, long cacheBytes,
+        Action<LogMessage>? log, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        bool keepBackup = Entry(id).KeepStockBackup;
+        log?.Invoke(Loc.Message(keepBackup ? "Install.FirstConversion.WithBackup" : "Install.FirstConversion.WithoutBackup"));
+        if (plan.ConfirmConversionAsync is not { } confirm)
+            return;
+        var estimate = new InstallPlan.OmniConversion(installBytes, cacheBytes, keepBackup);
+        if (!await confirm(estimate) || Entry(id).KeepStockBackup != keepBackup)
+            throw new OperationCanceledException(ct);
+        ct.ThrowIfCancellationRequested();
     }
 
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanCoreAsync(
@@ -241,8 +258,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     {
         AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
         if (!hasCatalog)
-            return await PrepareInitialInstallAsync(release with { LegacyRecipe = legacyRecipe }, installationId, ct,
+        {
+            // A legacy install was already confirmed before removing the old overlay and its ZIP.
+            var initial = release with { LegacyRecipe = legacyRecipe, InitialPlan = legacyRecipe is null ? plan : null };
+            return await PrepareInitialInstallAsync(initial, installationId, ct,
                 downloadProgress, reportPreparation, prepareBackup, preflight, ownStage, applyImmediately);
+        }
         var budget = preflightUpdate?.Invoke(StockBaselineManifest.FromJson(release.Descriptor.TargetManifest));
         // The catalog we are replacing is independent of the folder supplying recipe inputs.
         // Bind even a fallback through a different stock donor to the preflight generation.
@@ -576,7 +597,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         long cacheGrowth = EstimatePackCacheGrowth(mainPacks.Concat(bootOnlyPacks), ct);
         if (budget is null && installed is not null)
             budget = new ManagedInstallBudget(installed.InstallationId, installed.Manifest);
-        bool buildRecovery = CheckPreparationSpace(cacheStages, stages, staged, targetContract, cacheGrowth, recoveryStock, budget, reportPreparation, ct);
+        var (buildRecovery, gameBytes, cacheBytes) = CheckPreparationSpace(cacheStages, stages, staged, targetContract,
+            cacheGrowth, recoveryStock, budget, reportPreparation, ct);
+        if (release.InitialPlan is { } initial && installationId is { } initialId)
+            await ConfirmConversionAsync(initial, initialId, gameBytes, cacheBytes, reportPreparation, ct);
 
         int packCount = requiredPacks.Length + extraPacks.Length;
         if (packCount != 0)

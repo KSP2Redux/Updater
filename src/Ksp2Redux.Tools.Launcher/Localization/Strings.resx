@@ -2194,6 +2194,40 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>KSP2 started while the launcher was checking the game files. Close the game and retry. Your installation and recovery files were preserved.</value>
     <comment>Installation is stopped because the game started during the check for open files.</comment>
   </data>
+  <data name="Install.FirstConversion.Title" xml:space="preserve">
+    <value>Switch this installation to Omni?</value>
+    <comment>First switch to an Omni build in this game folder.</comment>
+  </data>
+  <data name="Install.FirstConversion.Message" xml:space="preserve">
+    <value>Omni will rebuild this copy of KSP2 for {0}.
+
+{1}
+
+{2}
+
+Back up your saves separately. Continue?</value>
+    <comment>{0} is the release, {1} the free space estimate, and {2} how to restore the original game.</comment>
+  </data>
+  <data name="Install.FirstConversion.Space" xml:space="preserve">
+    <value>Estimated free space needed on the game drive is {0}.</value>
+    <comment>{0} includes the game, cache and temporary space when on one volume.</comment>
+  </data>
+  <data name="Install.FirstConversion.SeparateCache" xml:space="preserve">
+    <value>Allow about {0} free on the game drive and {1} on the download cache drive.</value>
+    <comment>The installation and cache are on separate volumes. Both values are formatted sizes.</comment>
+  </data>
+  <data name="Install.FirstConversion.WithBackup" xml:space="preserve">
+    <value>The launcher will keep a backup of the original game. You can use it to restore KSP2 or switch back to an older Stable or Snapshot build.</value>
+    <comment>Shown before the first Omni installation if the profile keeps a stock backup.</comment>
+  </data>
+  <data name="Install.FirstConversion.WithoutBackup" xml:space="preserve">
+    <value>The launcher won't keep a backup of the original game. To restore KSP2 or return to an older Stable or Snapshot build, you'll need a clean copy of KSP2 from the same store.</value>
+    <comment>Shown before the first Omni installation if the profile will not keep a stock backup.</comment>
+  </data>
+  <data name="Install.FirstConversion.EnableBackup" xml:space="preserve">
+    <value>To keep a backup, choose No and enable “{0}” in Settings.</value>
+    <comment>{0} is the stock backup option in Settings.</comment>
+  </data>
   <data name="Install.FirstConversion.RequiresVerifiedStock" xml:space="preserve">
     <value>Initial full-source conversion requires independently verified stock and ownership.</value>
     <comment>Error when installing an Omni release for the first time without the required verification of the original game and current installation files.</comment>

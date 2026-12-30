@@ -88,6 +88,44 @@ public partial class FullSourcePreparationServiceTest
         }
     }
 
+    [TestCase(true, false, false)]
+    [TestCase(true, true, true)]
+    [TestCase(false, false, true)]
+    [TestCase(false, true, false)]
+    public async Task FirstOmniInstall_CanDeclineBeforePacksOrMutation(bool legacy, bool keepBackup, bool separateCache)
+    {
+        var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
+        fs.WithDrive(@"D:\", _ => { });
+        var fixture = Create(fs, storage: separateCache ? @"D:\launcher" : null);
+        fixture.Entry.KeepStockBackup = keepBackup;
+        if (legacy)
+            PutLegacyBackup(fixture);
+        string? original = legacy ? BackupHash(fixture) : null;
+        using var services = (ServiceProvider)Services(fixture);
+        var plan = await SelectedPlan(fixture);
+        var prompts = new List<InstallPlan.OmniConversion>();
+        plan.ConfirmConversionAsync = conversion =>
+        {
+            prompts.Add(conversion);
+            return Task.FromResult(false);
+        };
+        var installer = services.GetRequiredService<IInstallPlanService>();
+        Assert.That(async () => await installer.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { },
+            (_, _) => { }, CancellationToken.None), Throws.InstanceOf<OperationCanceledException>());
+
+        Assert.That(prompts, Has.Count.EqualTo(1));
+        Assert.That(prompts[0].KeepStockBackup, Is.EqualTo(keepBackup));
+        Assert.That(prompts[0].InstallBytes, Is.Positive);
+        Assert.That(prompts[0].CacheBytes > 0, Is.EqualTo(separateCache));
+        Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()), Is.EqualTo(new[] { "release.json" }));
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
+        if (legacy)
+            Assert.That(BackupHash(fixture), Is.EqualTo(original));
+        else
+            Assert.That(fs.File.Exists(BackupPath(fixture)), Is.False);
+        AssertTree(fs, fixture.Install, fixture.Stock);
+    }
+
     [Test]
     public async Task InitialInstall_FileCreatedAfterPreflightIsPreserved()
     {
