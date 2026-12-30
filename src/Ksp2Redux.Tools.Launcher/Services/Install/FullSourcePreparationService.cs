@@ -51,7 +51,6 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         // Every Omni release the same feed lists in this channel.
         internal IReadOnlyList<AuthorityRelease> Listed { get; init; } = [];
         internal RecipeArtifact? LegacyRecipe { get; init; }
-        internal InstallPlan? InitialPlan { get; init; }
         internal InstallTransactionEngine.ReadPins? VerifiedInputs { get; init; }
         internal long? StockScanStarted { get; init; }
         internal bool ApplyImmediately { get; init; }
@@ -225,9 +224,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             ReleaseRecipePipeline.ValidateFeedArtifact(recipe.Manifest, descriptor, release.Patch.Size);
             bool cached = prepatch is not null && await CanReusePrepatchAsync(prepatch,
                 ReleaseRecipePipeline.GetRecipeInputContract(recipe.Manifest, prepatch), log, ct);
-            var space = CheckLegacyUpgradeSpace(installationId, descriptor, prepatch, recipe.Manifest, restoreGrowth,
-                legacyZipBytes, rollbackBytes, cached, log, ct);
-            await ConfirmConversionAsync(plan, installationId, space.InstallBytes, space.CacheBytes, log, ct);
+            var space = EstimateConversionSpace(installationId, descriptor, prepatch, ct, recipe.Manifest, restoreGrowth,
+                legacyZipBytes, rollbackBytes, cached);
+            if (space.CacheBytes > 0)
+                DiskSpaceService.Check(_space, At(CacheRoot(), "stages"), space.CacheBytes, "Install.Disk.Download", log);
+            DiskSpaceService.Check(_space, InstallRoot(Entry(installationId)), space.InstallBytes, "Install.Disk.Install", log);
+            await ConfirmConversionAsync(plan, installationId, descriptor, log, ct, space);
             return recipe;
         }
         finally
@@ -236,16 +238,18 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         }
     }
 
-    private async Task ConfirmConversionAsync(InstallPlan plan, Guid id, long installBytes, long cacheBytes,
-        Action<LogMessage>? log, CancellationToken ct)
+    private async Task ConfirmConversionAsync(InstallPlan plan, Guid id, FullSourceReleaseDescriptor descriptor,
+        Action<LogMessage>? log, CancellationToken ct, InstallPlan.OmniConversion? legacySpace = null)
     {
         ct.ThrowIfCancellationRequested();
         bool keepBackup = Entry(id).KeepStockBackup;
         log?.Invoke(Loc.Message(keepBackup ? "Install.FirstConversion.WithBackup" : "Install.FirstConversion.WithoutBackup"));
         if (plan.ConfirmConversionAsync is not { } confirm)
             return;
-        var estimate = new InstallPlan.OmniConversion(installBytes, cacheBytes, keepBackup);
-        if (!await confirm(estimate) || Entry(id).KeepStockBackup != keepBackup)
+        // On fresh stock, ask before a potentially long scan or any private patching.
+        // The exact transaction and cache growth are checked once the storefront is verified.
+        var estimate = legacySpace ?? EstimateConversionSpace(id, descriptor, ReleaseManifestValidator.GetPrepatchBaseline(descriptor), ct);
+        if (!await confirm(estimate) || Entry(id).KeepStockBackup != estimate.KeepStockBackup)
             throw new OperationCanceledException(ct);
         ct.ThrowIfCancellationRequested();
     }
@@ -263,8 +267,9 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             plan.UpdateRoute = FullSourceUpdateRoute.Stock;
             // A legacy install was already confirmed before removing the old overlay and its ZIP.
-            var initial = release with { LegacyRecipe = legacyRecipe, InitialPlan = legacyRecipe is null ? plan : null };
-            return await PrepareInitialInstallAsync(initial, installationId, ct,
+            if (legacyRecipe is null)
+                await ConfirmConversionAsync(plan, installationId, release.Descriptor, reportPreparation, ct);
+            return await PrepareInitialInstallAsync(release with { LegacyRecipe = legacyRecipe }, installationId, ct,
                 downloadProgress, reportPreparation, prepareBackup, preflight, ownStage, applyImmediately);
         }
         var budget = preflightUpdate?.Invoke(StockBaselineManifest.FromJson(release.Descriptor.TargetManifest));
@@ -629,10 +634,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         long cacheGrowth = EstimatePackCacheGrowth(mainPacks.Concat(bootOnlyPacks), ct);
         if (budget is null && installed is not null)
             budget = new ManagedInstallBudget(installed.InstallationId, installed.Manifest);
-        var (buildRecovery, gameBytes, cacheBytes) = CheckPreparationSpace(cacheStages, stages, staged, targetContract,
+        bool buildRecovery = CheckPreparationSpace(cacheStages, stages, staged, targetContract,
             cacheGrowth, recoveryStock, budget, reportPreparation, ct);
-        if (release.InitialPlan is { } initial && installationId is { } initialId)
-            await ConfirmConversionAsync(initial, initialId, gameBytes, cacheBytes, reportPreparation, ct);
 
         int packCount = requiredPacks.Length + extraPacks.Length;
         if (packCount != 0)

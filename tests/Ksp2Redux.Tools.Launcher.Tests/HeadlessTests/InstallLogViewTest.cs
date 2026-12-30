@@ -43,6 +43,30 @@ public class InstallLogViewTest
         window.GetVisualDescendants().OfType<ListBox>().Single(list => list.Name == "InstallLogList");
 
     [AvaloniaTest]
+    public void DownloadBarAppearsOnlyOnceTheDownloadSizeIsKnown()
+    {
+        var (window, home) = Start();
+        home.IsProgressVisible = true;
+        home.InstallPhase = new("Verifying files", 5, 10);
+        home.DownloadProgressMb = 0;
+        home.DownloadProgressTotalMb = 0;
+        Pump();
+
+        ProgressBar[] VisibleBars() => window.GetVisualDescendants().OfType<ProgressBar>()
+            .Where(bar => bar.IsEffectivelyVisible).ToArray();
+        Assert.That(VisibleBars().Select(bar => bar.Maximum), Is.EqualTo(new[] { 10d }));
+        home.DownloadProgressTotalMb = 200;
+        home.DownloadProgressMb = 40;
+        Pump();
+        var bars = VisibleBars();
+        Assert.That(bars, Has.Length.EqualTo(2));
+        Assert.That(bars.Single(bar => bar.Maximum == 200).Value, Is.EqualTo(40));
+        home.DownloadProgressMb = home.DownloadProgressTotalMb;
+        Pump();
+        Assert.That(VisibleBars().Single(bar => bar.Maximum == 200).Value, Is.EqualTo(200));
+    }
+
+    [AvaloniaTest]
     public void Log_ShowsEachKindOfLineInItsOwnColour()
     {
         var (window, home) = Start();

@@ -4,6 +4,7 @@ using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Testably.Abstractions;
 
@@ -50,10 +51,11 @@ public partial class FullSourcePreparationService
         ? new StockArchive(_fs, _zip, compressEntries: true).EstimateCreationSpace(stock)
         : _archive.EstimateCreationSpace(stock);
 
-    // Before legacy restore we cannot know which stock contract will verify. Check the minimum
-    // viable route now, then check the exact transaction after stock admission.
-    private (long InstallBytes, long CacheBytes) CheckLegacyUpgradeSpace(Guid id, FullSourceReleaseDescriptor descriptor, StockBaselineManifest? prepatch,
-        ReleaseRecipeManifest recipe, long restoreGrowth, long legacyZipBytes, long rollbackBytes, bool cached, Action<LogMessage> log, CancellationToken ct)
+    // Legacy restore checks the minimum viable route before changing any files. A fresh install
+    // can show a cold-cache estimate using only the release descriptor, before fetching its recipe.
+    private InstallPlan.OmniConversion EstimateConversionSpace(Guid id, FullSourceReleaseDescriptor descriptor,
+        StockBaselineManifest? prepatch, CancellationToken ct, ReleaseRecipeManifest? recipe = null,
+        long restoreGrowth = 0, long legacyZipBytes = 0, long rollbackBytes = 0, bool cached = false)
     {
         var entry = Entry(id);
         string install = InstallRoot(entry);
@@ -74,18 +76,16 @@ public partial class FullSourcePreparationService
         {
             long cachedStage = stageOnGameDrive ? 0 : target.TotalBytes;
             cacheBytes = checked(working + cachedStage + packs + PREPARATION_RESERVE_BYTES);
-            DiskSpaceService.Check(_space, stages, cacheBytes, "Install.Disk.Download", log);
         }
         // Extraction can reclaim the overlay immediately, but the ZIP remains until extraction succeeds.
         long peak = shared ? checked(working + EstimateSharedPeak(stages, install, target.TotalBytes, archive, packs, transaction))
             : EstimateGamePeak(target.TotalBytes, archive, transaction, stageOnGameDrive);
         long afterRestore = checked(restoreGrowth - legacyZipBytes + peak);
         long required = checked(rollbackBytes + Math.Max(0, Math.Max(restoreGrowth, afterRestore)));
-        DiskSpaceService.Check(_space, install, required, "Install.Disk.Install", log);
-        return (required, cacheBytes);
+        return new InstallPlan.OmniConversion(required, cacheBytes, entry.KeepStockBackup);
 
-        long RequiredPackBytes(StockBaselineManifest source) => EstimatePackCacheGrowth(
-            ReleaseRecipePipeline.GetRequiredPackIndices(recipe, source).Select(index => recipe.Packs[index]), ct);
+        long RequiredPackBytes(StockBaselineManifest source) => recipe is null ? descriptor.DownloadBytes
+            : EstimatePackCacheGrowth(ReleaseRecipePipeline.GetRequiredPackIndices(recipe, source).Select(index => recipe.Packs[index]), ct);
     }
 
     private bool SameVolume(string stages, string install) => _fs is RealFileSystem && _os.IsNativeUnix()
@@ -120,7 +120,7 @@ public partial class FullSourcePreparationService
     private static long EstimateGamePeak(long staged, long archive, long transaction, bool stageOnGameDrive) =>
         checked(staged + Math.Max(archive + transaction, stageOnGameDrive ? PREPARATION_RESERVE_BYTES : 0));
 
-    private (bool CreateArchive, long InstallBytes, long CacheBytes) CheckPreparationSpace(
+    private bool CheckPreparationSpace(
         string cacheStages, string stages, StockBaselineManifest staged, StockBaselineManifest target,
         long cacheGrowth, FullSourceStockPreparation? stock, ManagedInstallBudget? installed,
         Action<LogMessage>? log, CancellationToken ct)
@@ -132,7 +132,7 @@ public partial class FullSourcePreparationService
             DiskSpaceService.Check(_space, cacheStages, preparation, "Install.Disk.Download", log);
             if (stages != cacheStages)
                 DiskSpaceService.Check(_space, stages, checked(staged.TotalBytes + PREPARATION_RESERVE_BYTES), "Install.Disk.Install", log);
-            return (false, 0, preparation);
+            return false;
         }
 
         string install = InstallRoot(Entry(id));
@@ -162,12 +162,12 @@ public partial class FullSourcePreparationService
         {
             long peak = EstimateSharedPeak(stages, install, staged.TotalBytes, archive, cacheGrowth, transaction);
             DiskSpaceService.Check(_space, stages, peak, "Install.Disk.Install", log);
-            return (createArchive, peak, 0);
+            return createArchive;
         }
         long gamePeak = EstimateGamePeak(staged.TotalBytes, archive, transaction, stages != cacheStages);
         DiskSpaceService.Check(_space, cacheStages, preparation, "Install.Disk.Download", log);
         DiskSpaceService.Check(_space, install, gamePeak, "Install.Disk.Install", log);
-        return (createArchive, gamePeak, preparation);
+        return createArchive;
     }
 
     private bool HasReleasedBackup(string storage) =>

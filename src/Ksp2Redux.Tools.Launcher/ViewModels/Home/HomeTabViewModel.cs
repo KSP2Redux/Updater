@@ -99,7 +99,10 @@ public partial class HomeTabViewModel : ViewModelBase
     public partial float DownloadProgressMb { get; set; } = 250;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDownloadTotal))]
     public partial float DownloadProgressTotalMb { get; set; } = 450;
+
+    public bool HasDownloadTotal => DownloadProgressTotalMb > 0;
 
     /// <summary>Download speed and time left while patches download, or null before it is measured.</summary>
     [ObservableProperty]

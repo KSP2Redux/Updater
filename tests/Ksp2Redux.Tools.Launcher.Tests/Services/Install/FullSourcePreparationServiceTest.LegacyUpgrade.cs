@@ -93,7 +93,7 @@ public partial class FullSourcePreparationServiceTest
     [TestCase(true, true, true)]
     [TestCase(false, false, true)]
     [TestCase(false, true, false)]
-    public async Task FirstOmniInstall_CanDeclineBeforePacksOrMutation(bool legacy, bool keepBackup, bool separateCache)
+    public async Task FirstOmniInstall_CanDeclineBeforeScanningStockOrBuildingGameFiles(bool legacy, bool keepBackup, bool separateCache)
     {
         var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         fs.WithDrive(@"D:\", _ => { });
@@ -105,6 +105,10 @@ public partial class FullSourcePreparationServiceTest
         using var services = (ServiceProvider)Services(fixture);
         var plan = await SelectedPlan(fixture);
         var prompts = new List<InstallPlan.OmniConversion>();
+        var streams = fs.Statistics.FileStream;
+        string path = At(fs, fixture.Install, BUNDLE);
+        int Reads() => streams[path].Methods.Count(method => method.Name is "Read" or "ReadAsync");
+        int readsBefore = Reads();
         plan.ConfirmConversionAsync = conversion =>
         {
             prompts.Add(conversion);
@@ -118,7 +122,9 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(prompts[0].KeepStockBackup, Is.EqualTo(keepBackup));
         Assert.That(prompts[0].InstallBytes, Is.Positive);
         Assert.That(prompts[0].CacheBytes > 0, Is.EqualTo(separateCache));
-        Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()), Is.EqualTo(new[] { "release.json" }));
+        Assert.That(Reads(), Is.EqualTo(readsBefore), "Declining must not require a stock scan.");
+        Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()),
+            Is.EqualTo(legacy ? new[] { "release.json" } : Array.Empty<string>()));
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
         if (legacy)
             Assert.That(BackupHash(fixture), Is.EqualTo(original));
