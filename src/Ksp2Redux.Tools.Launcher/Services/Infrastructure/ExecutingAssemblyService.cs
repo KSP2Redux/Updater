@@ -12,6 +12,9 @@ public interface IAssemblyService
     AssemblyName GetName();
     
     Version? GetVersion();
+    /// <summary>Read the build label, including any preview suffix and source revision.</summary>
+    /// <returns>The informational version embedded by the SDK, if present.</returns>
+    string? GetInformationalVersion();
     Assembly? GetEntryAssembly();
 }
 
@@ -28,8 +31,29 @@ public class ExecutingAssemblyService : IAssemblyService
     public Version? GetVersion()
         => Assembly.GetExecutingAssembly().GetName().Version;
 
+    /// <inheritdoc />
+    public string? GetInformationalVersion()
+        => Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
     public Assembly? GetEntryAssembly()
         => Assembly.GetEntryAssembly();
 
 #pragma warning restore RS0030
+
+    // Version comparisons use the numeric assembly version. Only the informational version distinguishes previews.
+    internal static string DisplayVersion(IAssemblyService assembly, bool compact = false)
+    {
+        string? stamp = assembly.GetInformationalVersion();
+        if (string.IsNullOrWhiteSpace(stamp))
+            return assembly.GetVersion()?.ToString() ?? "?";
+
+        string[] parts = stamp.Split('+', 2);
+        string label = parts[0].Replace("-preview.", " Preview ", StringComparison.Ordinal);
+        if (parts.Length == 1 || parts[1].Length == 0)
+            return label;
+        string revision = parts[1];
+        if (compact && revision.Length > 10)
+            revision = revision[..10];
+        return $"{label} ({revision})";
+    }
 }

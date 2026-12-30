@@ -18,6 +18,24 @@ namespace Ksp2Redux.Tools.Launcher.Tests.HeadlessTests;
 public class DiagnosticInfoTest
 {
     [AvaloniaTest]
+    public void PreviewIdentity_DistinguishesBuildsWithTheSameNumericVersion()
+    {
+        const string revision = "ba776a102393db8b152d2d4322a8da78f681e117";
+        var numeric = new Version(0, 6, 5, 4);
+        TestAppBuilder.AssemblyService.Setup(a => a.GetVersion()).Returns(numeric);
+        var settings = TestAppBuilder.ServiceProvider.GetRequiredService<SettingsTabViewModel>();
+        Assert.That(settings.LauncherVersion, Is.EqualTo("0.6.5.4"));
+        foreach (int preview in new[] { 8, 9 })
+        {
+            TestAppBuilder.AssemblyService.Setup(a => a.GetInformationalVersion()).Returns($"0.6.5.4-preview.{preview}+{revision}");
+            Assert.That(settings.LauncherVersionText, Does.Contain($"0.6.5.4 Preview {preview} ({revision[..10]})"));
+            Assert.That(settings.BuildDiagnosticInfo(), Does.Contain($"0.6.5.4 Preview {preview} ({revision})"));
+        }
+        TestAppBuilder.AssemblyService.Setup(a => a.GetInformationalVersion()).Returns($"0.6.5.5+{revision}");
+        Assert.That(settings.LauncherVersion, Is.EqualTo($"0.6.5.5 ({revision[..10]})"));
+    }
+
+    [AvaloniaTest]
     public async Task BuildDiagnosticInfo_ActiveInstallAndLogPresent_BundlesEverythingIntoOneBlock()
     {
         // Arrange

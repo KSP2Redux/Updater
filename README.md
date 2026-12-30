@@ -113,8 +113,9 @@ redux-launcher-cli install 106488 --channel snapshot
 ```
 
 Close the game first. Keep the original game backup if you plan to switch back.
-For a downgrade from Omni the launcher downloads the patches, restores the original
-game, then applies the older release. If the backup is missing or disabled, you may
+For a downgrade from Omni the launcher verifies that it can restore the original
+game before downloading the patches. It restores the game and applies the older
+release once the patches are ready. If the backup is missing or disabled, you may
 need an unmodified copy from the same store. Point the launcher at a separate game
 folder when prompted. In the CLI, use the profile name or ID from `installs show`
 and the folder containing the original `KSP2_x64.exe`, then retry the install.
@@ -143,6 +144,13 @@ Requires the .NET 11 SDK (pinned in `global.json`).
 dotnet build          # build everything
 dotnet test           # run the test suite
 ```
+
+When packaging a manual preview, pass the full version to both the launcher and CLI
+publish commands, for example `-p:Version=0.6.5.4-preview.9`. Use the same version
+in the macOS package workflow. The SDK adds the commit to the informational
+version. For a source archive without Git metadata, also pass
+`-p:SourceRevisionId=<full commit hash>`. Keep the shared version in
+`Directory.Build.props` unchanged until the next stable release.
 
 Each channel has one release feed that lists every build it offers, legacy patches and
 Omni builds together. The public feeds are `manifest-beta.json` and `manifest-stable.json`

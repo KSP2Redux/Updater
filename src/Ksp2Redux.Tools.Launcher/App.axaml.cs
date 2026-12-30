@@ -46,9 +46,10 @@ public partial class App(IServiceProvider? serviceProvider = null) : Application
             return;
         }
 
-        var log =_serviceProvider.GetRequiredService<ILogService>();
+        var log = _serviceProvider.GetRequiredService<ILogService>();
         log.Info($"Launcher starting. Log file: {log.CurrentLogFilePath ?? "(console only)"}");
-        log.Info($"Launcher {typeof(App).Assembly.GetName().Version} on {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture}), {RuntimeInformation.FrameworkDescription}.");
+        string version = ExecutingAssemblyService.DisplayVersion(_serviceProvider.GetRequiredService<IAssemblyService>());
+        log.Info($"Launcher {version} on {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture}), {RuntimeInformation.FrameworkDescription}.");
         if (Program.RenderingFlags.Length > 0) log.Info($"Rendering overridden with {Program.RenderingFlags}.");
         AvaloniaLogSink.Target = log;
 
@@ -118,7 +119,7 @@ public partial class App(IServiceProvider? serviceProvider = null) : Application
     {
         if (_serviceProvider is null) return;
         var localization = _serviceProvider.GetRequiredService<ILocalizationService>();
-        var version = typeof(App).Assembly.GetName().Version?.ToString(3) ?? localization["App.About.UnknownVersion"];
+        string version = ExecutingAssemblyService.DisplayVersion(_serviceProvider.GetRequiredService<IAssemblyService>(), compact: true);
         await _serviceProvider.GetRequiredService<IMessageBoxService>().ShowMessageBoxAsOwnedAsync(
             localization["App.About.Title"],
             localization.Format("App.About.Message", version));

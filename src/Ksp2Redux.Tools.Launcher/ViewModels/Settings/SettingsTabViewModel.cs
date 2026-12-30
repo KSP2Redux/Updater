@@ -150,7 +150,7 @@ public partial class SettingsTabViewModel : ViewModelBase
     partial void OnIsSteamBusyChanged(bool value) => SyncSteamStatus();
 
 
-    public string LauncherVersion => _assemblyService.GetVersion()?.ToString(4) ?? "?";
+    public string LauncherVersion => ExecutingAssemblyService.DisplayVersion(_assemblyService, compact: true);
 
     public string LauncherVersionText => _localization.Format("Settings.LauncherVersion", LauncherVersion);
 
@@ -1085,7 +1085,7 @@ public partial class SettingsTabViewModel : ViewModelBase
     public string BuildDiagnosticInfo()
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"KSP2 Redux Launcher v{LauncherVersion}");
+        sb.AppendLine($"KSP2 Redux Launcher v{ExecutingAssemblyService.DisplayVersion(_assemblyService)}");
         // A launcher process that differs from the OS architecture is an x64 build running under Rosetta or emulation.
         sb.AppendLine($"OS: {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture}), launcher process {RuntimeInformation.ProcessArchitecture}");
         sb.AppendLine($"Culture: {CultureInfo.CurrentCulture.Name}, launcher language {_localization.Culture.Name}");

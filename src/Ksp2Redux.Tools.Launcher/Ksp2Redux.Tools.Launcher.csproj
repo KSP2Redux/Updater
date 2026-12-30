@@ -67,8 +67,9 @@
         <CFBundleName>KSP2 Redux</CFBundleName>
         <CFBundleDisplayName>KSP2 Redux</CFBundleDisplayName>
         <CFBundleIdentifier>org.ksp2redux.launcher</CFBundleIdentifier>
-        <CFBundleVersion>$(Version)</CFBundleVersion>
-        <CFBundleShortVersionString>$(Version)</CFBundleShortVersionString>
+        <!-- Finder needs a numeric version even when the launcher is a preview. -->
+        <CFBundleVersion>$(Version.Split('-')[0])</CFBundleVersion>
+        <CFBundleShortVersionString>$(CFBundleVersion)</CFBundleShortVersionString>
         <CFBundlePackageType>APPL</CFBundlePackageType>
         <CFBundleExecutable>Ksp2Redux.Tools.Launcher</CFBundleExecutable>
         <CFBundleIconFile>Ksp2Redux.icns</CFBundleIconFile>
