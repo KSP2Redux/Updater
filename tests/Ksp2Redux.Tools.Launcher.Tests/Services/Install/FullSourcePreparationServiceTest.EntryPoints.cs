@@ -7,6 +7,7 @@ using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Game;
@@ -163,7 +164,10 @@ public partial class FullSourcePreparationServiceTest
             Operation = "apply", Release = RELEASE_ID, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
         }), Is.Zero, output.ToString());
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
-        Assert.That(progress.Output, Does.Contain("Preparing local game files").And.Contain("packs are ready"));
+        int stock = progress.Output.IndexOf(LocalizationService.Default.Message("Install.Preparation.PreparingStock").English,
+            StringComparison.Ordinal);
+        Assert.That(stock, Is.GreaterThanOrEqualTo(0));
+        Assert.That(progress.Output.IndexOf("packs are ready", StringComparison.Ordinal), Is.GreaterThan(stock));
     }
 
     /// <summary>
@@ -540,9 +544,13 @@ public partial class FullSourcePreparationServiceTest
         await feed.UpdateManifest();
         var feeds = services.GetRequiredService<IReleasesFeedService>();
         feeds.Add(feed);
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.Contains("Omni")),
+            It.Is<string>(text => text.Contains(VERSION)), ButtonEnum.YesNo, Icon.Question, null,
+            Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(ButtonResult.Yes);
         var home = new HomeTabViewModel(installs, fixture.Configuration.Object, feeds,
             services.GetRequiredService<IInstallPlanService>(), Mock.Of<IUpdateService>(), fixture.Os.Object,
-            Mock.Of<IMessageBoxService>(), services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
+            messages.Object, services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
             Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), services.GetRequiredService<IGameProcessService>(),
             services.GetRequiredService<IInstallationStateService>());
         home.SelectedVersion = new GameVersionViewModel(feed.GetAllVersions().Single());
