@@ -349,6 +349,27 @@ public class InstallsProfileCommandsTest
     }
 
     [Test]
+    public async Task Doctor_ReportsRecoveryDetailsWithoutTheOriginalFolderPath()
+    {
+        var (harness, id) = WithProfile();
+        harness.Modules.Setup(m => m.ReadModule(It.IsAny<string>()))
+            .Returns(() => TestHelpers.GenerateMockVersionID(("VERSION_TEXT", "0.2.9.0.109473"),
+                ("DEBUG_INFO", "BUILD_INFO"), ("CHANNEL_NAME", "beta")).module);
+        const string original = @"C:\PrivateStockFolder";
+        harness.FileSystem.Directory.CreateDirectory(original);
+        harness.Installs.Entries.Single(e => e.Id == id).StockSourceFolder = original;
+        harness.FileSystem.File.WriteAllText(harness.FileSystem.Path.Combine(GAME, "uninstall.zip"), "truncated");
+
+        await new DoctorCommand().RunWithContextAsync(harness.Context, new DoctorSettings { IsOffline = true });
+
+        var row = harness.Json.GetProperty("installs")[0];
+        Assert.That(row.GetProperty("InstallType").GetString(), Is.EqualTo("legacy"));
+        Assert.That(row.GetProperty("Backup").GetString(), Does.StartWith("invalid"));
+        Assert.That(row.GetProperty("OriginalGameFolder").GetString(), Does.StartWith("available"));
+        Assert.That(harness.Results.ToString(), Does.Not.Contain("PrivateStockFolder"));
+    }
+
+    [Test]
     public async Task Doctor_ReportsTheNativeOptInAndWhetherThisInstallCanLaunchIt()
     {
         var (harness, id) = WithProfile();

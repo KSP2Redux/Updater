@@ -21,7 +21,10 @@ public sealed class DoctorCommand : ReduxCommand<DoctorSettings>
         bool Valid,
         string? Version,
         string? Distribution,
-        long? FreeSpaceBytes);
+        long? FreeSpaceBytes,
+        string InstallType,
+        string Backup,
+        string OriginalGameFolder);
 
     private const int LABEL_WIDTH = 14;
 
@@ -42,6 +45,7 @@ public sealed class DoctorCommand : ReduxCommand<DoctorSettings>
             .Select(entry =>
             {
                 var install = context.ReadInstall(entry.ExePath);
+                var recovery = context.InstallationStateService.DescribeRecovery(entry, install);
                 return new InstallReport(
                     entry.Id,
                     entry.Name,
@@ -51,7 +55,8 @@ public sealed class DoctorCommand : ReduxCommand<DoctorSettings>
                     install is { IsValid: true },
                     install?.GameVersion is null ? null : CliContext.FormatVersion(install.GameVersion),
                     install?.Distribution.ToString(),
-                    context.DiskSpaceService.GetAvailableFreeSpace(entry.ExePath));
+                    context.DiskSpaceService.GetAvailableFreeSpace(entry.ExePath),
+                    recovery.InstallType, recovery.Backup, recovery.OriginalGameFolder);
             })
             .ToList();
 
@@ -137,6 +142,9 @@ public sealed class DoctorCommand : ReduxCommand<DoctorSettings>
             WritePath(context, "  path", install.ExePath);
             context.Output.Result($"    {"state:",-14}{(install.Valid ? install.Distribution : "not a valid KSP2 install")}");
             context.Output.Result($"    {"version:",-14}{install.Version ?? "(unknown)"}");
+            context.Output.Result($"    {"install type:",-14}{install.InstallType}");
+            context.Output.Result($"    {"backup:",-14}{install.Backup}");
+            context.Output.Result($"    {"stock folder:",-14}{install.OriginalGameFolder}");
             if (!fancy)
             {
                 context.Output.Result($"    {"free:",-14}{(install.FreeSpaceBytes is { } free ? CliFormat.Bytes(free) : "(unknown)")}");

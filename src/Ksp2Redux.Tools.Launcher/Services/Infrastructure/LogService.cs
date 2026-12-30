@@ -78,11 +78,11 @@ public sealed class LogService : ILogService, IDisposable
 
     private void WriteHeader()
     {
-        var asm = typeof(LogService).Assembly.GetName();
+        string version = ExecutingAssemblyService.DisplayVersion(new ExecutingAssemblyService());
         var header = new StringBuilder();
         header.AppendLine("===== Ksp2Redux Launcher Log =====");
         header.AppendLine($"Started: {DateTime.Now:O}");
-        header.AppendLine($"Version: {asm.Version}");
+        header.AppendLine($"Version: {version}");
         header.AppendLine($"OS: {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
         header.AppendLine($"Framework: {RuntimeInformation.FrameworkDescription}");
         header.AppendLine($"Process: {_processId}");

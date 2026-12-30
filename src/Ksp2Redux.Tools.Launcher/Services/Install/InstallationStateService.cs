@@ -29,6 +29,12 @@ public interface IInstallationStateService
     /// <returns>The protection reasons for launch and legacy mutation.</returns>
     InstallationState Inspect(string installRoot);
 
+    /// <summary>Describe recovery options for support without changing the install or reading backup payloads.</summary>
+    /// <param name="entry">The configured profile.</param>
+    /// <param name="install">The detected game, if available.</param>
+    /// <returns>The install type, stock backup status and original folder availability without its path.</returns>
+    (string InstallType, string Backup, string OriginalGameFolder) DescribeRecovery(Ksp2InstallEntry entry, Ksp2Install? install);
+
     /// <summary>
     /// Rejects legacy mutations before they download, revert, purge or write installation content.
     /// </summary>
@@ -90,6 +96,41 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
     private const int MAX_CONFIGURATION_BYTES = 4 * 1024 * 1024;
     private const int MAX_ENTRY_NAME_CHARS = 4096;
     private const int MAX_PATH_SEGMENTS = 128;
+
+    /// <inheritdoc />
+    public (string InstallType, string Backup, string OriginalGameFolder) DescribeRecovery(Ksp2InstallEntry entry, Ksp2Install? install)
+    {
+        var installDir = fileSystem.Path.GetDirectoryName(entry.ExePath);
+        var source = string.IsNullOrWhiteSpace(entry.StockSourceFolder) ? "not configured"
+            : FullSourcePreparationService.ResolveStockSourceFolder(fileSystem, entry.StockSourceFolder, installDir) is null
+                ? "unavailable" : "available (contents unchecked)";
+        if (install is null || installDir is null || entry.ExePath != install.ExePath)
+            return ("unknown", "unknown", source);
+        return (install.DiagnosticType, DescribeBackup(entry.Id, installDir, install), source);
+    }
+
+    private string DescribeBackup(Guid installationId, string installDir, Ksp2Install install)
+    {
+        try
+        {
+            if (install.HasManagedCatalog)
+                return fullSource is FullSourceInstallationService service ? service.DescribeStockBackup(installationId) : "unknown";
+            string path = fileSystem.Path.Combine(installDir, ARCHIVE_NAME);
+            if (!Exists(path)) return install.Distribution is Distribution.Redux or Distribution.Prepatched ? "missing" : "none";
+            // Legacy snapshots have no independent checksum. Check only the bounded ZIP directory.
+            using var stream = fileSystem.File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            CheckDirectoryBudget(stream);
+            return "present (ZIP directory checked, contents unchecked)";
+        }
+        catch (InvalidDataException)
+        {
+            return install.HasManagedCatalog ? "unknown (invalid catalog or path)" : "invalid (ZIP directory)";
+        }
+        catch (Exception failure) when (IsInspectionFailure(failure))
+        {
+            return "unavailable";
+        }
+    }
 
     /// <inheritdoc />
     public InstallationState Inspect(string installRoot)
@@ -342,7 +383,7 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
         $"The installation at '{root}' claims a full stock backup. Legacy changes are blocked. " +
         "Use the full-source installation coordinator. The backup is preserved, but has not been authenticated or verified.");
 
-    internal static void CheckDirectoryBudget(Stream input)
+    private static void CheckDirectoryBudget(Stream input)
     {
         // ZIP readers allocate the complete directory on first entry access. Validate its real
         // record boundaries before allowing that allocation, including archives with false counts.
