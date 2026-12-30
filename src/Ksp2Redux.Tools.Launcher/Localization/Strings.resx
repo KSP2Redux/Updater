@@ -1986,6 +1986,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Checking rollback candidates</value>
     <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
   </data>
+  <data name="Install.Progress.CheckingRollbackFiles" xml:space="preserve">
+    <value>Checking files for rollback</value>
+    <comment>Progress while checking the existing install before making a temporary copy for recovery if the upgrade fails.</comment>
+  </data>
+  <data name="Install.Progress.CopyingRollbackFiles" xml:space="preserve">
+    <value>Copying files for rollback</value>
+    <comment>Progress while saving a temporary copy of the existing install for recovery if the upgrade fails.</comment>
+  </data>
   <data name="Install.Progress.CheckingZipIntegrity" xml:space="preserve">
     <value>Checking zip integrity</value>
     <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>

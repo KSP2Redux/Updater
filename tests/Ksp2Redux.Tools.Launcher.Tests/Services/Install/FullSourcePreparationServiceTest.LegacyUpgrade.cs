@@ -1,6 +1,7 @@
 using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -159,6 +160,9 @@ public partial class FullSourcePreparationServiceTest
         int oneScan = 0;
         int prepared = 0;
         int beforeTransaction = 0;
+        var phases = new ConcurrentQueue<InstallPhaseProgress>();
+        using var clock = new InstallProgressClock(_ => { }, phases.Enqueue);
+        using var context = clock.Enter();
         var coordinator = fixture.Coordinator((name, after) =>
         {
             if (name == "catalog-pending:publish" && !after)
@@ -166,6 +170,12 @@ public partial class FullSourcePreparationServiceTest
         });
         Task Upgrade() => coordinator.UpgradeLegacyAsync(fixture.Entry.Id, () =>
         {
+            var completed = phases.Where(p => p.Total > 0 && p.Completed == p.Total).ToArray();
+            int check = Array.FindIndex(completed, p => p.Caption.StartsWith("Checking files for rollback", StringComparison.Ordinal));
+            int copy = Array.FindIndex(completed, p => p.Caption.StartsWith("Copying files for rollback", StringComparison.Ordinal));
+            Assert.That(check, Is.GreaterThanOrEqualTo(0));
+            Assert.That(copy, Is.GreaterThan(check));
+            Assert.That(completed[copy].Total, Is.EqualTo(completed[check].Total));
             fixture.Fs.File.Delete(BackupPath(fixture));
             return Task.CompletedTask;
         }, async () =>
@@ -192,6 +202,30 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(oneScan, Is.Positive);
         Assert.That(beforeTransaction - prepared, Is.EqualTo(oneScan));
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+    }
+
+    [TestCase("Checking files for rollback")]
+    [TestCase("Copying files for rollback")]
+    public async Task LegacyUpgrade_CancelRollbackCopyLeavesOriginalInPlace(string phase)
+    {
+        var fixture = Create();
+        PutLegacyBackup(fixture);
+        string backup = BackupHash(fixture);
+        using var cancellation = new CancellationTokenSource();
+        using var clock = new InstallProgressClock(_ => { }, sample =>
+        {
+            if (sample.Completed == 0 && sample.Total > 0 && sample.Caption.StartsWith(phase, StringComparison.Ordinal))
+                cancellation.Cancel();
+        });
+        using var context = clock.Enter();
+        await Assert.CatchAsync<OperationCanceledException>(() => fixture.Coordinator().UpgradeLegacyAsync(
+            fixture.Entry.Id, () => throw new AssertionException("Uninstall started after cancellation."),
+            () => throw new AssertionException("Preparation started after cancellation."),
+            _ => { }, cancellation.Token, fixture.Install));
+        Assert.That(BackupHash(fixture), Is.EqualTo(backup));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+        string parent = fixture.Fs.Path.GetDirectoryName(fixture.Install)!;
+        Assert.That(fixture.Fs.Directory.EnumerateDirectories(parent, ".redux-rollback-*"), Is.Empty);
     }
 
     /// <summary>
