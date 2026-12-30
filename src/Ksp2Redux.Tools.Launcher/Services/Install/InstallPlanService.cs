@@ -337,8 +337,37 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             handoff = fullSource!.EstimateStockHandoff(managedEntry.Id, install, cacheService.IgnoredDirectories);
         }
         EnsureEnoughDiskSpace(installPlan, install, log, handoff: handoff);
-        using var downloadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var downloadByStep = new Dictionary<int, Task<string>>();
 
+        Task InstallLegacyAsync(StockBaselineManifest? stock) => ApplyLegacyStepsAsync(installPlan, install, log, patchLog,
+            downloadProgress, stepsProgress, downloadByStep, stock, ct);
+
+        async Task DownloadAsync()
+        {
+            await DownloadPatchesAsync(installPlan, install, log, downloadProgress, downloadByStep, ct);
+            if (managedEntry is null)
+                return;
+            // Downloads can consume free space on the game volume. Check again before touching Omni.
+            EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true, handoff: handoff);
+            CacheService.ValidateRestoreTree(fileSystem, install);
+            ct.ThrowIfCancellationRequested();
+        }
+
+        if (managedEntry is not null)
+        {
+            log(Loc.Message("Install.Preparation.CheckingStock"));
+            await RestoreStockAsync(managedEntry.Id, install, log, ct, InstallLegacyAsync, DownloadAsync);
+            return;
+        }
+        await DownloadAsync();
+        if (installPlan.Steps.Count > 0) BackUpSaves(install, log, ct);
+        await InstallLegacyAsync(null);
+    }
+
+    private async Task DownloadPatchesAsync(InstallPlan installPlan, string install, Action<LogMessage> log,
+        Action<long, long> downloadProgress, Dictionary<int, Task<string>> downloadByStep, CancellationToken ct)
+    {
+        using var downloadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var requestSteps = installPlan.Steps
             .Select((step, index) => (request: step is ApplyPatchStep { DownloadRequest: { } request } ? request : null, index))
             .Where(item => item.request is not null)
@@ -350,9 +379,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             log,
             downloadProgress,
             downloadCts.Token);
-        var downloadByStep = requestSteps
-            .Select((item, index) => (item.index, task: downloadTasks[index]))
-            .ToDictionary(item => item.index, item => item.task);
+        for (int index = 0; index < requestSteps.Count; index++)
+        {
+            downloadByStep.Add(requestSteps[index].index, downloadTasks[index]);
+        }
 
         try
         {
@@ -371,21 +401,6 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         {
             await EnsureNoFilesInUseAsync(install, log, ct);
         }
-
-        Task InstallLegacyAsync(StockBaselineManifest? stock) => ApplyLegacyStepsAsync(installPlan, install, log, patchLog,
-            downloadProgress, stepsProgress, downloadByStep, stock, ct);
-
-        if (managedEntry is not null)
-        {
-            // Downloads may share the game volume. Check again while Omni is still intact.
-            EnsureEnoughDiskSpace(installPlan, install, log, downloadsComplete: true, handoff: handoff);
-            CacheService.ValidateRestoreTree(fileSystem, install);
-            ct.ThrowIfCancellationRequested();
-            await RestoreStockAsync(managedEntry.Id, install, log, ct, InstallLegacyAsync);
-            return;
-        }
-        if (installPlan.Steps.Count > 0) BackUpSaves(install, log, ct);
-        await InstallLegacyAsync(null);
     }
 
     public Task<FullSourceInstallationStatus> UninstallToStockAsync(Guid installationId, string install,
@@ -393,15 +408,24 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         RestoreStockAsync(installationId, install, log, ct, null);
 
     private async Task<FullSourceInstallationStatus> RestoreStockAsync(Guid installationId, string install,
-        Action<LogMessage> log, CancellationToken ct, Func<StockBaselineManifest?, Task>? installLegacy)
+        Action<LogMessage> log, CancellationToken ct, Func<StockBaselineManifest?, Task>? installLegacy,
+        Func<Task>? download = null)
     {
         if (fullSource is null)
             throw new InvalidOperationException("The full-source coordinator is not registered.");
+
+        async Task BeforeRestoreAsync()
+        {
+            if (download is not null)
+                await download();
+            BackUpSaves(install, log, ct);
+        }
+
         if (fullSource is FullSourceInstallationService coordinator)
             return await coordinator.UninstallToStockWithMessagesAsync(installationId, log, ct, install,
-                installLegacy, () => BackUpSaves(install, log, ct));
+                installLegacy, BeforeRestoreAsync);
 
-        BackUpSaves(install, log, ct);
+        await BeforeRestoreAsync();
         var status = await fullSource.UninstallToStockAsync(installationId,
             text => log(InstallProgressLocalization.KnownMessage(text)), ct, install);
         if (installLegacy is not null)

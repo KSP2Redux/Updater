@@ -346,6 +346,7 @@ public partial class FullSourceInstallationServiceTest
 
         const string updatedSettings = "settings changed in Omni";
         bool downloadOffline = false;
+        int requestedPatches = 0;
         var downloads = new Mock<IPatchDownloadService>(MockBehavior.Strict);
         downloads.Setup(service => service.EnqueueAll(It.IsAny<IReadOnlyList<PatchDownloadRequest>>(),
                 It.IsAny<PatchDownloadSource>(), It.IsAny<int>(), It.IsAny<Action<LogMessage>>(),
@@ -354,6 +355,7 @@ public partial class FullSourceInstallationServiceTest
                 Action<long, long> _, CancellationToken _) => requests.Select(request =>
             {
                 Assert.That(request.Patch, Is.EqualTo(versionPatch));
+                requestedPatches++;
                 if (downloadOffline)
                     return Task.FromException<string>(new HttpRequestException("Interrupted snapshot download."));
                 string staged = At(fs, fixture.Storage, $"{Guid.NewGuid():N}.patch");
@@ -521,9 +523,22 @@ public partial class FullSourceInstallationServiceTest
         disk.Setup(service => service.GetAvailableFreeSpace(temp)).Returns(long.MaxValue);
         if (removeBackup)
         {
+            int before = requestedPatches;
+            byte[] damaged = v3Archive.ToArray();
+            damaged[damaged.Length / 2] ^= 1;
+            fs.File.WriteAllBytes(fixture.Archive, damaged);
+            await Assert.ThrowsAsync<IOException>(() => ApplyAsync(fromOmni));
+            Assert.That(requestedPatches, Is.EqualTo(before), "A damaged backup must stop the download.");
+            AssertV3Bytes();
             fs.File.Delete(fixture.Archive);
             var missing = await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAsync(fromOmni));
             Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+            Assert.That(requestedPatches, Is.EqualTo(before), "Ask for the original game before downloading patches.");
+            fixture.Entry.StockSourceFolder = fs.Path.Combine(fixture.Root, "wrong-original");
+            fs.Directory.CreateDirectory(fixture.Entry.StockSourceFolder);
+            var wrong = await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAsync(fromOmni));
+            Assert.That(wrong!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+            Assert.That(requestedPatches, Is.EqualTo(before), "Reject an unusable folder before downloading patches.");
             AssertV3Bytes();
             fixture.Entry.StockSourceFolder = original;
         }

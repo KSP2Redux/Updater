@@ -680,26 +680,30 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         return await UninstallLockedAsync(entry, message => log(message.English), ct);
     }
 
-    private async Task<FullSourceInstallationStatus> UninstallLockedAsync(Ksp2InstallEntry entry, Action<LogMessage> log, CancellationToken ct)
+    private async Task<FullSourceInstallationStatus> UninstallLockedAsync(Ksp2InstallEntry entry, Action<LogMessage> log,
+        CancellationToken ct, Func<Task>? beforeRestore = null)
     {
         EnsureMutationAllowed(entry);
-        FullSourceInstallationStatus status = ReconcileLocked(entry)
+        FullSourceInstallationStatus status = ReconcileLocked(entry, ct)
             ?? throw new InvalidDataException("The installation has no full-source catalog.");
         Catalog catalog = ReadCatalog(entry)!;
         bool hasBackup = Exists(_fs.Path.Combine(Root(entry), "uninstall.zip"));
         if (hasBackup && status.ArchiveFailure is { } archiveFailure)
             throw Loc.Message("Install.Backup.RestoreRequiresVerified").ToException(message => new IOException(message, archiveFailure));
+        if (hasBackup && catalog.Archive is null)
+            throw new InvalidDataException("The live backup has no matching stock archive record.");
         StockBaselineManifest current = Manifest(catalog.Ownership);
         StockBaselineManifest stock = Manifest(catalog.Stock);
         StockBaselineManifest? restored = catalog.Release is not null || !hasBackup
             ? TryVerifyRestoredStock(catalog, current, stock, ct)
             : null;
-        string? externalStock = null;
+        string? externalStock = restored is null && !hasBackup ? RequireStockFolder(entry, catalog, ct) : null;
+        // Reuse the source verification under this lease. A failed download must leave Omni installed.
+        if (beforeRestore is not null)
+            await beforeRestore();
         string[]? existingStockPaths = null;
         if (restored is null)
         {
-            if (!hasBackup)
-                externalStock = RequireStockFolder(entry, catalog, ct);
             // A missing older ZIP still belongs to the installed release. A failed restore
             // from a separate folder has its own archive-free rollback and private copy.
             if (CanRetirePayloads && (status.ArchiveFailure is null ||
@@ -713,8 +717,6 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             existingStockPaths = VerifyCollisions(catalog, current, stock, ct, restoringStock: true);
         }
         EnsureMutationAllowed(entry);
-        if (hasBackup && catalog.Archive is null)
-            throw new InvalidDataException("The live backup has no matching stock archive record.");
         var stockSettings = hasBackup ? ReadStockBootConfig(catalog.Archive!, stock, log, ct) : [];
         Operation operation = Begin(entry, catalog, restored ?? current, stock, null, log, repair: restored is not null,
             stockArchiveSource: restored is null && hasBackup && CanRetirePayloads,
@@ -901,7 +903,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 throw new IOException("An active transaction has no pending catalog authority. Evidence retained.");
             catalog = FinishBackupRemoval(entry, catalog);
             ProjectIdentity(entry, catalog);
-            return Status(catalog, ArchiveHealth(catalog));
+            return Status(catalog, ArchiveHealth(catalog, ct));
         }
         EnsureMutationAllowed(entry);
         Operation operation = ReadOperation(entry, catalog);
@@ -1102,7 +1104,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         });
     }
 
-    private Exception? ArchiveHealth(Catalog catalog)
+    private Exception? ArchiveHealth(Catalog catalog, CancellationToken ct = default)
     {
         if (catalog.Archive is not { } archive)
         {
@@ -1115,7 +1117,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         try
         {
             _engine.ValidateControlledPath(archive.Path);
-            StockBaselineFile actual = ObserveFile(archive.Path, archive.Path, CancellationToken.None);
+            StockBaselineFile actual = ObserveFile(archive.Path, archive.Path, ct);
             if (actual.Length != archive.Length || actual.Sha256 != archive.Sha256)
                 throw new InvalidDataException("The immutable original stock archive bytes changed.");
             return null;
