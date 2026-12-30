@@ -1,4 +1,5 @@
 using Ksp2Redux.Tools.Common.Restoration;
+using System.Collections.Concurrent;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
 using Ksp2Redux.Tools.Launcher.Models;
@@ -7,6 +8,26 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
 public partial class FullSourceInstallationService
 {
+    // Support reports can quote a previous check. Never use this observation to authorize a restore.
+    private readonly ConcurrentDictionary<Guid, (StockBaselineFile Pin, bool Matched)> _lastArchiveChecks = new();
+
+    internal string DescribeStockBackup(Guid installationId)
+    {
+        // Copying diagnostics must not reconcile a pending install or hash a multi-GB archive on the UI thread.
+        var entry = Entry(installationId);
+        var catalog = ReadCatalog(entry, persistMigration: false);
+        if (catalog is null) return "unknown";
+        if (catalog.Pending is not null || catalog.BackupToRemove is not null) return "pending recovery";
+        string path = At(Root(entry), "uninstall.zip");
+        _engine.ValidateControlledPath(path);
+        if (!Exists(path)) return catalog.BackupOmitted ? "not kept" : "missing";
+        if (catalog.Archive is not { } archive) return "invalid (unrecorded archive)";
+        if (_fs.FileInfo.New(path).Length != archive.Length) return "invalid (size mismatch)";
+        if (_lastArchiveChecks.TryGetValue(installationId, out var check) && check.Pin == archive)
+            return check.Matched ? "present (last checksum matched)" : "present (last checksum failed)";
+        return "present (size matches, checksum unchecked)";
+    }
+
     private Catalog FinishBackupRemoval(Ksp2InstallEntry entry, Catalog catalog)
     {
         if (catalog.BackupToRemove is not { } archived)

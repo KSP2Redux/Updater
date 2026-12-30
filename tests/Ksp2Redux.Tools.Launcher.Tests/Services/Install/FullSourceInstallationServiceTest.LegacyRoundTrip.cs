@@ -505,6 +505,7 @@ public partial class FullSourceInstallationServiceTest
         await Assert.ThrowsAsync<HttpRequestException>(() => ApplyAsync(fromOmni));
         downloadOffline = false;
         AssertV3Bytes();
+        Assert.That(coordinator.DescribeStockBackup(fixture.Entry.Id), Does.Contain("last checksum matched"));
         Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
         Put(fs, fixture.Install, "player-notes.txt", new string('x', 64 * 1024));
         var disk = Mock.Get(fixture.Space);
@@ -529,6 +530,8 @@ public partial class FullSourceInstallationServiceTest
             fs.File.WriteAllBytes(fixture.Archive, damaged);
             await Assert.ThrowsAsync<IOException>(() => ApplyAsync(fromOmni));
             Assert.That(requestedPatches, Is.EqualTo(before), "A damaged backup must stop the download.");
+            Assert.That(coordinator.DescribeStockBackup(fixture.Entry.Id), Does.Contain("last checksum failed"),
+                "A same-size corruption found during the attempted rollback must be reported.");
             AssertV3Bytes();
             fs.File.Delete(fixture.Archive);
             var missing = await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAsync(fromOmni));

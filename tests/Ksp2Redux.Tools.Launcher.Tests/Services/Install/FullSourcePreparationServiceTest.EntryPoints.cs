@@ -420,6 +420,10 @@ public partial class FullSourcePreparationServiceTest
                 text.Contains("saves") && text.Contains(keep ? "will keep" : "won't keep") && text.Contains("Settings") == !keep),
             ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner), Times.Once);
         bool installed = answer == ButtonResult.Yes;
+        Assert.That(home.LastInstallAttempt.InstallId, Is.EqualTo(fixture.Entry.Id));
+        Assert.That(home.LastInstallAttempt.Description, Does.Contain($"stock to Omni {VERSION}"));
+        if (installed)
+            Assert.That(home.LastInstallAttempt.Description, Does.Contain("route=Stock"));
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.EqualTo(installed));
         Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.EqualTo(installed && keep));
         AssertTree(fixture.Fs, fixture.Install, installed ? fixture.Target : fixture.Stock);

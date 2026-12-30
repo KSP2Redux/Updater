@@ -1118,7 +1118,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         {
             _engine.ValidateControlledPath(archive.Path);
             StockBaselineFile actual = ObserveFile(archive.Path, archive.Path, ct);
-            if (actual.Length != archive.Length || actual.Sha256 != archive.Sha256)
+            bool matched = actual.Length == archive.Length && actual.Sha256 == archive.Sha256;
+            _lastArchiveChecks[catalog.InstallationId] = (archive, matched);
+            if (!matched)
                 throw new InvalidDataException("The immutable original stock archive bytes changed.");
             return null;
         }

@@ -27,6 +27,39 @@ public partial class FullSourcePreparationServiceTest
     private const string REPAIR_ALTERNATE_VERSION = "2.0.0.1.201";
 
     [AvaloniaTest]
+    public async Task Diagnostics_DistinguishManagedBackupDamageAndSelectedSourceWithoutExposingTheFolder()
+    {
+        var (fixture, _, settings, _, _, _, _) = await RepairControlsAsync(installedAvailable: true);
+        fixture.Entry.StockSourceFolder = fixture.StockRoot;
+        string report = settings.BuildDiagnosticInfo();
+        Assert.That(report, Does.Contain("Install type: Omni").And.Contain("Backup: present")
+            .And.Contain("Original game folder: available").And.Not.Contain(fixture.StockRoot));
+        Assert.That(report, Does.Contain("Selected: Omni").And.Contain(REPAIR_ALTERNATE_VERSION));
+        string archive = BackupPath(fixture);
+        fixture.Fs.File.WriteAllBytes(archive, "truncated"u8.ToArray());
+        fixture.Entry.StockSourceFolder = fixture.Install;
+        Assert.That(settings.BuildDiagnosticInfo(), Does.Contain("Backup: invalid").And.Contain("Original game folder: unavailable"));
+        Assert.That(fixture.Fs.File.ReadAllText(archive), Is.EqualTo("truncated"));
+        fixture.Fs.File.Delete(archive);
+        Assert.That(settings.BuildDiagnosticInfo(), Does.Contain("Backup: missing"));
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.True);
+    }
+
+    [AvaloniaTest]
+    public async Task Diagnostics_RecordAnOmniToLegacyAttemptAfterTheTargetChanges()
+    {
+        var (fixture, home, settings, _, _, _, _) =
+            await RepairControlsAsync(true, Mock.Of<ISteamDialogService>(), legacyTarget: true);
+        string report = settings.BuildDiagnosticInfo();
+        Assert.That(report, Does.Contain("Install type: Omni").And.Contain("Backup: not kept")
+            .And.Contain("Original game folder: not configured").And.Contain("Selected: legacy"));
+        await home.UpdateRedux();
+        home.SelectedVersion = null;
+        Assert.That(settings.BuildDiagnosticInfo(), Does.Contain("Last attempt: Omni to legacy").And.Contain(REPAIR_ALTERNATE_VERSION));
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.True);
+    }
+
+    [AvaloniaTest]
     public async Task RepairControls_OfferSettingsActionAndSuggestRepairAfterManagedFileMismatch()
     {
         var (fixture, home, settings, navigation, messages, plans, processes) = await RepairControlsAsync(installedAvailable: true);

@@ -41,6 +41,15 @@ public class Ksp2Install
     /// <summary>Gets the published Omni release, or null for stock and legacy installations.</summary>
     public FullSourceReleaseIdentity? ManagedRelease { get; }
 
+    internal string DiagnosticType => this switch
+    {
+        { ManagedRelease: not null } => "Omni",
+        { HasManagedCatalog: true } => "managed (release unavailable)",
+        { IsValid: false } => "unknown",
+        { Distribution: Distribution.Redux or Distribution.Prepatched } => "legacy",
+        _ => "stock"
+    };
+
     /// <summary>
     /// Compare a selected version and recipe contract with the published installation generation.
     /// </summary>

@@ -44,6 +44,9 @@ public partial class HomeTabViewModel : ViewModelBase
     [ObservableProperty]
     public partial GameVersionViewModel? SelectedVersion { get; set; }
 
+    // Keep the attempted route when a refresh changes the selection. Do not retain the plan or its download requests.
+    internal (Guid? InstallId, string Description) LastInstallAttempt { get; private set; }
+
     [ObservableProperty]
     public partial Ksp2InstallChoiceViewModel? SelectedInstall { get; set; }
 
@@ -1254,6 +1257,13 @@ public partial class HomeTabViewModel : ViewModelBase
 
     private async Task RunPlanOnInstall(InstallPlan plan, string installDir)
     {
+        var entryId = _ksp2InstallService.TargetEntry?.Id;
+        var from = _ksp2InstallService.Ksp2?.DiagnosticType ?? "unknown";
+        var target = plan.IsFullSource ? $"Omni {plan.FullSourceVersion} ({plan.FullSourceChannel})"
+            : plan.TargetVersion is { } versionTarget ? $"legacy {versionTarget}"
+            : plan.Patches ? "local patch" : "stock";
+        string attempt = plan.IsFullSourceRepair ? $"repair {target}" : $"{from} to {target}";
+        LastInstallAttempt = (entryId, attempt);
         UpdateStepsProgress(0, plan.Steps.Count);
         _installPlanService.Describe(plan, Log);
 
@@ -1290,6 +1300,8 @@ public partial class HomeTabViewModel : ViewModelBase
         }
         finally
         {
+            if (plan.UpdateRoute is { } route)
+                LastInstallAttempt = (entryId, $"{attempt}, route={route}");
             plan.ConfirmConversionAsync = null;
             if (sourceProfile is not null) sourceProfile.PendingStockSourceFolder = null;
             finished = true;

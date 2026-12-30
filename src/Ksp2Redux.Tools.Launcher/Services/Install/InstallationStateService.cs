@@ -342,7 +342,7 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
         $"The installation at '{root}' claims a full stock backup. Legacy changes are blocked. " +
         "Use the full-source installation coordinator. The backup is preserved, but has not been authenticated or verified.");
 
-    private static void CheckDirectoryBudget(Stream input)
+    internal static void CheckDirectoryBudget(Stream input)
     {
         // ZIP readers allocate the complete directory on first entry access. Validate its real
         // record boundaries before allowing that allocation, including archives with false counts.

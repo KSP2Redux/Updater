@@ -1115,11 +1115,20 @@ public partial class SettingsTabViewModel : ViewModelBase
         {
             sb.AppendLine($"Active install: {entry.Name}");
             var ksp2 = _ksp2InstallService.Ksp2;
-            var installDir = _fileSystem.Path.GetDirectoryName(entry.ExePath);
-            var reduxInstalled = installDir is not null && _fileSystem.File.Exists(_fileSystem.Path.Combine(installDir, "uninstall.zip"));
             sb.AppendLine(ksp2 is { IsValid: true }
-                ? $"Detected: {ksp2.Distribution}, version {ksp2.GameVersion}, Redux stock snapshot {(reduxInstalled ? "present" : "missing")}"
+                ? $"Detected: {ksp2.Distribution}, version {ksp2.GameVersion}"
                 : "Detected: (not currently detected as valid)");
+            sb.AppendLine($"Install type: {ksp2?.DiagnosticType ?? "unknown"}");
+            var installDir = _fileSystem.Path.GetDirectoryName(entry.ExePath);
+            sb.AppendLine($"Backup: {DescribeBackup(entry, installDir, ksp2)}");
+            var source = string.IsNullOrWhiteSpace(entry.StockSourceFolder) ? "not configured"
+                : FullSourcePreparationService.ResolveStockSourceFolder(_fileSystem, entry.StockSourceFolder, installDir) is null
+                    ? "unavailable" : "available (contents unchecked)";
+            sb.AppendLine($"Original game folder: {source}");
+            sb.AppendLine($"Selected: {DescribeSelection()}");
+            var attempt = _homeTabViewModel.LastInstallAttempt;
+            if (attempt.InstallId == entry.Id)
+                sb.AppendLine($"Last attempt: {attempt.Description}");
         }
         else
         {
@@ -1143,6 +1152,41 @@ public partial class SettingsTabViewModel : ViewModelBase
         }
 
         return report;
+    }
+
+    private string DescribeBackup(Ksp2InstallEntry entry, string? installDir, Ksp2Install? install)
+    {
+        if (installDir is null) return "unknown";
+        try
+        {
+            if (install?.HasManagedCatalog == true)
+                return _fullSource is FullSourceInstallationService service ? service.DescribeStockBackup(entry.Id) : "unknown";
+            string path = _fileSystem.Path.Combine(installDir, "uninstall.zip");
+            if (!_fileSystem.File.Exists(path)) return install?.Distribution is Distribution.Redux or Distribution.Prepatched
+                ? "missing" : "none";
+            // Legacy snapshots have no independent checksum. Check only the bounded ZIP directory.
+            using var stream = _fileSystem.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            InstallationStateService.CheckDirectoryBudget(stream);
+            return "present (ZIP directory checked, contents unchecked)";
+        }
+        catch (InvalidDataException)
+        {
+            return install?.HasManagedCatalog == true ? "unknown (invalid catalog or path)" : "invalid (ZIP directory)";
+        }
+        catch (Exception failure) when (FullSourcePreparationService.IsUnavailableStockSource(failure))
+        {
+            return "unavailable";
+        }
+    }
+
+    private string DescribeSelection()
+    {
+        var selected = _homeTabViewModel.SelectedVersion;
+        if (selected is null) return "none";
+        string type = selected.Channel == "installed" ? "installed"
+            : !_releasesFeedService.ReleasesFeed.TryGetValue(selected.Channel, out var feed) ? "unknown"
+            : feed.GetFullSourcePlan(selected.Version) is null ? "legacy" : "Omni";
+        return $"{type} {selected.Version}";
     }
 
     private void AppendFeeds(StringBuilder sb)
