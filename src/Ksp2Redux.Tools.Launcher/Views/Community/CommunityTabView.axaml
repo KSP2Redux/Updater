@@ -32,7 +32,7 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <HtmlPanel Name="Html" LinkClicked="Html_OnLinkClicked"
                                BaseStylesheet="{x:Static launcher:App.NewsStylesheet}"
-                               Text="{Binding Content}"/>
+                               Text="{Binding ArticleHtml}"/>
                 </ScrollViewer>
             </DockPanel>
         </Border>

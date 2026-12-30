@@ -16,6 +16,9 @@ public partial class NewsItemViewModel(News news) : ViewModelBase
     public string? Link => News.Link;
     public string Subtitle => $"{News.Date:d}";
 
+    // HtmlRenderer treats the rest of the article as CSS if the closing style tag ends in whitespace.
+    public string ArticleHtml => SpacedStyleEnd().Replace(Content, "</style>");
+
     /// <summary>The post's text without markup, for a short preview under the title.</summary>
     public string Excerpt { get; } = ToExcerpt(news.Content);
 
@@ -38,6 +41,9 @@ public partial class NewsItemViewModel(News news) : ViewModelBase
 
     [GeneratedRegex(@"<style(?:\s[^>]*)?>.*?</style\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex StyleBlock();
+
+    [GeneratedRegex(@"</style\s+>", RegexOptions.IgnoreCase)]
+    private static partial Regex SpacedStyleEnd();
 
     [GeneratedRegex(@"<h[1-6]\b[^>]*>.*?</h[1-6]\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex Heading();

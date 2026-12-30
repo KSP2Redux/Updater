@@ -31,4 +31,17 @@ public class NewsItemViewModelTest
         Assert.That(item.Content, Is.EqualTo(html));
         Assert.That(item.Link, Is.EqualTo("https://example.com/post"));
     }
+
+    [TestCase("</style >")]
+    [TestCase("</STYLE\n>")]
+    [TestCase("</style>")]
+    public void Article_ClosesStyleBeforeTheBodyWithoutAlteringTheFeed(string endTag)
+    {
+        const string style = "<style media=\"screen\">p > a { color: #123456; }";
+        const string body = "<p>Read <a href=\"https://example.com\">more</a>. &lt;/style &gt;</p>";
+        string html = style + endTag + body;
+        var item = new NewsItemViewModel(new News { Content = html });
+        Assert.That(item.ArticleHtml, Is.EqualTo(style + "</style>" + body));
+        Assert.That(item.Content, Is.EqualTo(html));
+    }
 }
