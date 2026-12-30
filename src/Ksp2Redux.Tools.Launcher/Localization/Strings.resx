@@ -1802,8 +1802,8 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Install log message while checking the original stock game.</comment>
   </data>
   <data name="Install.Preparation.PreparingStock" xml:space="preserve">
-    <value>Release manifest verified. Preparing local game files...</value>
-    <comment>Install log message after reading the release recipe and before preparing the local source files.</comment>
+    <value>Checking which original KSP2 files are needed to rebuild this release...</value>
+    <comment>The full release can reuse matching files. A repair or rebuild may need some, all, or none of the original game files.</comment>
   </data>
   <data name="Install.Preparation.PopulatingStockCache" xml:space="preserve">
     <value>Preparing the stock cache on disk ({0:N0} files to check or copy)...</value>
@@ -1821,13 +1821,49 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Verifying the prepatched stock files on disk...</value>
     <comment>Install log message while verifying the prepatch working copy.</comment>
   </data>
+  <data name="Install.Preparation.CheckingDirectUpdate" xml:space="preserve">
+    <value>Checking the direct update for your installed build...</value>
+    <comment>Shown before checking whether the installed game files can supply a single published update.</comment>
+  </data>
+  <data name="Install.Preparation.DirectUpdate" xml:space="preserve">
+    <value>Using a direct update from your installed game files...</value>
+    <comment>The launcher verified the installed files for a single published update.</comment>
+  </data>
   <data name="Install.Preparation.CombiningUpdates" xml:space="preserve">
-    <value>Combining the updates of {0:N0} builds into one...</value>
-    <comment>Install log message when the installed build is several builds behind, before downloading the update lists of the builds between. {0} = number of builds, always at least two.</comment>
+    <value>Reading {0:N0} updates to combine them into one...</value>
+    <comment>Shown before reading the update lists for the chosen path. {0} = number of updates, always at least two.</comment>
+  </data>
+  <data name="Install.Preparation.CombinedUpdate" xml:space="preserve">
+    <value>Using the combined update from your installed game files...</value>
+    <comment>The launcher combined several updates and verified the installed files they use.</comment>
+  </data>
+  <data name="Install.Preparation.InstalledBuildNotListed" xml:space="preserve">
+    <value>This channel doesn’t list your installed build. Checking the full release instead...</value>
+    <comment>No direct update exists and the current build cannot be found in the selected channel.</comment>
+  </data>
+  <data name="Install.Preparation.OlderBuild" xml:space="preserve">
+    <value>The selected build is older than your installed build. Checking the full release instead...</value>
+    <comment>The available updates go forward and cannot be combined to go back to this older build.</comment>
+  </data>
+  <data name="Install.Preparation.NoUpdatePath" xml:space="preserve">
+    <value>No complete series of updates connects these builds. Checking the full release instead...</value>
+    <comment>The channel has no direct or complete chain of updates between the installed and selected builds.</comment>
+  </data>
+  <data name="Install.Preparation.UpdateMissing" xml:space="preserve">
+    <value>An update file is missing from the server. Checking the full release instead...</value>
+    <comment>Shown once when an update file returns HTTP 404 and no other update path was found.</comment>
+  </data>
+  <data name="Install.Preparation.UpdateExpired" xml:space="preserve">
+    <value>An update file is no longer available. Checking the full release instead...</value>
+    <comment>Shown once when an update file returns HTTP 410 and no other update path was found.</comment>
   </data>
   <data name="Install.Preparation.CannotCombineUpdates" xml:space="preserve">
-    <value>The updates between your build and this one could not be combined. Using the original game files instead. {0}</value>
-    <comment>Install log message when the launcher continues with the slower way that needs the original stock KSP2 files. {0} is the error detail.</comment>
+    <value>The available updates can’t be combined. Checking the full release instead...</value>
+    <comment>An intermediate update description or a combination of update files is invalid or incompatible.</comment>
+  </data>
+  <data name="Install.Preparation.IncompatibleUpdateSource" xml:space="preserve">
+    <value>This update can’t use your installed files. Checking the full release instead...</value>
+    <comment>The available update cannot be based on the installed files. This does not necessarily mean that they are damaged.</comment>
   </data>
   <data name="Install.Preparation.ReleasePacks" xml:space="preserve">
     <value>Downloading only the packs you don’t have...</value>
@@ -1913,6 +1949,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.Progress.CaptionCountWithUnit" xml:space="preserve">
     <value>{0} ({1:N0}/{2:N0} {3})</value>
     <comment>Install progress bar caption. {0} is the phase title, {1} is the number completed, {2} is the total, and {3} is a unit label such as files.</comment>
+  </data>
+  <data name="Install.Progress.CheckingUpdates" xml:space="preserve">
+    <value>Checking available updates</value>
+    <comment>Progress bar title while checking the updates published for each build between the installed and selected versions.</comment>
+  </data>
+  <data name="Install.Progress.CombiningUpdates" xml:space="preserve">
+    <value>Combining updates</value>
+    <comment>Progress bar title while combining verified update instructions into a single update.</comment>
   </data>
   <data name="Install.Progress.CheckingCleanupFiles" xml:space="preserve">
     <value>Checking the temporary files and rollback data before cleanup...</value>
@@ -2041,6 +2085,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.Progress.Units.Files" xml:space="preserve">
     <value>files</value>
     <comment>Unit label after the completed and total counts in an install progress phase.</comment>
+  </data>
+  <data name="Install.Progress.Units.Builds" xml:space="preserve">
+    <value>builds</value>
+    <comment>Unit after a progress count of game builds checked for updates.</comment>
+  </data>
+  <data name="Install.Progress.Units.Updates" xml:space="preserve">
+    <value>updates</value>
+    <comment>Unit after a progress count of updates being combined.</comment>
   </data>
   <data name="Install.Progress.Units.Packs" xml:space="preserve">
     <value>packs</value>

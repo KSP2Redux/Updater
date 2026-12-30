@@ -690,12 +690,13 @@ public partial class FullSourcePreparationServiceTest
         string[] order = events.ToArray();
         Assert.That(order[0], Is.EqualTo("Checking the original game files..."));
         int manifest = Array.IndexOf(order, "release.json");
-        int stock = Array.IndexOf(order, "Release manifest verified. Preparing local game files...");
+        int stock = Array.IndexOf(order, LocalizationService.Default.Message("Install.Preparation.PreparingStock").English);
         int fetching = Array.IndexOf(order, "Downloading only the packs you don’t have...");
         int firstPack = Array.IndexOf(order, "pack");
         int reconstruction = Array.FindIndex(order, line => line.Contains("packs are ready", StringComparison.Ordinal));
         Assert.Multiple(() =>
         {
+            Assert.That(plan.UpdateRoute, Is.EqualTo(FullSourceUpdateRoute.Stock));
             Assert.That(manifest, Is.GreaterThan(0));
             Assert.That(stock, Is.GreaterThan(manifest));
             Assert.That(fetching, Is.GreaterThan(stock));
@@ -1137,8 +1138,10 @@ public partial class FullSourcePreparationServiceTest
         string[]? preparedFiles = null;
         StockBaselineManifest? preparedLayout = null;
         long updateMarkerBytes = fixture.Fs.FileInfo.New(At(fixture.Fs, updateArtifactRoot, "release.json")).Length;
+        var messages = new List<LogMessage>();
         void ObservePreparedStage(LogMessage message)
         {
+            messages.Add(message);
             if (message.English != "Verifying and applying the prepared release...")
                 return;
             string stage = fixture.Fs.Directory.EnumerateDirectories(stages).Single(path => !beforeStages.Contains(path));
@@ -1198,6 +1201,12 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fixture.Fs.Directory.EnumerateFileSystemEntries(stages), Is.EquivalentTo(beforeStages));
 
         bool usesInstalledSource = scenario is "update" or "legacy";
+        var loc = LocalizationService.Default;
+        Assert.That(plan.UpdateRoute, Is.EqualTo(usesInstalledSource ? FullSourceUpdateRoute.Direct : FullSourceUpdateRoute.Stock));
+        Assert.That(messages, Has.Exactly(usesInstalledSource ? 1 : 0).EqualTo(loc.Message("Install.Preparation.DirectUpdate")));
+        Assert.That(messages, Has.Exactly(usesInstalledSource ? 0 : 1).EqualTo(loc.Message("Install.Preparation.PreparingStock")));
+        Assert.That(messages, Has.Exactly(missingJournal ? 1 : 0).EqualTo(loc.Message("Install.Preparation.IncompatibleUpdateSource")));
+        Assert.That(messages, Does.Not.Contain(loc.Message("Install.Preparation.CombinedUpdate")));
         int[] expectedPacks = usesInstalledSource ? updatePacks : stockPacks;
         if (scenario is "repair" or "unsupported" or "legacy-missing-journal")
         {

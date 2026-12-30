@@ -3,6 +3,8 @@ using Ksp2Redux.Tools.Launcher.Services.Install;
 
 namespace Ksp2Redux.Tools.Launcher.Models;
 
+internal enum FullSourceUpdateRoute { Direct, Combined, Stock }
+
 public class InstallPlan
 {
     /// <summary>Removes Redux by restoring the uninstall.zip snapshot.</summary>
@@ -36,6 +38,9 @@ public class InstallPlan
     internal Func<OmniConversion, Task<bool>>? ConfirmConversionAsync { get; set; }
 
     internal GameVersion? TargetVersion { get; set; }
+
+    // The route chosen during preparation, never a prediction made when listing releases.
+    internal FullSourceUpdateRoute? UpdateRoute { get; set; }
 
     public List<Step> Steps { get; init; } = [];
 
