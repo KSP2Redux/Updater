@@ -364,7 +364,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             if (file.Name == "uninstall.zip" && prefix == "") continue;
             if (prefix == "" && omitPrepatchMarker && PathComparer(fileSystem, directory).Equals(file.Name, Ksp2Install.PrepatchMarker))
                 continue;
-            archive.CreateEntryFromFile(file.FullName, fileSystem.Path.Combine(prefix, file.Name));
+            archive.CreateEntryFromFile(file.FullName, fileSystem.Path.Combine(prefix, file.Name).Replace(fileSystem.Path.DirectorySeparatorChar, '/'));
         }
 
         foreach (var subDir in dir.GetDirectories())
@@ -434,7 +434,9 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             {
                 ct.ThrowIfCancellationRequested();
                 ValidateArchiveDestination(directory, entry.FullName);
-                string name = entry.FullName.Replace(fileSystem.Path.DirectorySeparatorChar, '/');
+                string name = entry.FullName.Replace('\\', '/');
+                if (name.EndsWith('/') && entry.Length != 0)
+                    throw UnsafeInterruptedRestore();
                 bool fingerprint = extracted is not null || !LegacyFileRecovery.IsStockPayload(name) ||
                     name is "KSP2_x64_Data/boot.config" or "KSP2_x64_Data/Plugins/Steamworks.NET.txt";
                 using var item = verification.BeginFile();
@@ -637,7 +639,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 {
                     if (!recorded || fileSystem.Directory.Exists(absent)) throw UnsafeInterruptedRestore();
                     fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(live)!);
-                    recovery?.ClearParkedPath(live);
+                    recovery?.ClearRestoreConflict(live);
                     fileSystem.File.Move(saved, live, overwrite: upgrade?.TryConsumeFile(live) == true);
                 }
                 else if (fileSystem.Directory.Exists(absent))
@@ -646,7 +648,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                     if (fileSystem.File.Exists(live))
                     {
                         if (recovery != null)
-                            recovery.ClearParkedPath(live);
+                            recovery.ClearRestoreConflict(live);
                         else
                         {
                             upgrade?.Require(live, directory: false);
@@ -670,7 +672,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                     if (!recorded && !(keepConfig && dir == CONFIG))
                         continue;
                     if (recovery != null)
-                        recovery.ClearParkedPath(live);
+                        recovery.ClearRestoreConflict(live);
                     else
                         DeleteRestoreDirectory(fileSystem, live);
                 }

@@ -476,7 +476,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             try
             {
                 await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false,
-                    recovery.RecordWrite, () => recovery.Prepare(patch, zipFileService));
+                    recovery.RecordWrite, () => recovery.Prepare(patch, zipFileService), recovery.ForgetRemovedOutputs);
             }
             finally
             {

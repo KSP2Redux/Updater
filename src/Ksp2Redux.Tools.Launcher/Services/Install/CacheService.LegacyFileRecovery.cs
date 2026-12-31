@@ -48,25 +48,31 @@ public partial class CacheService
             _originalHashes = new Dictionary<string, byte[]>(comparer);
             foreach (string target in targets)
             {
-                string name = target.Replace(fs.Path.DirectorySeparatorChar, '/');
+                string name = target.Replace('\\', '/');
                 if (!name.EndsWith('/'))
                     _targets.Add(name);
-                for (int slash = name.LastIndexOf('/'); slash > 0; slash = name.LastIndexOf('/'))
-                {
-                    name = name[..slash];
-                    if (!_directories.Add(name)) break;
-                }
+                AddParents(name, _directories);
+            }
+        }
+
+        internal static void AddParents(string name, HashSet<string> directories)
+        {
+            for (int slash = name.LastIndexOf('/'); slash > 0; slash = name.LastIndexOf('/'))
+            {
+                name = name[..slash];
+                if (!directories.Add(name))
+                    break;
             }
         }
 
         // A file can block a required directory, or sit underneath a path the
         // installer is about to replace as a whole. Only compare complete components.
-        private bool Conflicts(string name)
+        internal static bool Conflicts(string name, HashSet<string> files, HashSet<string> directories)
         {
-            if (_directories.Contains(name)) return true;
+            if (directories.Contains(name)) return true;
             while (true)
             {
-                if (_targets.Contains(name)) return true;
+                if (files.Contains(name)) return true;
                 int slash = name.LastIndexOf('/');
                 if (slash < 0) return false;
                 name = name[..slash];
@@ -75,16 +81,16 @@ public partial class CacheService
 
         internal void RecordOriginal(string name, byte[] hash) => _originalHashes[name] = hash;
 
-        // An interrupted extraction can leave a mix of archived files and new
-        // player files at a parked path. Only discard bytes we recognize.
-        internal void ClearParkedPath(string path)
+        // A parked path or a streaming file can now be a directory containing
+        // both patch outputs and player files. Only discard bytes we recognize.
+        internal void ClearRestoreConflict(string path)
         {
             if (_fs.Directory.Exists(path))
             {
                 var folder = _fs.DirectoryInfo.New(path);
                 RejectLink(folder);
                 foreach (var child in folder.GetFileSystemInfos())
-                    ClearParkedPath(child.FullName);
+                    ClearRestoreConflict(child.FullName);
                 folder.Delete();
                 return;
             }
@@ -132,7 +138,7 @@ public partial class CacheService
             if (_originalHashes.ContainsKey(name))
                 return MatchesOriginal(name, _fs.Path.Combine(_root, relative)) ? FileAction.Restore : FileAction.Preserve;
             if (IsRuntimeLocation(_fs, name)) return FileAction.Preserve;
-            return Conflicts(name) ? FileAction.Preserve : FileAction.Leave;
+            return Conflicts(name, _targets, _directories) ? FileAction.Preserve : FileAction.Leave;
         }
 
         // Legacy ZIPs have no ownership manifest. Only exempt recognized stock
@@ -239,20 +245,21 @@ public partial class CacheService
             {
                 if (!IsStreamingFile(name))
                     continue;
-                string relative = name.Replace('/', _fs.Path.DirectorySeparatorChar);
                 string path = _root;
-                foreach (string part in relative.Split(_fs.Path.DirectorySeparatorChar)[..^1])
+                string[] parts = name.TrimEnd('/').Split('/');
+                for (int i = 0; i < parts.Length; i++)
                 {
-                    path = _fs.Path.Combine(path, part);
+                    path = _fs.Path.Combine(path, parts[i]);
+                    // A file can block a required parent. An explicit directory
+                    // entry in the ZIP does not own the contents of a live folder.
+                    if (_fs.File.Exists(path) || (i == parts.Length - 1 && !name.EndsWith('/')))
+                    {
+                        ClearRestoreConflict(path);
+                        break;
+                    }
                     if (!_fs.Directory.Exists(path))
                         break;
                     RejectLink(_fs.DirectoryInfo.New(path));
-                }
-                var file = _fs.FileInfo.New(_fs.Path.Combine(_root, relative));
-                if (file.Exists)
-                {
-                    RejectLink(file);
-                    HandleFile(file, relative);
                 }
             }
         }
@@ -260,8 +267,18 @@ public partial class CacheService
         internal bool IsStreamingFile(string name) =>
             name.StartsWith("KSP2_x64_Data/StreamingAssets/", _comparison);
 
+        internal bool IsGeneratedStreamingPath(string name)
+        {
+            const string prefix = "KSP2_x64_Data/StreamingAssets/";
+            if (!name.StartsWith(prefix, _comparison))
+                return false;
+            int end = name.IndexOf('/', prefix.Length);
+            string folder = end < 0 ? name[prefix.Length..] : name[prefix.Length..end];
+            return StreamingPurge.Any(item => item.Equals(folder, _comparison));
+        }
+
         internal void ProtectConflict(string relative, PatchOperation.PatchAction action, byte[]? original,
-            Dictionary<string, string> saved)
+            Dictionary<string, (string Path, bool Restore)> saved)
         {
             bool remove = action == PatchOperation.PatchAction.Remove;
             bool binary = action == PatchOperation.PatchAction.Patch;
@@ -324,7 +341,10 @@ public partial class CacheService
                         return;
                 }
                 string backup = Preserve(file, name, copy: input);
-                saved[name] = backup;
+                // An older installation lacks our output index. A verified delta input
+                // or removed tree in a Redux-only folder must not return over stock.
+                // An Add can displace an unrelated player file, so undo that on rollback.
+                saved[name] = (backup, !(input || remove) || !IsGeneratedStreamingPath(portable));
             }
         }
 

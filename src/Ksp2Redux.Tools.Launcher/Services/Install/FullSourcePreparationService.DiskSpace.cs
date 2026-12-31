@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
@@ -67,10 +68,9 @@ public partial class FullSourcePreparationService
         var baselines = descriptor.Baselines.Select(source => StockBaselineManifest.FromJson(source.Manifest)).ToArray();
         var target = StockBaselineManifest.FromJson(descriptor.TargetManifest);
         // A profile can move while its old archive stays beside the previous game.
-        // Count a backup until we can match its root and stock contract. Unix file
-        // permissions are part of that contract and are only known after the scan.
+        // Count a backup until we can match its root and stock contract.
         long archive = entry.KeepStockBackup
-            ? EstimateBackupGrowth(install, storage, baselines, legacyZipBytes > 0) : 0;
+            ? EstimateBackupGrowth(install, storage, baselines, legacyZipBytes > 0, ct) : 0;
         long transaction = baselines.Min(source => EstimateTransaction(install, storage, source, target, source));
         long packs = prepatch is null ? baselines.Min(RequiredPackBytes) : RequiredPackBytes(prepatch);
         long working = prepatch is null || cached ? 0
@@ -94,9 +94,13 @@ public partial class FullSourcePreparationService
             : EstimatePackCacheGrowth(ReleaseRecipePipeline.GetRequiredPackIndices(recipe, source).Select(index => recipe.Packs[index]), ct);
     }
 
-    private long EstimateBackupGrowth(string install, string storage, StockBaselineManifest[] baselines, bool legacy)
+    private long EstimateBackupGrowth(string install, string storage, StockBaselineManifest[] baselines, bool legacy, CancellationToken ct)
     {
-        var missing = baselines.Where(source => _os.IsNativeUnix() || !HasMatchingBackup(install, storage, source)).ToArray();
+        bool unix = _os.IsNativeUnix();
+        var portable = unix && baselines.Any(source => !source.HasUnixMetadata)
+            ? RetainedPortableBaselines(install, storage, ct) : null;
+        var missing = baselines.Where(source => portable != null && !source.HasUnixMetadata
+            ? !portable.Contains(Digest(source.ToJson())) : !HasMatchingBackup(install, storage, source)).ToArray();
         if (missing.Length == 0)
             return 0;
         long maximum = missing.Max(EstimateArchiveSpace);
@@ -118,6 +122,38 @@ public partial class FullSourcePreparationService
         bool Matches(StockBaselineManifest source) => source.Files.Any(file =>
             file.Path == Ksp2Install.KSP2_EXE_NAME && file.Length == exe.Length && file.Sha256 == hash);
         return baselines.Any(Matches) && !missing.Any(Matches) ? 0 : maximum;
+    }
+
+    // A portable release omits the permissions recorded in a local Unix backup.
+    // Match the complete archive name first, then compare its portable contract.
+    // HasReusableBackup checks actual restored modes again before staging.
+    private HashSet<string> RetainedPortableBaselines(string install, string storage, CancellationToken ct)
+    {
+        var retained = new HashSet<string>(StringComparer.Ordinal);
+        if (!_fs.Directory.Exists(storage))
+            return retained;
+        _paths.ValidateControlledPath(storage);
+        foreach (string path in _fs.Directory.EnumerateFiles(storage, "*-released-stock.zip"))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (_archive.ReadEmbeddedManifest(path, ct) is not { } bytes)
+                    continue;
+                string name = FullSourceInstallationService.ReleasedStockArchiveName(install, bytes, windows: false);
+                if (_fs.Path.GetFileName(path) != name)
+                    continue;
+                var stored = StockBaselineManifest.FromJson(bytes);
+                if (stored.HasUnixMetadata && stored.ToJson().AsSpan().SequenceEqual(bytes))
+                    retained.Add(Digest(stored.WithoutUnixPermissions().ToJson()));
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                JsonException or ArgumentException or KeyNotFoundException or FormatException or InvalidOperationException or OverflowException)
+            {
+                // An unreadable or unrelated archive cannot lower the required free space.
+            }
+        }
+        return retained;
     }
 
     private bool SameVolume(string stages, string install) => _fs is RealFileSystem && _os.IsNativeUnix()

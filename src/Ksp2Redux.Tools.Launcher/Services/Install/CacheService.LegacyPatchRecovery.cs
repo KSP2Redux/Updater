@@ -22,7 +22,7 @@ public partial class CacheService
         // identifies bytes at paths independently observed in the live tree.
         private sealed record PatchIndex(long ArchiveLength, long LastWriteTicks, Dictionary<string, byte[]> Files);
 
-        private readonly Dictionary<string, string> _saved = new(PathComparer(fs, root));
+        private readonly Dictionary<string, (string Path, bool Restore)> _saved = new(PathComparer(fs, root));
         private readonly ConcurrentDictionary<string, byte[]> _written = new(PathComparer(fs, root));
         private string? _index;
 
@@ -65,10 +65,11 @@ public partial class CacheService
             }
         }
 
-        private void ForgetRemovedOutputs(HashSet<string> removed)
+        internal void ForgetRemovedOutputs(IReadOnlyList<string> completed)
         {
-            if (removed.Count == 0)
+            if (_written.IsEmpty)
                 return;
+            var removed = new HashSet<string>(completed, PathComparer(fs, root));
             foreach (string name in _written.Keys)
             {
                 for (string? path = name; !string.IsNullOrEmpty(path); path = fs.Path.GetDirectoryName(path))
@@ -136,18 +137,12 @@ public partial class CacheService
         internal void Prepare(Ksp2Patch patch, IZipFileService archives)
         {
             using var recovery = new LegacyFileRecovery(fs, root, [], log, Outputs);
-            var removed = new HashSet<string>(PathComparer(fs, root));
             // Resolve the whole manifest before moving any files. A later delta can
             // encounter new files, even in a folder the first patch never touched.
             foreach (var (relative, action, original) in patch.ReplacementPaths(root).ToArray())
             {
                 recovery.ProtectConflict(relative, action, original, _saved);
-                if (action == PatchOperation.PatchAction.Remove)
-                    removed.Add(relative);
             }
-            // A file removed by this patch can be the parent of newly written files.
-            // Forget old hashes before recording those children.
-            ForgetRemovedOutputs(removed);
             BackUpStreamingInputs(recovery, archives);
         }
 
@@ -156,23 +151,32 @@ public partial class CacheService
         // Work on a copy so a failed append leaves the previous archive intact.
         private void BackUpStreamingInputs(LegacyFileRecovery recovery, IZipFileService archives)
         {
-            var inputs = _saved.Where(pair => recovery.IsStreamingFile(pair.Key.Replace(fs.Path.DirectorySeparatorChar, '/')))
-                .ToArray();
+            var inputs = _saved.Select(pair => (Name: pair.Key.Replace(fs.Path.DirectorySeparatorChar, '/'), pair.Value.Path))
+                .Where(input => recovery.IsStreamingFile(input.Name) && !recovery.IsGeneratedStreamingPath(input.Name) &&
+                    !input.Name.Contains('\\')).ToArray();
             if (inputs.Length == 0)
                 return;
             string archive = fs.Path.Combine(root, "uninstall.zip");
             if (!fs.File.Exists(archive))
                 return;
             RejectLink(fs.FileInfo.New(archive));
-            var names = new HashSet<string>(PathComparer(fs, root));
+            // The ZIP is portable and case-insensitive even when the game drive is not.
+            // A later addition that conflicts with the original shape stays in recovery.
+            List<(string Name, string Path)> missing = [];
             using (var stream = fs.File.OpenRead(archive))
-            using (var zip = archives.NewArchive(stream, ZipArchiveMode.Read, false))
             {
-                foreach (var entry in zip.Entries)
-                    names.Add(entry.FullName.Replace('/', fs.Path.DirectorySeparatorChar));
+                var (files, directories) = InstallationStateService.ReadLegacyArchivePaths(fs, archives, stream)
+                    ?? throw UnsafeInterruptedRestore();
+                foreach (var input in inputs)
+                {
+                    if (LegacyFileRecovery.Conflicts(input.Name, files, directories))
+                        continue;
+                    files.Add(input.Name);
+                    LegacyFileRecovery.AddParents(input.Name, directories);
+                    missing.Add(input);
+                }
             }
-            var missing = inputs.Where(pair => !names.Contains(pair.Key)).ToArray();
-            if (missing.Length == 0)
+            if (missing.Count == 0)
                 return;
 
             string copy = $"{archive}.{Guid.NewGuid():N}.tmp";
@@ -186,9 +190,14 @@ public partial class CacheService
                     {
                         RejectLink(fs.FileInfo.New(saved));
                         using var source = fs.File.OpenRead(saved);
-                        using var target = zip.CreateEntry(name.Replace(fs.Path.DirectorySeparatorChar, '/'), CompressionLevel.Fastest).Open();
+                        using var target = zip.CreateEntry(name, CompressionLevel.Fastest).Open();
                         source.CopyTo(target);
                     }
+                }
+                using (var stream = fs.File.OpenRead(copy))
+                {
+                    if (InstallationStateService.ReadLegacyArchivePaths(fs, archives, stream) is null)
+                        throw UnsafeInterruptedRestore();
                 }
                 fs.File.Move(copy, archive, overwrite: true);
             }
@@ -201,9 +210,9 @@ public partial class CacheService
 
         internal void RestoreLooseInputs(bool includeRuntime = false)
         {
-            foreach (var (relative, saved) in _saved)
+            foreach (var (relative, (saved, restore)) in _saved)
             {
-                if (!includeRuntime && !LegacyFileRecovery.RestoreOnRollback(fs, root, relative))
+                if (!includeRuntime && (!restore || !LegacyFileRecovery.RestoreOnRollback(fs, root, relative)))
                     continue;
                 // The stock ZIP and any newer player edits take precedence. Leave the
                 // preserved copy available in either case, at the location we reported.

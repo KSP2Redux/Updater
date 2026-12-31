@@ -398,6 +398,153 @@ public class LegacyRestoreSafetyTest
         Assert.That(_fs.File.ReadAllText(At(file)), Is.EqualTo("prior"));
     }
 
+    private string Delta(string? before, string? after)
+    {
+        string directory = _fs.Path.Combine(_parent, Guid.NewGuid().ToString("N"));
+        string prior = _fs.Path.Combine(directory, "prior");
+        string next = _fs.Path.Combine(directory, "next");
+        WriteTree(prior, before, "prior");
+        WriteTree(next, after, "replacement");
+        string patch = _fs.Path.Combine(directory, "assets.patch");
+        Ksp2Patch.FromDiff(_fs, patch, prior, next, checkRemovals: true).Dispose();
+        return patch;
+
+        void WriteTree(string root, string? relative, string text)
+        {
+            // Keep the surrounding tree present so the diff removes only the intended item.
+            string audio = _fs.Path.Combine(root, "KSP2_x64_Data", "StreamingAssets", "Audio");
+            _fs.Directory.CreateDirectory(audio);
+            _fs.File.WriteAllText(_fs.Path.Combine(audio, "retained.bnk"), "unchanged");
+            if (relative is null)
+                return;
+            string path = _fs.Path.Combine(root, relative.Replace('/', _fs.Path.DirectorySeparatorChar));
+            _fs.Directory.CreateDirectory(_fs.Path.GetDirectoryName(path)!);
+            _fs.File.WriteAllText(path, text);
+        }
+    }
+
+    [TestCase("ReduxSDK/linked-addressables-build.json", false)]
+    [TestCase("ReduxSDK/linked-addressables-build.json", true)]
+    [TestCase("EntityScenes/scene.entities", false)]
+    [TestCase("EntityScenes/scene.entities", true)]
+    public async Task AnOlderSnapshotCannotAddGeneratedFilesToTheStockBackup(string suffix, bool rollback)
+    {
+        string path = $"KSP2_x64_Data/StreamingAssets/{suffix}";
+        Put(path, "prior");
+        var delta = new InstallPlan();
+        if (rollback)
+            delta.ApplyPatchFile(_fs.Path.Combine(_parent, "missing.patch"));
+        delta.ApplyPatchFile(Delta(path, path));
+        if (rollback)
+        {
+            var failure = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(delta));
+            Assert.That(failure!.RolledBack, Is.True);
+        }
+        else
+        {
+            await Apply(delta);
+            Assert.That(_fs.File.ReadAllText(At(path)), Is.EqualTo("replacement"));
+            var uninstall = new InstallPlan();
+            uninstall.Uninstall();
+            await Apply(uninstall);
+        }
+        Assert.That(_fs.File.Exists(At(path)), Is.False);
+        AssertPreserved(path, "prior");
+    }
+
+    [TestCase(true, true)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(false, false)]
+    public async Task StreamingDeltaKeepsTheOriginalShapeAndPreservesLaterAdditions(bool originalFile, bool remove)
+    {
+        const string path = "KSP2_x64_Data/StreamingAssets/Audio/Format";
+        string original = originalFile ? path : path + "/original.bnk";
+        string output = originalFile ? path + "/new.bnk" : path;
+        string player = originalFile ? path + "/custom.bnk" : path;
+        Put(original, "prior");
+        var delta = new InstallPlan();
+        delta.ApplyPatchFile(Delta(original, output));
+        await Apply(delta);
+        Assert.That(_fs.File.ReadAllText(At(output)), Is.EqualTo("replacement"));
+        Put(player, "personal");
+        if (remove)
+        {
+            var next = new InstallPlan();
+            next.ApplyPatchFile(Delta(output, null));
+            await Apply(next);
+        }
+        var state = new InstallationStateService(_fs, new ZipFileService(_fs));
+        Assert.That(state.Inspect(_root).LegacyMutationBlockReason, Is.Null);
+        var uninstall = new InstallPlan();
+        uninstall.Uninstall();
+        await Apply(uninstall);
+        Assert.That(_fs.File.ReadAllText(At(original)), Is.EqualTo("prior"));
+        Assert.That(_fs.File.Exists(At(output)), Is.False);
+        AssertPreserved(player, "personal");
+    }
+
+    private void AssertPreserved(string name, string contents)
+    {
+        string saved = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*")
+            .Single(folder => _fs.File.Exists(_fs.Path.Combine(folder, name)));
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(saved, name)), Is.EqualTo(contents));
+        Assert.That(_messages, Has.Some.Contains(saved));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    [Platform("Win")]
+    public async Task FailedRemovalKeepsEarlierPatchOwnershipUntilRestored(bool retry)
+    {
+        const string name = "steam_appid.txt";
+        var first = new InstallPlan();
+        first.ApplyPatchFile(PatchFile(name, "earlier release"));
+        await Apply(first);
+        var removal = new InstallPlan();
+        removal.ApplyPatchFile(PatchFile(name, null));
+        using var locked = _fs.File.Open(At(name), FileMode.Open, FileAccess.Read, FileShare.Read);
+        _onOpen = () =>
+        {
+            locked.Dispose();
+            if (retry)
+                throw new IOException("Temporarily unavailable backup");
+        };
+        var failed = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(removal));
+        Assert.That(failed!.RolledBack, Is.EqualTo(!retry));
+        if (retry)
+        {
+            _onOpen = null;
+            var uninstall = new InstallPlan();
+            uninstall.Uninstall();
+            await Apply(uninstall);
+        }
+        Assert.That(_fs.File.Exists(At(name)), Is.False);
+    }
+
+    [Test]
+    public async Task WindowsBackupRestoresTheAssemblyAndPreservesAChangedStreamingFile()
+    {
+        const string assembly = "KSP2_x64_Data/Managed/Assembly-CSharp.dll";
+        const string audio = "KSP2_x64_Data/StreamingAssets/Audio/Bank.bnk";
+        Put(audio, "personal");
+        using (var zip = new ZipArchive(_fs.File.Create(_archive), ZipArchiveMode.Create))
+        {
+            using (var game = zip.CreateEntry(Ksp2Install.KSP2_EXE_NAME).Open())
+                game.Write("original game"u8);
+            using (var code = zip.CreateEntry(assembly.Replace('/', '\\')).Open())
+                code.Write("original code"u8);
+            using var bank = zip.CreateEntry(audio.Replace('/', '\\')).Open();
+            bank.Write("original audio"u8);
+        }
+        var uninstall = new InstallPlan();
+        uninstall.Uninstall();
+        await Apply(uninstall);
+        Assert.That(_fs.File.ReadAllText(At(assembly)), Is.EqualTo("original code"));
+        Assert.That(_fs.File.ReadAllText(At(audio)), Is.EqualTo("original audio"));
+        AssertPreserved(audio, "personal");
+    }
+
     [TestCase("added")]
     [TestCase("removed")]
     [TestCase("modified")]

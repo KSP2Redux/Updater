@@ -311,7 +311,8 @@ public class Ksp2Patch : IDisposable
         Action<string>? error,
         bool logFiles,
         Action<string, byte[]>? written,
-        Action? prepare = null
+        Action? prepare = null,
+        Action<IReadOnlyList<string>>? removed = null
     )
     {
         if (!_fileSystem.Directory.Exists(targetDirectory))
@@ -355,19 +356,31 @@ public class Ksp2Patch : IDisposable
             // removals before starting writes under any of the same names.
             using var applying = new FileWorkProgress(InstallProgressMessages.ApplyingPatches, operations.Length,
                 new InstallProgressMessage(""));
-            foreach (var operation in operations)
+            List<string>? completed = removed is null ? null : [];
+            try
             {
-                if (operation.Action != PatchOperation.PatchAction.Remove)
-                    continue;
-                using var item = applying.BeginFile();
-                string name = NormalizeEntryPath(operation.FileName);
-                string path = ResolveContainedPath(targetDirectory, name);
-                detail?.Invoke($"Deleting {name}");
-                if (_fileSystem.Directory.Exists(path))
-                    _fileSystem.Directory.Delete(path, true);
-                else if (_fileSystem.File.Exists(path))
-                    _fileSystem.File.Delete(path);
-                item.Complete();
+                foreach (var operation in operations)
+                {
+                    if (operation.Action != PatchOperation.PatchAction.Remove)
+                        continue;
+                    using var item = applying.BeginFile();
+                    string name = NormalizeEntryPath(operation.FileName);
+                    string path = ResolveContainedPath(targetDirectory, name);
+                    detail?.Invoke($"Deleting {name}");
+                    if (_fileSystem.Directory.Exists(path))
+                        _fileSystem.Directory.Delete(path, true);
+                    else if (_fileSystem.File.Exists(path))
+                        _fileSystem.File.Delete(path);
+                    completed?.Add(_fileSystem.Path.GetRelativePath(targetDirectory, path));
+                    item.Complete();
+                }
+            }
+            finally
+            {
+                // Keep ownership of locked files for rollback. Retire completed removals
+                // before a new child can reuse one of their paths.
+                if (completed is { Count: > 0 })
+                    removed!(completed);
             }
 
             // Apply the remaining independent writes in parallel.

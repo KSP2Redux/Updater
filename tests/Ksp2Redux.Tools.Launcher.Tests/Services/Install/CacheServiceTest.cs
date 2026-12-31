@@ -659,19 +659,21 @@ public class CacheServiceTest
     [Test]
     public void AddFolder_ManagedShapesRuntime_IsIncludedInUninstallSnapshot()
     {
-        var (service, fs, _) = MakeService();
-        string managedDirectory = fs.Path.Combine(InstallDir, "KSP2_x64_Data", "Managed");
+        using var game = new NativeLinuxFixture("-legacy-zip");
+        var fs = game.FileSystem;
+        WriteGame(fs, game.Root);
+        string managedDirectory = fs.Path.Combine(game.Root, "KSP2_x64_Data", "Managed");
         string shapesPath = fs.Path.Combine(managedDirectory, "ShapesRuntime.dll");
-        fs.Directory.CreateDirectory(managedDirectory);
         fs.File.WriteAllText(shapesPath, "stock shapes");
-        var archive = new Mock<Ksp2Redux.Tools.Common.Wrappers.IZipArchive>();
+        var zip = new ZipFileService(fs);
+        var service = new CacheService(fs, zip, new InstallationStateService(fs, zip));
 
-        service.AddFolder(archive.Object, InstallDir, "");
+        service.RecursivelyCreateCache(game.Root);
 
-        archive.Verify(
-            candidate => candidate.CreateEntryFromFile(
-                shapesPath,
-                fs.Path.Combine("KSP2_x64_Data", "Managed", "ShapesRuntime.dll")),
-            Times.Once);
+        using var archive = zip.OpenRead(fs.Path.Combine(game.Root, "uninstall.zip"));
+        var entry = archive.GetEntry("KSP2_x64_Data/Managed/ShapesRuntime.dll");
+        Assert.That(entry, Is.Not.Null);
+        using var reader = new StreamReader(entry!.Open());
+        Assert.That(reader.ReadToEnd(), Is.EqualTo("stock shapes"));
     }
 }

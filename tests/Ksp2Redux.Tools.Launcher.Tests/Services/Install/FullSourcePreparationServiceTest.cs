@@ -20,6 +20,7 @@ using Ksp2Redux.Tools.Launcher.Services.Game;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Steam;
+using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Ksp2Redux.Tools.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -1687,6 +1688,65 @@ public partial class FullSourcePreparationServiceTest
             });
         await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    [Platform("Linux")]
+    public async Task LegacyUpgradeCountsTheRetainedLinuxBackupOnlyAtItsOriginalRoot(bool originalRoot)
+    {
+        using var native = new NativeLinuxFixture("-retained-backup");
+        var fixture = Create(native.FileSystem, native.Root, legacyGame: true);
+        fixture.Os.Setup(os => os.IsWindows()).Returns(false);
+        fixture.Os.Setup(os => os.IsLinux()).Returns(true);
+        var fs = fixture.Fs;
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        var cache = new CacheService(fs, new ZipFileService(fs), services.GetRequiredService<IInstallationStateService>());
+        Mock.Get(services.GetRequiredService<ICacheService>())
+            .Setup(c => c.OpenRestore(fixture.Install, It.IsAny<CancellationToken>(), It.IsAny<Action<LogMessage>>(), false, null))
+            .Returns(() => cache.OpenRestore(fixture.Install, CancellationToken.None));
+        Task Run(InstallPlan plan) => service.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        await Run(await SelectedPlan(fixture));
+        string digest = BackupHash(fixture);
+        var uninstall = new InstallPlan();
+        uninstall.Uninstall();
+        await Run(uninstall);
+        string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        string retained = fs.Directory.GetFiles(storage, "*-released-stock.zip").Single();
+        if (!originalRoot)
+        {
+            byte[] manifest = new StockArchive(fs, new ZipFileService(fs)).ReadEmbeddedManifest(retained)!;
+            string file = FullSourceInstallationService.ReleasedStockArchiveName(At(fs, fixture.Root, "other"), manifest, false);
+            fs.File.Move(retained, At(fs, storage, file));
+        }
+        Put(fs, fixture.Install, "empty/notes.txt", "player note"u8.ToArray());
+        cache.RecursivelyCreateCache(fixture.Install);
+        Put(fs, fixture.Install, "KSP2_x64_Data/Managed/Assembly-CSharp.dll", "legacy overlay"u8.ToArray());
+        var next = await SelectedPlan(fixture);
+        fixture.Entry.KeepStockBackup = false;
+        long minimum = 0;
+        next.ConfirmConversionAsync = estimate =>
+        {
+            minimum = estimate.InstallBytes;
+            return Task.FromResult(false);
+        };
+        await Assert.CatchAsync<OperationCanceledException>(() => Run(next));
+        Assert.That(minimum, Is.Positive);
+        fixture.Entry.KeepStockBackup = true;
+        fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(minimum + 8192);
+        next.ConfirmConversionAsync = estimate => Task.FromResult(estimate.InstallBytes == minimum);
+        if (!originalRoot)
+        {
+            await Assert.ThrowsAsync<InsufficientDiskSpaceException>(() => Run(next));
+            Assert.That(fs.File.Exists(BackupPath(fixture)), Is.True);
+            return;
+        }
+        await Run(next);
+        Assert.That(BackupHash(fixture), Is.EqualTo(digest));
+        Assert.That(fs.File.Exists(retained), Is.False);
+        AssertTree(fs, fixture.Install, fixture.Target);
     }
 
     [TestCase(true)]
