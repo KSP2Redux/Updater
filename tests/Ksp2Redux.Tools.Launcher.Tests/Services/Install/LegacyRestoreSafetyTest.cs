@@ -249,14 +249,18 @@ public class LegacyRestoreSafetyTest
     public async Task ReinstallKeepsLooseFilesExceptWhereThePatchNeedsThePath(bool withBackup)
     {
         const string nested = "Redux/Other/player-notes.txt";
+        const string notice = "KSP2_x64_Data/Plugins/Steamworks.NET.txt";
         if (!withBackup)
             _fs.File.Delete(_archive);
         else
         {
             using var zip = new ZipArchive(_fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update);
-            using var writer = new StreamWriter(zip.CreateEntry(nested).Open());
-            writer.Write("player " + nested);
+            using (var writer = new StreamWriter(zip.CreateEntry(nested).Open()))
+                writer.Write("player " + nested);
+            using var license = new StreamWriter(zip.CreateEntry(notice).Open());
+            license.Write("stock notice");
         }
+        Put(notice, "stock notice");
         string[] conflicts =
         [
             "notes.txt", "notes.txt.newtemp", "My Folder/personal.txt", "newFolder", "old stuff/keep.dat", nested
@@ -280,6 +284,7 @@ public class LegacyRestoreSafetyTest
                 });
             }
             operations.Add(new PatchOperation { FileName = "old stuff", Action = PatchOperation.PatchAction.Remove });
+            operations.Add(new PatchOperation { FileName = notice, Action = PatchOperation.PatchAction.Remove });
             using var manifest = patch.CreateEntry("manifest.json").Open();
             JsonSerializer.Serialize(manifest, new PatchManifest { Operations = operations });
         }
@@ -295,6 +300,8 @@ public class LegacyRestoreSafetyTest
         Assert.That(_fs.File.ReadAllText(At("notes.txt.other")), Is.EqualTo("not a collision"));
         Assert.That(_fs.File.ReadAllText(At("other folder/a.txt")), Is.EqualTo("leave this here"));
         string folder = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        Assert.That(_fs.File.Exists(At(notice)), Is.False);
+        Assert.That(_fs.File.Exists(_fs.Path.Combine(folder, notice)), Is.False);
         foreach (string file in conflicts)
             Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(folder, file)), Is.EqualTo("player " + file));
         Assert.That(_messages.Last(), Does.Contain(folder));
@@ -303,6 +310,7 @@ public class LegacyRestoreSafetyTest
     [TestCase("Photos/flight.bin")]
     [TestCase("KSP2_x64_Data/Personal/test-flight.png")]
     [TestCase("Redux/Other/player-notes.txt")]
+    [TestCase("KSP2_x64_Data/Plugins/personal.txt")]
     [TestCase("KSP2_x64_Data/Managed/LocallyBuiltMod.dll")]
     [TestCase("KSP2_x64_Data/Plugins/x86_64/PersonalPlugin.dll")]
     public async Task AnUnchangedFileAlreadyInTheBackupDoesNotCreateARecoveryFolder(string relative)

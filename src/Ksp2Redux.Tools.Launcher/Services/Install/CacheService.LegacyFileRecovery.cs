@@ -117,6 +117,7 @@ public partial class CacheService
                     "sharedassets0.assets" or "sharedassets0.assets.resS" or "RuntimeInitializeOnLoads.json" or "ScriptingAssemblies.json",
                 "KSP2_x64_Data/Resources" => file is "unity default resources" or "unity_builtin_extra",
                 "KSP2_x64_Data/Managed" => file is "Assembly-CSharp.dll" or "Assembly-CSharp-firstpass.dll",
+                "KSP2_x64_Data/Plugins" => file == "Steamworks.NET.txt",
                 _ => false
             };
         }
