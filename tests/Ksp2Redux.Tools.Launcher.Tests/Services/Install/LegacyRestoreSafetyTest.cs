@@ -34,7 +34,11 @@ public class LegacyRestoreSafetyTest
     [SetUp]
     public void SetUp()
     {
-        _parent = _fs.Path.Combine(_fs.Path.GetTempPath(), $"redux-restore-{Guid.NewGuid():N}");
+        // The recovery guard rejects path aliases, including the /var symlink on macOS.
+        string temp = _fs.Path.GetTempPath();
+        if (OperatingSystem.IsMacOS() && temp.StartsWith("/var/", StringComparison.Ordinal))
+            temp = "/private" + temp;
+        _parent = _fs.Path.Combine(temp, $"redux-restore-{Guid.NewGuid():N}");
         _root = _fs.Path.Combine(_parent, "Game");
         _archive = At("uninstall.zip");
         _entry = new Ksp2InstallEntry { ExePath = At(Ksp2Install.KSP2_EXE_NAME) };
