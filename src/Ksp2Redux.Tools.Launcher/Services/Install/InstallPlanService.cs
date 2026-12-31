@@ -339,8 +339,22 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         EnsureEnoughDiskSpace(installPlan, install, log, handoff: handoff);
         var downloadByStep = new Dictionary<int, Task<string>>();
 
-        Task InstallLegacyAsync(StockBaselineManifest? stock) => ApplyLegacyStepsAsync(installPlan, install, log, patchLog,
-            downloadProgress, stepsProgress, downloadByStep, stock, ct);
+        async Task InstallLegacyAsync(StockBaselineManifest? stock)
+        {
+            // Keep the recovery location visible after the last progress update, including
+            // a failed patch or a rollback that preserved another set of files.
+            List<LogMessage> preserved = [];
+            try
+            {
+                await ApplyLegacyStepsAsync(installPlan, install, log, patchLog, preserved.Add,
+                    downloadProgress, stepsProgress, downloadByStep, stock, ct);
+            }
+            finally
+            {
+                foreach (var message in preserved)
+                    log(message);
+            }
+        }
 
         async Task DownloadAsync()
         {
@@ -434,7 +448,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     }
 
     private async Task ApplyLegacyStepsAsync(InstallPlan installPlan, string install, Action<LogMessage> log,
-        Action<string> patchLog, Action<long, long> downloadProgress, Action<int, int> stepsProgress,
+        Action<string> patchLog, Action<LogMessage> preserved, Action<long, long> downloadProgress, Action<int, int> stepsProgress,
         IReadOnlyDictionary<int, Task<string>> downloadByStep, StockBaselineManifest? restoredStock, CancellationToken ct)
     {
         if (installPlan.RestoreManagedStock)
@@ -468,7 +482,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                         throw new CacheRestoreException(install, "uninstall.zip");
                     if (uninstall.InterruptedInstallationId is { } id)
                         RequireInterruptedRestoreTarget(id, install);
-                    using var snapshot = cacheService.OpenRestore(install, ct, uninstall.InterruptedInstallationId.HasValue);
+                    using var snapshot = cacheService.OpenRestore(install, ct, preserved, uninstall.InterruptedInstallationId.HasValue);
                     // The bundle folder is not in the snapshot, and the restore deletes the journal, so undo
                     // the bundle conversion first. A bundle it could not put back would stay converted for good
                     // once the journal is gone, so a failed revert stops here with the Redux install intact.
@@ -483,7 +497,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 case RevertToStockStep:
                 {
                     using var snapshot = fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip"))
-                        ? cacheService.OpenRestore(install, ct) : null;
+                        ? cacheService.OpenRestore(install, ct, preserved) : null;
                     // When patching follows, the conversion after it brings the bundles up to the new shader
                     // manifest, and the journal survives the repatch, so only a plain revert undoes it here.
                     if (!installPlan.Patches)
@@ -622,7 +636,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 {
                     throw;
                 }
-                await RollbackOrRethrowAsync(install, log, ex, installPlan.RestoreManagedStock);
+                await RollbackOrRethrowAsync(install, log, preserved, ex, installPlan.RestoreManagedStock);
             }
             stepsProgress(++i, installPlan.Steps.Count);
             if (i < installPlan.Steps.Count)
@@ -633,7 +647,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 }
                 catch (OperationCanceledException ex) when (mutationStarted)
                 {
-                    await RollbackOrRethrowAsync(install, log, ex, installPlan.RestoreManagedStock);
+                    await RollbackOrRethrowAsync(install, log, preserved, ex, installPlan.RestoreManagedStock);
                 }
             }
         }
@@ -651,7 +665,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             }
             catch (Exception ex)
             {
-                await RollbackOrRethrowAsync(install, log, ex, installPlan.RestoreManagedStock);
+                await RollbackOrRethrowAsync(install, log, preserved, ex, installPlan.RestoreManagedStock);
             }
         }
 
@@ -799,7 +813,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     /// If there is no snapshot to restore (nothing has been written to the install dir yet), rethrows the
     /// original exception unchanged.
     /// </summary>
-    private async Task RollbackOrRethrowAsync(string install, Action<LogMessage> log, Exception original, bool fromOmni)
+    private async Task RollbackOrRethrowAsync(string install, Action<LogMessage> log, Action<LogMessage> preserved,
+        Exception original, bool fromOmni)
     {
         installationStateService.EnsureLegacyMutationAllowed(install);
         if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
@@ -816,7 +831,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         Exception? rollbackFailure = null;
         try
         {
-            using var snapshot = cacheService.OpenRestore(install, CancellationToken.None);
+            using var snapshot = cacheService.OpenRestore(install, CancellationToken.None, preserved);
             rollbackFailure = await TryRevertBundleConversionAsync(install, log);
             snapshot.Restore(isForRepatch: true);
             if (launcherConfigService.Config.Ksp2Installs.FirstOrDefault(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install) is { } entry)

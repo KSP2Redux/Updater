@@ -50,6 +50,31 @@ public class CacheServiceTest
     }
 
     [Test]
+    public void RecoveryFolderIsReservedBeforeAnyGameFileCanBeRemoved()
+    {
+        var (service, fs, zip) = MakeService();
+        string exe = fs.Path.Combine(InstallDir, "KSP2_x64.exe");
+        string note = fs.Path.Combine(InstallDir, "player-notes.txt");
+        string backup = fs.Path.Combine(InstallDir, "uninstall.zip");
+        fs.File.WriteAllText(exe, "patched game");
+        fs.File.WriteAllText(note, "player notes");
+        fs.File.WriteAllText(backup, "snapshot");
+        zip.Setup(z => z.OpenRead(backup)).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+
+        using (fs.Intercept.Creating(FileSystemTypes.Directory, _ => throw new UnauthorizedAccessException("read-only parent"), "Redux-preserved-*"))
+        {
+            var failure = Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(InstallDir, true));
+            Assert.That(failure!.Message, Does.Contain("read-only parent").And.Contain("personal files"));
+            Assert.That(FullSourceInstallationService.HasRecoveryGuidance(failure), Is.True);
+        }
+        Assert.That(fs.File.ReadAllText(exe), Is.EqualTo("patched game"));
+        Assert.That(fs.File.ReadAllText(note), Is.EqualTo("player notes"));
+        Assert.That(fs.File.ReadAllText(backup), Is.EqualTo("snapshot"));
+        Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.False);
+        zip.Verify(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [Test]
     public void RecursivelyRestoreCache_RemovesReduxSdkFilesButKeepsStockBundles()
     {
         // The uninstall snapshot skips StreamingAssets, so files a patch adds there survive a restore

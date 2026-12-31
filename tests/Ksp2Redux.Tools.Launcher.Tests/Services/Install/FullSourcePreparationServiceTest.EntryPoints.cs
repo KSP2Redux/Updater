@@ -273,7 +273,7 @@ public partial class FullSourcePreparationServiceTest
         var cache = new Mock<ICacheService>(MockBehavior.Strict);
         var snapshot = new Mock<ICacheRestore>(MockBehavior.Strict);
         snapshot.Setup(restore => restore.Dispose());
-        cache.Setup(service => service.OpenRestore(fixture.Install, It.IsAny<CancellationToken>())).Returns(snapshot.Object);
+        cache.Setup(service => service.OpenRestore(fixture.Install, It.IsAny<CancellationToken>(), It.IsAny<Action<LogMessage>>())).Returns(snapshot.Object);
         services.AddSingleton(snapshot.Object);
         cache.SetupGet(service => service.IgnoredDirectories).Returns(new CacheService(fixture.Fs,
             new ZipFileService(fixture.Fs), Mock.Of<IInstallationStateService>()).IgnoredDirectories);

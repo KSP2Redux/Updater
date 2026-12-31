@@ -25,7 +25,7 @@ public class InstallPlanServiceRollbackTest
 
         var cacheService = new Mock<ICacheService>();
         var snapshot = new Mock<ICacheRestore>();
-        cacheService.Setup(c => c.OpenRestore(InstallDir, It.IsAny<CancellationToken>())).Returns(snapshot.Object);
+        cacheService.Setup(c => c.OpenRestore(InstallDir, It.IsAny<CancellationToken>(), It.IsAny<Action<LogMessage>>())).Returns(snapshot.Object);
         var environmentProvider = new MockEnvironmentProvider();
         var assemblyService = new Mock<IAssemblyService>();
         var moduleDefinitionService = new Mock<IModuleDefinitionService>();

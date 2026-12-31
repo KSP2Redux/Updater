@@ -37,7 +37,7 @@ public class InstallPlanServiceBundleConversionTest
         var calls = new List<string>();
         var cacheService = new Mock<ICacheService>();
         var snapshot = new Mock<ICacheRestore>();
-        cacheService.Setup(c => c.OpenRestore(InstallDir, It.IsAny<CancellationToken>())).Returns(snapshot.Object);
+        cacheService.Setup(c => c.OpenRestore(InstallDir, It.IsAny<CancellationToken>(), It.IsAny<Action<LogMessage>>())).Returns(snapshot.Object);
         snapshot.Setup(c => c.Restore(It.IsAny<bool>()))
             .Callback(() => calls.Add("restore"));
         var conversion = new Mock<IBundleConversionService>();

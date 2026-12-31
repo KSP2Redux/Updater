@@ -106,6 +106,153 @@ public class LegacyRestoreSafetyTest
         _fs.File.WriteAllBytes(_archive, bytes);
     }
 
+    private string EmptyPatch()
+    {
+        string path = _fs.Path.Combine(_parent, "empty.patch");
+        using var stream = _fs.File.Create(path);
+        using var patch = new ZipArchive(stream, ZipArchiveMode.Create);
+        using var manifest = patch.CreateEntry("manifest.json").Open();
+        manifest.Write("{\"operations\":[]}"u8);
+        return path;
+    }
+
+    [TestCase("repatch")]
+    [TestCase("revert")]
+    [TestCase("uninstall")]
+    [TestCase("rollback")]
+    public async Task LooseFilesRemainRecoverableOutsideTheGame(string operation)
+    {
+        string[] loose =
+        [
+            "player-notes.txt", "Screenshots/Old/Screenshot-1.txt", "KSP2_x64_Data/Managed/LongLived.old.txt",
+            "KSP2_x64_Data/Managed/OldPlugin.dll", "Redux/Other/personal.bin", "KSP2_x64_Data/StreamingAssets/ReduxSDK/extra.txt"
+        ];
+        string[] mods = ["Mods/user.cfg", "BepInEx/plugins/tool.dll", "scripts/live.lua", "GameData/Mods/a.cfg", "KSP2_x64_Data/Mods/b.cfg"];
+        string[] settings = ["Redux/Config/old.json", "Redux/config.json", "feature_defaults.cfg", "disabled_plugins.cfg"];
+        foreach (var path in loose.Concat(mods).Concat(settings))
+            Put(path, path);
+        Put("KSP2_x64_Data/StreamingAssets/stock.bundle", "stock");
+        Put(Ksp2Install.PrepatchMarker, "generated");
+        var plan = new InstallPlan();
+        if (operation == "uninstall")
+            plan.Uninstall();
+        else if (operation == "rollback")
+            plan.ApplyPatchFile(_fs.Path.Combine(_parent, "missing.patch"));
+        else
+        {
+            if (operation == "repatch")
+                plan.ApplyPatchFile(EmptyPatch());
+            plan.RevertToStock();
+        }
+
+        if (operation == "rollback")
+        {
+            var failure = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(plan));
+            Assert.That(failure!.RolledBack, Is.True);
+        }
+        else
+            await Apply(plan);
+
+        var folders = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*");
+        Assert.That(folders, Has.Length.EqualTo(1));
+        string recovery = folders.Single();
+        Assert.That(_messages.Count(message => message.Contains(recovery, StringComparison.Ordinal)), Is.EqualTo(1));
+        Assert.That(_messages.Last(), Does.Contain(recovery));
+        foreach (string path in loose)
+        {
+            Assert.That(_fs.File.Exists(At(path)), Is.False, path);
+            Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(recovery, path)), Is.EqualTo(path));
+        }
+        Assert.That(_fs.Directory.GetFiles(recovery, "*", SearchOption.AllDirectories), Has.Length.EqualTo(loose.Length));
+        foreach (string path in mods)
+            Assert.That(_fs.File.ReadAllText(At(path)), Is.EqualTo(path));
+        foreach (string path in settings)
+        {
+            if (operation == "uninstall")
+                Assert.That(_fs.File.Exists(At(path)), Is.False);
+            else
+                Assert.That(_fs.File.ReadAllText(At(path)), Is.EqualTo(path));
+        }
+        Assert.That(_fs.File.ReadAllText(At("KSP2_x64_Data/StreamingAssets/stock.bundle")), Is.EqualTo("stock"));
+        Assert.That(_fs.File.ReadAllText(_entry.ExePath), Is.EqualTo("original game"));
+        Assert.That(_fs.File.Exists(_archive), Is.EqualTo(operation != "uninstall"));
+    }
+
+    [Test]
+    public async Task LaterArrivalsAndRepeatedRebuildsDoNotOverwriteEarlierRecovery()
+    {
+        var plan = new InstallPlan();
+        plan.RevertToStock();
+        const string path = "Notes/my data.txt";
+        _onRevert = () => Put(path, $"revision {_reverts}");
+
+        await Apply(plan);
+        await Apply(plan);
+
+        var folders = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*");
+        Assert.That(folders.Select(dir => _fs.File.ReadAllText(_fs.Path.Combine(dir, path))),
+            Is.EquivalentTo(new[] { "revision 1", "revision 2" }));
+        Assert.That(_fs.File.Exists(At(path)), Is.False);
+    }
+
+    [Test]
+    public async Task CancelledBundleRevertReleasesTheReservationWithoutMovingAnything()
+    {
+        var plan = new InstallPlan();
+        plan.Uninstall();
+        Put("notes.txt", "personal file");
+        var before = Snapshot();
+        _onRevert = () => throw new OperationCanceledException();
+
+        await Assert.CatchAsync<OperationCanceledException>(() => Apply(plan));
+
+        Assert.That(_reverts, Is.EqualTo(1));
+        Assert.That(Snapshot(), Is.EqualTo(before));
+        Assert.That(_fs.Directory.GetDirectories(_parent, "Redux-preserved-*"), Is.Empty);
+        Assert.That(_messages, Has.None.Contains("Redux-preserved-"));
+    }
+
+    [Test]
+    public async Task ReadOnlyLooseFilesKeepTheirAttributes()
+    {
+        Put("My Folder/notes.txt", "do not edit");
+        var note = _fs.FileInfo.New(At("My Folder/notes.txt"));
+        note.IsReadOnly = true;
+        try
+        {
+            var plan = new InstallPlan();
+            plan.RevertToStock();
+            await Apply(plan);
+            var saved = _fs.Directory.EnumerateFiles(_parent, "notes.txt", SearchOption.AllDirectories).Single();
+            Assert.That(saved, Does.Contain("Redux-preserved-"));
+            Assert.That(_fs.FileInfo.New(saved).IsReadOnly, Is.True);
+            Assert.That(_fs.File.ReadAllText(saved), Is.EqualTo("do not edit"));
+        }
+        finally
+        {
+            foreach (string path in _fs.Directory.EnumerateFiles(_parent, "notes.txt", SearchOption.AllDirectories))
+                _fs.FileInfo.New(path).IsReadOnly = false;
+        }
+    }
+
+    [Test]
+    public async Task DeltaAndCleanRestoreDoNotCreateRecoveryFolders()
+    {
+        Put("notes.txt", "player");
+        var delta = new InstallPlan();
+        delta.ApplyPatchFile(EmptyPatch());
+        await Apply(delta);
+        Assert.That(_reads, Is.Zero);
+        Assert.That(_fs.File.ReadAllText(At("notes.txt")), Is.EqualTo("player"));
+        Assert.That(_fs.Directory.GetDirectories(_parent, "Redux-preserved-*"), Is.Empty);
+
+        _fs.File.Delete(At("notes.txt"));
+        var clean = new InstallPlan();
+        clean.RevertToStock();
+        await Apply(clean);
+        Assert.That(_fs.Directory.GetDirectories(_parent, "Redux-preserved-*"), Is.Empty);
+    }
+
     [TestCase("uninstall")]
     [TestCase("revert")]
     [TestCase("repatch")]

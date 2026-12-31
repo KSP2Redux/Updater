@@ -1310,6 +1310,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Message box text, two lines. {0} = the reason, in English. {1} = the path of the settings file.</comment>
   </data>
   <!-- Messages from the install services -->
+  <data name="Cache.PreservationFailed" xml:space="preserve">
+    <value>Couldn’t set aside files from “{0}”. Check the space and permissions for “{1}” and its parent folder. Back up your personal files and keep any Redux-preserved folders. Details: {2}</value>
+    <comment>{0} is the installation or file and {1} is the recovery folder or installation. {2} is the filesystem error.</comment>
+  </data>
   <data name="Cache.ReadFailed" xml:space="preserve">
     <value>Couldn’t verify “{0}”. Keep the backup and any UninstallTemp folder. Back up your personal files, then restore a verified copy of uninstall.zip for this installation or verify the original game through Steam or Epic. Details: {1}</value>
     <comment>{0} is the full backup path and {1} describes the read error.</comment>

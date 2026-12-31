@@ -18,7 +18,7 @@ public interface ICacheService
     List<string> IgnoredDirectories { get; }
     void RecursivelyCreateCache(string directory, bool omitPrepatchMarker = false);
     void AddFolder(IZipArchive archive, string directory, string prefix);
-    ICacheRestore OpenRestore(string directory, CancellationToken ct, bool interrupted = false);
+    ICacheRestore OpenRestore(string directory, CancellationToken ct, Action<LogMessage>? log = null, bool interrupted = false);
 }
 
 /// <summary>Keeps the verified ZIP open across bundle reversion until extraction or cancellation.</summary>
@@ -27,7 +27,7 @@ public interface ICacheRestore : IDisposable
     void Restore(bool isForRepatch = false, bool keepConfig = false);
 }
 
-public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService,
+public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFileService,
     IInstallationStateService installationStateService) : ICacheService
 {
     private const string UNINSTALL_TEMP = "UninstallTemp";
@@ -254,7 +254,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     // Check before moving settings or deleting any files. The staging folder participates in recovery.
     // Only the two Redux-owned subtrees in StreamingAssets participate in a normal legacy restore.
-    internal static void ValidateRestoreTree(IFileSystem fs, string directory, string initialPrefix = "")
+    internal static void ValidateRestoreTree(IFileSystem fs, string directory, string initialPrefix = "", List<string>? files = null)
     {
         string streaming = fs.Path.Combine("KSP2_x64_Data", "StreamingAssets");
         var root = fs.DirectoryInfo.New(directory);
@@ -282,7 +282,10 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                     }
                 }
                 else
+                {
                     RejectLink(item);
+                    files?.Add(fs.Path.Combine(prefix, item.Name));
+                }
             }
         }
     }
@@ -345,7 +348,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         restore.Restore(isForRepatch, keepConfig);
     }
 
-    public ICacheRestore OpenRestore(string directory, CancellationToken ct, bool interrupted = false)
+    public ICacheRestore OpenRestore(string directory, CancellationToken ct, Action<LogMessage>? log = null, bool interrupted = false)
     {
         ct.ThrowIfCancellationRequested();
         installationStateService.EnsureLegacyMutationAllowed(directory);
@@ -355,8 +358,11 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             throw new CacheRestoreException(directory, "uninstall.zip");
         }
 
-        ValidateRestoreTree(fileSystem, directory);
+        // A managed upgrade already took a complete, independently verified rollback copy.
+        List<string>? files = LegacyRestoreScope.Current is null ? [] : null;
+        ValidateRestoreTree(fileSystem, directory, files: files);
         var archive = zipFileService.OpenRead(archivePath);
+        LegacyFileRecovery? recovery = null;
         try
         {
             var entries = archive.Entries;
@@ -364,14 +370,20 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             VerifyEntries(directory, archivePath, entries, extracted, ct);
             string[] mods = ModFoldersToPreserve(fileSystem, directory, entries);
             ct.ThrowIfCancellationRequested();
+            if (files is not null)
+            {
+                recovery = new LegacyFileRecovery(fileSystem, directory, entries, log);
+                recovery.ReserveIfNeeded(files);
+            }
             if (interrupted)
                 PrepareInterruptedRestore(fileSystem, directory, entries);
-            return new CheckedRestore(archive, (zip, repatch, keepConfig) =>
-                RestoreChecked(directory, archivePath, zip, mods, extracted, repatch, keepConfig));
+            return new CheckedRestore(archive, recovery, (zip, repatch, keepConfig) =>
+                RestoreChecked(directory, archivePath, zip, mods, extracted, repatch, keepConfig, recovery));
         }
         catch
         {
             archive.Dispose();
+            recovery?.Dispose();
             throw;
         }
     }
@@ -425,7 +437,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         }
     }
 
-    private sealed class CheckedRestore(IZipArchive archive, Action<IZipArchive, bool, bool> restore) : ICacheRestore
+    private sealed class CheckedRestore(IZipArchive archive, LegacyFileRecovery? recovery, Action<IZipArchive, bool, bool> restore) : ICacheRestore
     {
         private IZipArchive? _archive = archive;
 
@@ -440,11 +452,12 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         {
             _archive?.Dispose();
             _archive = null;
+            recovery?.Dispose();
         }
     }
 
     private void RestoreChecked(string directory, string archivePath, IZipArchive zipFile, string[] mods,
-        List<StockBaselineFile>? extracted, bool isForRepatch, bool keepConfig)
+        List<StockBaselineFile>? extracted, bool isForRepatch, bool keepConfig, LegacyFileRecovery? recovery)
     {
         var upgrade = LegacyRestoreScope.Current;
         string[] keep = isForRepatch ? [.. SavedDirectories, .. mods] : keepConfig ? [CONFIG, .. mods] : mods;
@@ -470,16 +483,24 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                     var full = fileSystem.Path.Combine(directory, relative);
                     if (fileSystem.Directory.Exists(full))
                     {
-                        DeleteRestoreDirectory(fileSystem, full);
+                        if (recovery is null)
+                            DeleteRestoreDirectory(fileSystem, full);
+                        else
+                        {
+                            ClearOutFolder(fileSystem, full, null, relative, recovery);
+                            fileSystem.Directory.Delete(full);
+                        }
                     }
                     else if (fileSystem.File.Exists(full))
                     {
+                        if (recovery?.TryKeep(fileSystem.FileInfo.New(full), relative) == true)
+                            continue;
                         upgrade?.Require(full, directory: false);
                         fileSystem.File.Delete(full);
                     }
                 }
 
-                ClearOutFolder(fileSystem, directory, IgnoredDirectories);
+                ClearOutFolder(fileSystem, directory, IgnoredDirectories, recovery: recovery);
                 // Older ZIPs can replace a bundle under the otherwise untouched StreamingAssets.
                 // Clear just those backed-up files so extraction can refuse all later arrivals.
                 if (extracted is not null)
@@ -651,7 +672,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         fs.Directory.Delete(directory);
     }
 
-    private static bool ClearOutFolder(IFileSystem fs, string dir, IReadOnlyList<string>? ignored, string prefix = "")
+    private static bool ClearOutFolder(IFileSystem fs, string dir, IReadOnlyList<string>? ignored, string prefix = "",
+        LegacyFileRecovery? recovery = null)
     {
         if (ignored is not null && IsIgnored(fs, dir, prefix, ignored))
             return false;
@@ -665,6 +687,8 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         {
             RejectLink(file);
             if (file.Name == "uninstall.zip" && prefix == "") continue;
+            if (recovery?.TryKeep(file, fs.Path.Combine(prefix, file.Name)) == true)
+                continue;
             upgrade?.Require(file.FullName, directory: false);
             // Windows refuses to delete a read-only file.
             file.IsReadOnly = false;
@@ -675,7 +699,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         foreach (var directory in info.GetDirectories())
         {
             string child = fs.Path.Combine(prefix, directory.Name);
-            if (ClearOutFolder(fs, directory.FullName, ignored, child))
+            if (ClearOutFolder(fs, directory.FullName, ignored, child, recovery))
             {
                 // A file can arrive after GetFiles. Never sweep it up with its parent.
                 directory.Delete();
