@@ -1689,6 +1689,36 @@ public partial class FullSourcePreparationServiceTest
             await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task FirstConversionBudgetsForANewBackupWhenTheProfileHasMoved(bool oldBackup)
+    {
+        var fixture = Create();
+        var fs = fixture.Fs;
+        fixture.Entry.KeepStockBackup = true;
+        if (oldBackup)
+        {
+            string previous = FullSourceInstallationService.ReleasedStockArchiveName(
+                At(fs, fixture.Root, "previous-game"), fixture.Stock.ToJson(), true);
+            Put(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}/{previous}", "other folder"u8.ToArray());
+        }
+        using var services = (ServiceProvider)Services(fixture);
+        var installer = services.GetRequiredService<IInstallPlanService>();
+        var plan = await SelectedPlan(fixture);
+        long shown = 0;
+        plan.ConfirmConversionAsync = estimate =>
+        {
+            shown = estimate.InstallBytes;
+            fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(shown);
+            return Task.FromResult(true);
+        };
+
+        await installer.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        Assert.That(shown, Is.Positive);
+        AssertTree(fs, fixture.Install, fixture.Target);
+    }
+
     /// <summary>
     /// Stock ownership prepared for one configured installation cannot initialize another installation's catalog.
     /// </summary>

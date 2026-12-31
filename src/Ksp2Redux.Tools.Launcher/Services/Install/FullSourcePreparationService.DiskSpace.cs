@@ -64,7 +64,11 @@ public partial class FullSourcePreparationService
         CreateDirectory(stages);
         var baselines = descriptor.Baselines.Select(source => StockBaselineManifest.FromJson(source.Manifest)).ToArray();
         var target = StockBaselineManifest.FromJson(descriptor.TargetManifest);
-        long archive = entry.KeepStockBackup && !HasReleasedBackup(storage) ? baselines.Min(EstimateArchiveSpace) : 0;
+        // A profile can move while its old archive stays beside the previous game.
+        // Count a backup until we can match its root and stock contract. Unix file
+        // permissions are part of that contract and are only known after the scan.
+        long archive = entry.KeepStockBackup ? baselines.Max(source =>
+            !_os.IsNativeUnix() && HasMatchingBackup(install, storage, source) ? 0 : EstimateArchiveSpace(source)) : 0;
         long transaction = baselines.Min(source => EstimateTransaction(install, storage, source, target, source));
         long packs = prepatch is null ? baselines.Min(RequiredPackBytes) : RequiredPackBytes(prepatch);
         long working = prepatch is null || cached ? 0
@@ -170,16 +174,18 @@ public partial class FullSourcePreparationService
         return createArchive;
     }
 
-    private bool HasReleasedBackup(string storage) =>
-        _fs.Directory.Exists(storage) && _fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Any();
-
     private bool HasReusableBackup(string install, string storage, FullSourceStockPreparation stock, CancellationToken ct)
     {
-        if (!HasReleasedBackup(storage))
+        if (!_fs.Directory.Exists(storage) || !_fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Any())
             return false;
         var contract = _os.IsNativeUnix()
             ? FullSourceInstallationService.ObserveLinuxStockPermissions(_fs, _paths, stock.Stock, stock.SourceRoot, ct)
             : stock.Stock;
+        return HasMatchingBackup(install, storage, contract);
+    }
+
+    private bool HasMatchingBackup(string install, string storage, StockBaselineManifest contract)
+    {
         string file = FullSourceInstallationService.ReleasedStockArchiveName(install, contract.ToJson(), _os.IsWindows());
         return _fs.File.Exists(At(storage, file));
     }
