@@ -13,6 +13,14 @@ public class CacheServiceTest
 {
     private const string InstallDir = @"C:\Games\Ksp2";
 
+    private static void WriteGame(RealFileSystem fs, string root)
+    {
+        string managed = fs.Path.Combine(root, "KSP2_x64_Data", "Managed");
+        fs.Directory.CreateDirectory(managed);
+        fs.File.WriteAllText(fs.Path.Combine(root, "KSP2_x64.exe"), "original");
+        fs.File.WriteAllText(fs.Path.Combine(managed, "Assembly-CSharp.dll"), "game code");
+    }
+
     private static (CacheService Service, MockFileSystem FileSystem, Mock<IZipFileService> ZipFileService) MakeService()
     {
         var fs = new MockFileSystem(o => o.SimulatingOperatingSystem(SimulationMode.Windows));
@@ -57,7 +65,7 @@ public class CacheServiceTest
         string backup = fs.Path.Combine(InstallDir, "uninstall.zip");
         fs.File.WriteAllText(note, "player notes");
         fs.File.WriteAllText(backup, "snapshot");
-        zip.Setup(z => z.OpenRead(backup)).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+        zip.Setup(z => z.OpenRead(backup)).Returns(TestHelpers.LegacyGameArchive);
 
         using (fs.Intercept.Creating(FileSystemTypes.Directory, _ => throw new UnauthorizedAccessException("read-only parent"), "Redux-preserved-*"))
             service.RecursivelyRestoreCache(InstallDir, true);
@@ -74,9 +82,10 @@ public class CacheServiceTest
         string note = fs.Path.Combine(InstallDir, "player-notes.txt");
         string backup = fs.Path.Combine(InstallDir, "uninstall.zip");
         fs.File.WriteAllText(exe, "patched game");
+        fs.File.WriteAllText(fs.Path.Combine(InstallDir, "old-plugin.dll"), "preserve this");
         fs.File.WriteAllText(note, "player notes");
         fs.File.WriteAllText(backup, "snapshot");
-        zip.Setup(z => z.OpenRead(backup)).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+        zip.Setup(z => z.OpenRead(backup)).Returns(TestHelpers.LegacyGameArchive);
 
         using (fs.Intercept.Creating(FileSystemTypes.Directory, _ => throw new UnauthorizedAccessException("read-only parent"), "Redux-preserved-*"))
         {
@@ -107,7 +116,7 @@ public class CacheServiceTest
         fs.File.WriteAllText(stockBundle, "stock");
         fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
         zipFileService.Setup(z => z.OpenRead(It.IsAny<string>()))
-            .Returns(Mock.Of<Ksp2Redux.Tools.Common.Wrappers.IZipArchive>(a => a.Entries == Array.Empty<Ksp2Redux.Tools.Common.Wrappers.IZipArchiveEntry>()));
+            .Returns(TestHelpers.LegacyGameArchive);
 
         service.RecursivelyRestoreCache(InstallDir);
 
@@ -129,7 +138,7 @@ public class CacheServiceTest
         fs.File.SetAttributes(readOnlyFile, FileAttributes.ReadOnly);
         fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
         zipFileService.Setup(z => z.OpenRead(It.IsAny<string>()))
-            .Returns(Mock.Of<Ksp2Redux.Tools.Common.Wrappers.IZipArchive>(a => a.Entries == Array.Empty<Ksp2Redux.Tools.Common.Wrappers.IZipArchiveEntry>()));
+            .Returns(TestHelpers.LegacyGameArchive);
 
         service.RecursivelyRestoreCache(InstallDir);
 
@@ -184,7 +193,7 @@ public class CacheServiceTest
         fs.File.WriteAllText(leftoverConfig, "leftover");
         fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
         zipFileService.Setup(z => z.OpenRead(It.IsAny<string>()))
-            .Returns(Mock.Of<Ksp2Redux.Tools.Common.Wrappers.IZipArchive>(a => a.Entries == Array.Empty<Ksp2Redux.Tools.Common.Wrappers.IZipArchiveEntry>()));
+            .Returns(TestHelpers.LegacyGameArchive);
 
         service.RecursivelyRestoreCache(InstallDir, true);
 
@@ -215,7 +224,8 @@ public class CacheServiceTest
         entry.SetupGet(item => item.FullName).Returns(path);
         entry.Setup(item => item.Open()).Returns(Stream.Null);
         var archive = new Mock<IZipArchive>();
-        archive.SetupGet(a => a.Entries).Returns(new[] { entry.Object });
+        using var valid = TestHelpers.LegacyGameArchive();
+        archive.SetupGet(a => a.Entries).Returns([.. valid.Entries, entry.Object]);
         zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(archive.Object);
 
         Assert.Throws<InvalidDataException>(() => service.RecursivelyRestoreCache(InstallDir, keepConfig: true));
@@ -292,7 +302,7 @@ public class CacheServiceTest
     {
         string config = fs.Path.Combine(InstallDir, "Redux", "Config");
         fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
-        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(TestHelpers.LegacyGameArchive);
         zip.Setup(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), InstallDir, true)).Callback(() =>
         {
             fs.Directory.CreateDirectory(config);
@@ -318,7 +328,7 @@ public class CacheServiceTest
         fs.File.WriteAllText(disabled, "plugin");
         fs.File.WriteAllText(features, "feature");
         fs.File.WriteAllText(fs.Path.Combine(InstallDir, "uninstall.zip"), "zip");
-        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+        zip.Setup(z => z.OpenRead(It.IsAny<string>())).Returns(TestHelpers.LegacyGameArchive);
 
         service.RecursivelyRestoreCache(InstallDir, keepConfig: true);
 
@@ -383,7 +393,7 @@ public class CacheServiceTest
         fs.Directory.CreateDirectory(root);
         try
         {
-            fs.File.WriteAllText(fs.Path.Combine(root, "game.txt"), "stock");
+            WriteGame(fs, root);
             cache.RecursivelyCreateCache(root);
             if (staleArchive)
             {
@@ -408,7 +418,8 @@ public class CacheServiceTest
 
             cache.RecursivelyCreateCache(root);
             using var fresh = zip.OpenRead(archive);
-            Assert.That(fresh.Entries.Select(e => e.FullName), Is.EquivalentTo(new[] { "game.txt" }));
+            Assert.That(fresh.Entries.Select(e => e.FullName.Replace('\\', '/')),
+                Is.EquivalentTo(new[] { "KSP2_x64.exe", "KSP2_x64_Data/Managed/Assembly-CSharp.dll" }));
 
             void CheckMods()
             {
@@ -445,6 +456,7 @@ public class CacheServiceTest
         fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(plugin)!);
         fs.File.WriteAllText(loader, "original loader");
         fs.File.WriteAllText(plugin, "old");
+        WriteGame(fs, native.Root);
         cache.RecursivelyCreateCache(native.Root);
         fs.File.Delete(loader);
         fs.File.WriteAllText(plugin, "current");
@@ -597,6 +609,7 @@ public class CacheServiceTest
             fs.Directory.CreateDirectory(outside);
             fs.File.WriteAllText(user, "user");
             fs.File.WriteAllText(game, "stock");
+            WriteGame(fs, install);
             service.RecursivelyCreateCache(install);
             byte[] backup = fs.File.ReadAllBytes(archive);
             fs.File.WriteAllText(game, "patched");

@@ -76,7 +76,7 @@ public partial class FullSourceInstallationServiceTest
     [Test, Platform("Win")]
     public async Task LegacyUpgrade_OldArchiveRestoresKnownBundleAndKeepsLiveModsAsync()
     {
-        var fixture = NativeFixture();
+        var fixture = NativeFixture(legacyGame: true);
         var fs = fixture.Fs;
         var coordinator = fixture.Service();
         var zip = new ZipFileService(fs);
@@ -125,7 +125,7 @@ public partial class FullSourceInstallationServiceTest
     [TestCase(false), TestCase(true), Platform("Win")]
     public async Task LegacyUpgrade_RetiresOnlyGameFilesAndDuplicateBytesAsync(bool changed)
     {
-        var fixture = NativeFixture();
+        var fixture = NativeFixture(legacyGame: true);
         var fs = fixture.Fs;
         var coordinator = fixture.Service();
         var zip = new ZipFileService(fs);

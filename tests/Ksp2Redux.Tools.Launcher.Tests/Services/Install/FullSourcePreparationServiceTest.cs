@@ -369,7 +369,7 @@ public partial class FullSourcePreparationServiceTest
     }
 
     private static Fixture Create(IFileSystem? fileSystem = null, string root = @"C:\preparation-fixture", string? storage = null,
-        params string[] targetAdditions)
+        bool legacyGame = false, params string[] targetAdditions)
     {
         IFileSystem fs = fileSystem ?? new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         string stockRoot = At(fs, root, "frozen-stock");
@@ -382,6 +382,8 @@ public partial class FullSourcePreparationServiceTest
             [WEM] = Encoding.UTF8.GetBytes("fixture-original-encoded-media"),
             [SHARED] = Encoding.UTF8.GetBytes("fixture shared plugin")
         };
+        if (legacyGame)
+            stockFiles.Add("KSP2_x64_Data/Managed/Assembly-CSharp.dll", "stock assembly"u8.ToArray());
         var targetFiles = stockFiles.ToDictionary(pair => pair.Key, pair => (byte[])pair.Value.Clone());
         foreach (string path in targetAdditions)
             targetFiles.Add(path, "published bytes"u8.ToArray());

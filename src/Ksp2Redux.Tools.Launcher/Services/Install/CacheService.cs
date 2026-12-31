@@ -151,8 +151,35 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
 
     internal static void PrepareInterruptedRestore(IFileSystem fs, IZipFileService zip, string root)
     {
-        using var archive = zip.OpenRead(fs.Path.Combine(root, "uninstall.zip"));
-        PrepareInterruptedRestore(fs, root, archive.Entries);
+        string path = fs.Path.Combine(root, "uninstall.zip");
+        using var archive = zip.OpenRead(path);
+        var entries = archive.Entries;
+        RequireGameFiles(path, entries);
+        PrepareInterruptedRestore(fs, root, entries);
+    }
+
+    // A valid ZIP can still be empty or incomplete. Do not clear a working
+    // installation unless the snapshot can put back the same two files we
+    // require when resuming an interrupted restore.
+    private static void RequireGameFiles(string archivePath, IReadOnlyList<IZipArchiveEntry> entries)
+    {
+        const string code = "KSP2_x64_Data/Managed/Assembly-CSharp.dll";
+        bool game = false, assembly = false;
+        foreach (var entry in entries)
+        {
+            if (entry.Length <= 0 || (entry.ExternalAttributes & (int)FileAttributes.Directory) != 0)
+                continue;
+            string name = entry.FullName.Replace('\\', '/');
+            game |= name == Ksp2Install.KSP2_EXE_NAME;
+            assembly |= name == code;
+            if (game && assembly)
+                return;
+        }
+
+        var detail = LocalizationService.Default.Message("Cache.MissingGameFile", game ? code : Ksp2Install.KSP2_EXE_NAME);
+        throw LocalizationService.Default.Message("Cache.ReadFailed", archivePath, detail)
+            .ToException(message => new InvalidDataException(message)
+                { Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true } });
     }
 
     private static void PrepareInterruptedRestore(IFileSystem fs, string root, IReadOnlyList<IZipArchiveEntry> entries)
@@ -193,7 +220,6 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             CheckStaging(fs.Path.Combine(missing, folder));
 
         // InstallationStateService already checked the directory budget and excluded managed archives.
-        bool game = false, assembly = false;
         foreach (var entry in entries)
         {
             string relative = entry.FullName.Replace('\\', '/');
@@ -205,12 +231,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 name.StartsWith(UNINSTALL_TEMP + "/", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("uninstall.zip", StringComparison.OrdinalIgnoreCase))
                 throw UnsafeInterruptedRestore();
-            if (entry.Length == 0 || relative.EndsWith('/') || (entry.ExternalAttributes & (int)FileAttributes.Directory) != 0)
-                continue;
-            game |= name == Ksp2Install.KSP2_EXE_NAME;
-            assembly |= name == "KSP2_x64_Data/Managed/Assembly-CSharp.dll";
         }
-        if (!game || !assembly) throw UnsafeInterruptedRestore();
         _ = ModFoldersToPreserve(fs, root, entries);
 
         // A repatch may also have parked the journal. The normal bundle revert needs it in place.
@@ -370,6 +391,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             if (files is not null)
                 recovery = new LegacyFileRecovery(fileSystem, directory, entries.Select(entry => entry.FullName), log);
             VerifyEntries(directory, archivePath, entries, extracted, recovery, ct);
+            RequireGameFiles(archivePath, entries);
             string[] mods = ModFoldersToPreserve(fileSystem, directory, entries);
             ct.ThrowIfCancellationRequested();
             recovery?.ReserveIfNeeded(files!);

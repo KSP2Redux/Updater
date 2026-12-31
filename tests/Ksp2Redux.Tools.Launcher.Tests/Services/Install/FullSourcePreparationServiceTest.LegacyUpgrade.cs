@@ -28,7 +28,7 @@ public partial class FullSourcePreparationServiceTest
         string root = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-collision-{Guid.NewGuid():N}");
         try
         {
-            Fixture fixture = Create(fs, root, targetAdditions: [harmony, plugin]);
+            Fixture fixture = Create(fs, root, legacyGame: restoreSnapshot, targetAdditions: [harmony, plugin]);
             using var services = (ServiceProvider)Services(fixture);
             Put(fs, fixture.Install, harmony, "published bytes"u8.ToArray());
             Put(fs, fixture.Install, plugin, "older bytes"u8.ToArray());
@@ -261,7 +261,7 @@ public partial class FullSourcePreparationServiceTest
     [TestCase("disabled_plugins.cfg", "extracted-setting", true)]
     public async Task LegacyUpgrade_RefusesUnsavedFilesDuringUninstallAsync(string late, string when, bool originalFile = false)
     {
-        var fixture = Create();
+        var fixture = Create(legacyGame: true);
         var fs = (MockFileSystem)fixture.Fs;
         PutLegacyBackup(fixture);
         if (when is "restored-zip" or "extracted-setting")
@@ -336,7 +336,7 @@ public partial class FullSourcePreparationServiceTest
     [TestCase(false)]
     public async Task LegacyUpgrade_RejectsReplacedArchiveWithoutRetryingIt(bool validArchive)
     {
-        var fixture = Create();
+        var fixture = Create(legacyGame: true);
         PutLegacyBackup(fixture);
         var fs = fixture.Fs;
         string path = BackupPath(fixture);

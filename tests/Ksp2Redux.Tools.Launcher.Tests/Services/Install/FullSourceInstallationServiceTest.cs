@@ -149,7 +149,7 @@ public partial class FullSourceInstallationServiceTest
     }
 
     private static Fixture Create(IFileSystem? fileSystem = null, string? root = null, bool bootBom = false, bool includeD3D12 = false,
-        bool retainOriginal = false)
+        bool retainOriginal = false, bool legacyGame = false)
     {
         IFileSystem fs = fileSystem ?? new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         root ??= @"C:\full-source-disposable";
@@ -179,6 +179,8 @@ public partial class FullSourceInstallationServiceTest
         };
         if (retainOriginal)
             stockFiles.Add(RETAINED, "explicit retained bytes");
+        if (legacyGame)
+            stockFiles.Add("KSP2_x64_Data/Managed/Assembly-CSharp.dll", "stock assembly");
         PutTree(fs, install, stockFiles);
         PutTree(fs, stockRoot, stockFiles);
         PutTree(fs, source2, target2Files);

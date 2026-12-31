@@ -417,6 +417,36 @@ public class LegacyRestoreSafetyTest
         });
     }
 
+    [TestCase(null, false, Ksp2Install.KSP2_EXE_NAME)]
+    [TestCase("KSP2_x64_Data/Managed/Assembly-CSharp.dll", true, Ksp2Install.KSP2_EXE_NAME)]
+    [TestCase(Ksp2Install.KSP2_EXE_NAME, false, Ksp2Install.KSP2_EXE_NAME)]
+    [TestCase(Ksp2Install.KSP2_EXE_NAME, true, "Assembly-CSharp.dll")]
+    public async Task AnIncompleteBackupStopsBeforeReverting(string? onlyEntry, bool hasContents, string missing)
+    {
+        using (var stream = _fs.File.Create(_archive))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            if (onlyEntry is not null)
+            {
+                using var entry = zip.CreateEntry(onlyEntry).Open();
+                if (hasContents)
+                    entry.Write("original code"u8);
+            }
+        }
+        Put("Redux/BundleConversion/journal.json", "current journal");
+        var before = Snapshot();
+        var plan = new InstallPlan();
+        plan.Uninstall();
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => Apply(plan));
+
+        Assert.That(InstallWorkflow.RecoveryMessage(failure!), Does.Contain(_archive).And.Contain(missing));
+        Assert.That(_reads, Is.EqualTo(1));
+        Assert.That(_reverts, Is.Zero);
+        Assert.That(Snapshot(), Is.EqualTo(before));
+        Assert.That(_fs.Directory.GetDirectories(_parent, "Redux-preserved-*"), Is.Empty);
+    }
+
     [Test]
     public async Task TruncatedDirectoryGivesTheSameRecoveryRouteWithoutReadingEntries()
     {

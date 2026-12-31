@@ -1318,6 +1318,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Couldn’t verify “{0}”. Keep the backup and any UninstallTemp folder. Back up your personal files, then restore a verified copy of uninstall.zip for this installation or verify the original game through Steam or Epic. Details: {1}</value>
     <comment>{0} is the full backup path and {1} describes the read error.</comment>
   </data>
+  <data name="Cache.MissingGameFile" xml:space="preserve">
+    <value>The backup is missing “{0}” or the file is empty.</value>
+    <comment>{0} is a required original game file in the backup.</comment>
+  </data>
   <data name="Cache.EntryReadFailed" xml:space="preserve">
     <value>Couldn’t read “{0}” ({1}).</value>
     <comment>{0} is the unreadable entry in the backup and {1} is the read error.</comment>

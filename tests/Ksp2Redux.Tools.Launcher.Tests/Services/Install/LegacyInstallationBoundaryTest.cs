@@ -845,6 +845,10 @@ public class LegacyInstallationBoundaryTest
         {
             string original = fileSystem.Path.Combine(root, "original.txt");
             fileSystem.File.WriteAllText(original, "original bytes");
+            string managed = fileSystem.Path.Combine(root, "KSP2_x64_Data", "Managed");
+            fileSystem.Directory.CreateDirectory(managed);
+            fileSystem.File.WriteAllText(fileSystem.Path.Combine(root, "KSP2_x64.exe"), "original");
+            fileSystem.File.WriteAllText(fileSystem.Path.Combine(managed, "Assembly-CSharp.dll"), "stock assembly");
             string streaming = fileSystem.Path.Combine(root, "KSP2_x64_Data", "StreamingAssets");
             fileSystem.Directory.CreateDirectory(streaming);
             fileSystem.File.WriteAllText(fileSystem.Path.Combine(streaming, "stock.bundle"), "bundle bytes");

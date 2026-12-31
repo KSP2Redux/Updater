@@ -27,7 +27,7 @@ public partial class FullSourceInstallationServiceTest
 
     [Test, Platform("Win")]
     public Task NativeStockHandoff_ReleasesStockAndAllowsFreshInstallAsync() =>
-        VerifyStockHandoffAndReinstallAsync(NativeFixture(), useFullSourceCli: false);
+        VerifyStockHandoffAndReinstallAsync(NativeFixture(legacyGame: true), useFullSourceCli: false);
 
     private static async Task VerifyStockHandoffAndReinstallAsync(Fixture fixture, bool useFullSourceCli)
     {

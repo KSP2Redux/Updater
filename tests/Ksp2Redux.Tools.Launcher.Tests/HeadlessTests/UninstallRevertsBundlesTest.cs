@@ -34,7 +34,7 @@ public class UninstallRevertsBundlesTest
         TestAppBuilder.ZipFileService
             .Setup(z => z.OpenRead(It.IsAny<string>()))
             .Callback(() => order.Add("open backup"))
-            .Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+            .Returns(TestHelpers.LegacyGameArchive);
         TestAppBuilder.ZipFileService
             .Setup(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), InstallDir, true))
             .Callback(() => order.Add("restore files"));
@@ -53,7 +53,7 @@ public class UninstallRevertsBundlesTest
         // Arrange
         var settings = Start();
         TestAppBuilder.ZipFileService.Setup(z => z.OpenRead(It.IsAny<string>()))
-            .Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+            .Returns(TestHelpers.LegacyGameArchive);
         TestAppBuilder.BundleConversion
             .Setup(b => b.RevertAsync(It.IsAny<string>(), It.IsAny<Action<LogMessage>>(), It.IsAny<CancellationToken>()))
             .Throws(new IOException("3 stock bundles hold converted shaders that only Steam's copies can put back."));
