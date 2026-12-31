@@ -136,8 +136,16 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             paths.ValidateControlledPath(streaming);
             paths.ValidateControlledPath(parked);
             paths.ValidateControlledPath(deleted);
-            return fs.File.Exists(snapshot) && fs.Directory.Exists(streaming) &&
-                fs.Directory.Exists(parked) != fs.Directory.Exists(deleted) ? root : null;
+            if (!fs.File.Exists(snapshot) || !fs.Directory.Exists(streaming))
+                return null;
+
+            // After a failed rollback, the settings may already be back in place.
+            string retry = fs.Path.Combine(root, UNINSTALL_TEMP, "Missing", Ksp2Install.KSP2_EXE_NAME);
+            paths.ValidateControlledPath(retry);
+            if (fs.Directory.Exists(retry))
+                return !fs.Path.Exists(parked) && !fs.Path.Exists(deleted) &&
+                    !fs.Directory.EnumerateFileSystemEntries(retry).Any() ? root : null;
+            return fs.Directory.Exists(parked) != fs.Directory.Exists(deleted) ? root : null;
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException
                                        or ArgumentException or NotSupportedException)
@@ -217,7 +225,8 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         // RestoreSavedDirectories consumes the whole staging directory, including deletion markers.
         CheckStaging(temp, "Redux", "Missing", "mods", "Mods", "KSP2_x64_Data", "GameData", SCRIPTS, BEPINEX);
         CheckStaging(fs.Path.Combine(temp, "Redux"), "Config", "BundleConversion");
-        CheckStaging(missing, "Redux", "mods", "Mods", "KSP2_x64_Data", "GameData", SCRIPTS, BEPINEX);
+        CheckStaging(missing, "Redux", "mods", "Mods", "KSP2_x64_Data", "GameData", SCRIPTS, BEPINEX, Ksp2Install.KSP2_EXE_NAME);
+        CheckStaging(fs.Path.Combine(missing, Ksp2Install.KSP2_EXE_NAME));
         foreach (string stage in new[] { temp, missing })
         {
             CheckStaging(fs.Path.Combine(stage, "KSP2_x64_Data"), "Mods");
@@ -526,6 +535,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 recovery.ProtectArchivedStreamingFiles();
             }
 
+            bool restored = false;
             try
             {
                 if (keep.Length != 0)
@@ -571,12 +581,18 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 }
                 zipFileService.ExtractToDirectory(zipFile, directory, overwriteFiles: upgrade is null);
                 upgrade?.RecordExtraction(extracted!);
+                restored = true;
             }
             finally
             {
                 // Recover before the install plan retries, even when ZIP extraction itself failed.
                 if (keep.Length != 0 && fileSystem.Directory.Exists(temp))
                     RestoreSavedDirectories();
+                // A late file lock can outlast both attempts. Keep the explicit
+                // recovery route after returning the parked settings to the player.
+                if (!restored && recovery != null && !fileSystem.Path.Exists(temp) &&
+                    !fileSystem.Path.Exists(fileSystem.Path.Combine(directory, Ksp2Install.KSP2_EXE_NAME)))
+                    CreateStagingDirectory(fileSystem.Path.Combine(missing, Ksp2Install.KSP2_EXE_NAME));
             }
         }
 
@@ -628,6 +644,16 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
 
         void RestoreSavedDirectories()
         {
+            // Automatic rollback can also see a retry marker. Never recursively
+            // remove a file that appeared inside it between attempts.
+            string retry = fileSystem.Path.Combine(missing, Ksp2Install.KSP2_EXE_NAME);
+            if (recovery != null && fileSystem.Directory.Exists(retry))
+            {
+                fileSystem.Directory.Delete(retry);
+                fileSystem.Directory.Delete(missing);
+                fileSystem.Directory.Delete(temp);
+                return;
+            }
             bool recorded = fileSystem.Directory.Exists(missing);
             // Restore individual settings before consuming the Config marker used for crash recovery.
             foreach (string setting in PlayerSettings)

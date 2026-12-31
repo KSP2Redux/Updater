@@ -322,7 +322,20 @@ public class CacheServiceTest
         if (interruptRecovery)
             Assert.That(fs.Directory.Exists(fs.Path.Combine(InstallDir, "UninstallTemp")), Is.True);
         else
+        {
             AssertCurrentSettings();
+            string streaming = fs.Path.Combine(InstallDir, "KSP2_x64_Data", "StreamingAssets");
+            fs.Directory.CreateDirectory(streaming);
+            string exe = fs.Path.Combine(InstallDir, "KSP2_x64.exe");
+            Assert.That(CacheService.InterruptedRestoreRoot(fs, exe), Is.EqualTo(InstallDir));
+            string unexpected = fs.Path.Combine(InstallDir, "UninstallTemp", "Missing", "KSP2_x64.exe", "notes.txt");
+            fs.File.WriteAllText(unexpected, "personal");
+            Assert.That(CacheService.InterruptedRestoreRoot(fs, exe), Is.Null);
+            Assert.Throws<InvalidDataException>(() => CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir));
+            Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(InstallDir, isForRepatch: true));
+            Assert.That(fs.File.ReadAllText(unexpected), Is.EqualTo("personal"));
+            fs.File.Delete(unexpected);
+        }
 
         // A new launcher has only the on-disk state. A rollback uses the same repatch route.
         var retry = new CacheService(fs, zip.Object, Mock.Of<IInstallationStateService>());

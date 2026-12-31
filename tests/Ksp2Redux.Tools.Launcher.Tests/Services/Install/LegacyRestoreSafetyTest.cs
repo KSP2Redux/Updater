@@ -1159,6 +1159,49 @@ public class LegacyRestoreSafetyTest
         Assert.That(_messages.Last(), Does.Contain(copy));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    [Platform("Win")]
+    public async Task LateFileLockLeavesARecoverableInstallAfterRollbackFails(bool keepConfig)
+    {
+        const string path = "KSP2_x64_Data/boot.config";
+        Put(path, "live boot");
+        Put("Redux/Config/settings.cfg", "player settings");
+        Put("notes.txt", "personal");
+        using (var stream = _fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update))
+        using (var boot = zip.CreateEntry(path).Open())
+            boot.Write("live boot"u8);
+
+        var plan = new InstallPlan();
+        plan.Uninstall(keepConfig: keepConfig);
+        Stream? held = null;
+        _onOpen = () => held ??= _fs.File.Open(At(path), FileMode.Open, FileAccess.Read, FileShare.None);
+        try
+        {
+            var failure = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(plan));
+            Assert.That(failure!.RolledBack, Is.False);
+        }
+        finally
+        {
+            held?.Dispose();
+            _onOpen = null;
+        }
+        Assert.That(_fs.File.Exists(_archive), Is.True);
+        Assert.That(CacheService.InterruptedRestoreRoot(_fs, _entry.ExePath), Is.EqualTo(_root));
+        var retry = new InstallPlan();
+        retry.Uninstall(keepConfig: true, interruptedInstallationId: _entry.Id);
+        await Apply(retry);
+
+        Assert.That(_fs.File.ReadAllText(_entry.ExePath), Is.EqualTo("original game"));
+        Assert.That(_fs.File.ReadAllText(At(path)), Is.EqualTo("live boot"));
+        if (keepConfig)
+            Assert.That(_fs.File.ReadAllText(At("Redux/Config/settings.cfg")), Is.EqualTo("player settings"));
+        Assert.That(_fs.File.ReadAllText(At("notes.txt")), Is.EqualTo("personal"));
+        Assert.That(_fs.Directory.Exists(At("UninstallTemp")), Is.False);
+        Assert.That(_fs.File.Exists(_archive), Is.False);
+    }
+
     [Test]
     public async Task SuccessfulUninstallUsesOneCheckedArchiveAndRevertsBeforeExtraction()
     {
