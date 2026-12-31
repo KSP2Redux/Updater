@@ -72,7 +72,7 @@
 		</Style>
 	</UserControl.Styles>
 
-    <Grid>
+    <Grid RowDefinitions="*,Auto">
 		<Border x:Name="GlassPanel" Classes="glass-panel"
 				IsVisible="{Binding IsInstallLogVisible}">
 			<Grid RowDefinitions="Auto,*,Auto" Margin="{StaticResource PanelInset}">
@@ -181,5 +181,11 @@
                 </Grid>
             </Border>
         </StackPanel>
+        <Border Grid.Row="1" Margin="0,8,0,0" Padding="12,8"
+                Background="{StaticResource ScrimMediumBrush}"
+                IsVisible="{Binding LaunchProgressCaption, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+            <TextBlock x:Name="LaunchProgressCaption" Classes="progress-label"
+                       TextAlignment="Center" TextWrapping="Wrap" Text="{Binding LaunchProgressCaption}" />
+        </Border>
 	</Grid>
 </UserControl>

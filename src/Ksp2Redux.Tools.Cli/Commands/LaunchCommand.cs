@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Cli.Settings;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Game;
 using Ksp2Redux.Tools.Launcher.Services.Install;
@@ -158,6 +159,25 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             $"  Wine and game output goes to {gameOutput}");
     }
 
+    private static IDisposable? AcquireLaunchLease(CliContext context, string root, CancellationToken cancellationToken)
+    {
+        if (!context.Output.Capabilities.ShowProgress)
+            return context.InstallationStateService.AcquireLaunchLease(root, cancellationToken);
+
+        // Limit a long check to one stderr line per tenth. Keep stdout for the launch result.
+        long lastTenth = -1;
+        using var clock = new InstallProgressClock(_ => { }, phase =>
+        {
+            if (phase.Total is not > 0) return;
+            long tenth = 10L * phase.Completed / phase.Total.Value;
+            if (tenth <= lastTenth) return;
+            lastTenth = tenth;
+            context.Output.Progress(phase.Caption);
+        });
+        using var scope = clock.Enter();
+        return context.InstallationStateService.AcquireLaunchLease(root, cancellationToken);
+    }
+
     private static async Task<int> StartAndReportAsync(
         CliContext context,
         ProcessStartInfo startInfo,
@@ -169,9 +189,11 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
         string? detail)
     {
         bool handedOff = false;
+        bool checkedInstall = false;
         try
         {
-            using IDisposable? lease = context.InstallationStateService.AcquireLaunchLease(installRoot, cancellationToken);
+            using IDisposable? lease = AcquireLaunchLease(context, installRoot, cancellationToken);
+            checkedInstall = true;
             cancellationToken.ThrowIfCancellationRequested();
             using Process process = context.GameProcesses.StartTracked(startInfo)
                 ?? throw new InvalidOperationException("The direct game launch returned no process handle.");
@@ -224,6 +246,8 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
         }
         catch (Exception e)
         {
+            if (!checkedInstall)
+                return context.Output.Fail(ExitCode.LAUNCH_FAILED, $"The installation check failed before launch. {e.Message}");
             return context.Output.Fail(
                 ExitCode.LAUNCH_FAILED,
                 $"Could not start the game: {e.Message} It may have been moved, removed, or blocked by antivirus software.");
@@ -236,10 +260,12 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
     {
         var appId = string.IsNullOrWhiteSpace(entry.SteamAppId) ? DEFAULT_STEAM_APP_ID : entry.SteamAppId;
         bool handedOff = false;
+        bool checkedInstall = false;
         try
         {
             string root = context.FileSystem.Path.GetDirectoryName(entry.ExePath)!;
-            using IDisposable? lease = context.InstallationStateService.AcquireLaunchLease(root, cancellationToken);
+            using IDisposable? lease = AcquireLaunchLease(context, root, cancellationToken);
+            checkedInstall = true;
             cancellationToken.ThrowIfCancellationRequested();
             var startInfo = new ProcessStartInfo
             {
@@ -259,6 +285,8 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
         }
         catch (Exception e)
         {
+            if (!checkedInstall)
+                return context.Output.Fail(ExitCode.LAUNCH_FAILED, $"The installation check failed before launch. {e.Message}");
             return context.Output.Fail(
                 ExitCode.LAUNCH_FAILED,
                 $"Could not open Steam: {e.Message} Make sure Steam is installed and try again.");

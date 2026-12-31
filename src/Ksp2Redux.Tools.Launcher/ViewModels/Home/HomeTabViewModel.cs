@@ -124,9 +124,14 @@ public partial class HomeTabViewModel : ViewModelBase
     public bool IsPhaseIndeterminate => InstallPhase is { Total: null };
     public int PhaseMaximum => Math.Max(1, InstallPhase?.Total ?? 1);
     public int PhaseValue => InstallPhase?.Total == 0 ? 1 : InstallPhase?.Completed ?? 0;
-    public string? PhaseCaption => InstallPhase?.Remaining is { } remaining
-        ? $"{InstallPhase.Caption} · {FormatTimeLeft(remaining)}"
-        : InstallPhase?.Caption;
+    public string? PhaseCaption => FormatPhase(InstallPhase);
+
+    [ObservableProperty]
+    public partial string? LaunchProgressCaption { get; private set; }
+
+    private string? FormatPhase(InstallPhaseProgress? phase) => phase?.Remaining is { } remaining
+        ? $"{phase.Caption} · {FormatTimeLeft(remaining)}"
+        : phase?.Caption;
 
     [ObservableProperty]
     public partial bool IsInstallLogVisible { get; set; }
@@ -499,6 +504,35 @@ public partial class HomeTabViewModel : ViewModelBase
         }
     }
 
+    private async Task<IDisposable?> AcquireLaunchLeaseAsync(string root, CancellationToken cancellationToken)
+    {
+        bool finished = false;
+        try
+        {
+            return await Task.Run(() =>
+            {
+                using var clock = InstallProgressLocalization.CreateClock(line => _log.Info(line.English), Report, _localization);
+                using var scope = clock.Enter();
+                return _installationStateService.AcquireLaunchLease(root, cancellationToken);
+            }, cancellationToken);
+        }
+        finally
+        {
+            finished = true;
+            LaunchProgressCaption = null;
+        }
+
+        void Report(InstallPhaseProgress phase)
+        {
+            // The clock's idle caption describes installation. Only show actual verification work.
+            if (phase.Total is not > 0) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!finished) LaunchProgressCaption = FormatPhase(phase);
+            });
+        }
+    }
+
     private async Task<bool> TryStartGame(ProcessStartInfo startInfo, string failureLog, Func<Exception, string> failureMessage,
         TimeSpan startTimeout, CancellationToken cancellationToken)
     {
@@ -508,8 +542,7 @@ public partial class HomeTabViewModel : ViewModelBase
             string root = install.InstallDir;
             if (!_operatingSystemService.IsMacOS())
                 _ksp2InstallService.ApplyActiveInstallBootConfig();
-            using IDisposable? lease = await Task.Run(
-                () => _installationStateService.AcquireLaunchLease(root, cancellationToken), cancellationToken);
+            using IDisposable? lease = await AcquireLaunchLeaseAsync(root, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (_repairSuggestedExe == install.ExePath)
                 _repairSuggestedExe = null;
@@ -665,8 +698,7 @@ public partial class HomeTabViewModel : ViewModelBase
 
             var startInfo = _wineRuntimeService.CreateLaunchInfo(runtime, ksp2.ExePath, ksp2.InstallDir!, launchArguments);
             _ksp2InstallService.ApplyActiveInstallBootConfig();
-            using IDisposable? lease = await Task.Run(
-                () => _installationStateService.AcquireLaunchLease(ksp2.InstallDir!, cancellationToken), cancellationToken);
+            using IDisposable? lease = await AcquireLaunchLeaseAsync(ksp2.InstallDir!, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             _log.Info($"Launching KSP2 through {runtime.DisplayName} ({runtime.WineBinary}).");
             _gameProcessService.Start(startInfo);

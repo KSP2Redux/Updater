@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Abstractions;
+using Avalonia.Controls;
 using Avalonia.Headless.NUnit;
 using Avalonia.Threading;
 using Ksp2Redux.Tools.Common.Services;
@@ -10,6 +11,7 @@ using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
 using Ksp2Redux.Tools.Launcher.ViewModels.Home;
+using Ksp2Redux.Tools.Launcher.Views.Home;
 using Moq;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
@@ -263,6 +265,10 @@ public partial class FullSourceInstallationServiceTest
             }, () => disposed = true));
         var state = new InstallationStateService(fixture.Fs, new ZipFileService(fixture.Fs), coordinator);
         var home = ReadinessHome(fixture, coordinator, state);
+        var view = new HomeTabView { DataContext = home };
+        var window = new Window { Content = view };
+        window.Show();
+        var caption = view.FindControl<TextBlock>("LaunchProgressCaption");
         Dictionary<string, string> before = LiveUseSnapshot(fixture);
         Task launch = home.LaunchGame();
         try
@@ -271,6 +277,11 @@ public partial class FullSourceInstallationServiceTest
             Assert.That(Dispatcher.UIThread.CheckAccess(), Is.True);
             Assert.That(readerThread, Is.Not.EqualTo(uiThread));
             Assert.That(launch.IsCompleted, Is.False);
+            Dispatcher.UIThread.RunJobs();
+            Assert.That(caption, Is.Not.Null);
+            Assert.That(caption!.IsEffectivelyVisible, Is.True);
+            Assert.That(caption.Text, Does.Match(@"\d+/\d+"));
+            Assert.That(home.IsInstallLogVisible, Is.False);
             home.CancelCurrentMainButtonAction();
         }
         finally
@@ -278,6 +289,10 @@ public partial class FullSourceInstallationServiceTest
             home.CancelCurrentMainButtonAction();
             release.Set();
             await launch.WaitAsync(TimeSpan.FromSeconds(10));
+            Dispatcher.UIThread.RunJobs();
+            bool stillVisible = caption?.IsEffectivelyVisible == true;
+            window.Close();
+            Assert.That(stillVisible, Is.False);
         }
         Assert.That(reads, Is.EqualTo(2));
         Assert.That(disposed, Is.True);
