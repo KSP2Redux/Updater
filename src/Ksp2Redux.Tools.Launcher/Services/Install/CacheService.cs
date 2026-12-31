@@ -142,9 +142,8 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             // After a failed rollback, the settings may already be back in place.
             string retry = fs.Path.Combine(root, UNINSTALL_TEMP, "Missing", Ksp2Install.KSP2_EXE_NAME);
             paths.ValidateControlledPath(retry);
-            if (fs.Directory.Exists(retry))
-                return !fs.Path.Exists(parked) && !fs.Path.Exists(deleted) &&
-                    !fs.Directory.EnumerateFileSystemEntries(retry).Any() ? root : null;
+            if (fs.Path.Exists(retry))
+                return IsStandaloneRetryMarker(fs, retry) ? root : null;
             return fs.Directory.Exists(parked) != fs.Directory.Exists(deleted) ? root : null;
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException
@@ -152,6 +151,16 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         {
             return null;
         }
+    }
+
+    private static bool IsStandaloneRetryMarker(IFileSystem fs, string retry)
+    {
+        string missing = fs.Path.GetDirectoryName(retry)!;
+        string temp = fs.Path.GetDirectoryName(missing)!;
+        var comparer = PathComparer(fs, temp);
+        return fs.Directory.Exists(retry) && !fs.Directory.EnumerateFileSystemEntries(retry).Any() &&
+            fs.Directory.EnumerateFileSystemEntries(missing).SequenceEqual([retry], comparer) &&
+            fs.Directory.EnumerateFileSystemEntries(temp).SequenceEqual([missing], comparer);
     }
 
     internal static InvalidDataException UnsafeInterruptedRestore() =>
@@ -518,28 +527,32 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             installationStateService.EnsureLegacyMutationAllowed(directory);
             ValidateRestoreTree(fileSystem, directory);
 
-            if (fileSystem.Directory.Exists(temp))
-                RestoreSavedDirectories();
-
-            // Older ZIPs require parking whole mod folders. Retire verified
-            // patch output while it is still visible at its installed path.
-            if (recovery != null)
-            {
-                foreach (string dir in keep)
-                    recovery.RetirePatchOutputs(fileSystem.Path.Combine(directory, dir), dir.Replace('/', fileSystem.Path.DirectorySeparatorChar));
-                if (keepSettings)
-                {
-                    foreach (string setting in PlayerSettings)
-                        recovery.RetireSetting(setting);
-                }
-                recovery.ProtectArchivedStreamingFiles();
-            }
-
+            bool parkingStarted = false;
             bool restored = false;
             try
             {
+                if (fileSystem.Directory.Exists(temp))
+                    RestoreSavedDirectories();
+
+                // Older ZIPs require parking whole mod folders. Retire verified
+                // patch output while it is still visible at its installed path.
+                if (recovery != null)
+                {
+                    foreach (string dir in keep)
+                        recovery.RetirePatchOutputs(fileSystem.Path.Combine(directory, dir), dir.Replace('/', fileSystem.Path.DirectorySeparatorChar));
+                    if (keepSettings)
+                    {
+                        foreach (string setting in PlayerSettings)
+                            recovery.RetireSetting(setting);
+                    }
+                    recovery.ProtectArchivedStreamingFiles();
+                }
+
                 if (keep.Length != 0)
+                {
+                    parkingStarted = true;
                     ParkSavedDirectories();
+                }
 
                 foreach (var relative in PurgeOnRestore)
                 {
@@ -586,7 +599,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             finally
             {
                 // Recover before the install plan retries, even when ZIP extraction itself failed.
-                if (keep.Length != 0 && fileSystem.Directory.Exists(temp))
+                if (parkingStarted && fileSystem.Directory.Exists(temp))
                     RestoreSavedDirectories();
                 // A late file lock can outlast both attempts. Keep the explicit
                 // recovery route after returning the parked settings to the player.
@@ -645,13 +658,24 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         void RestoreSavedDirectories()
         {
             // Automatic rollback can also see a retry marker. Never recursively
-            // remove a file that appeared inside it between attempts.
+            // remove files that arrived in the staging tree between attempts.
             string retry = fileSystem.Path.Combine(missing, Ksp2Install.KSP2_EXE_NAME);
-            if (recovery != null && fileSystem.Directory.Exists(retry))
+            if (fileSystem.Path.Exists(retry))
             {
+                if (recovery is null || !IsStandaloneRetryMarker(fileSystem, retry))
+                    throw UnsafeInterruptedRestore();
                 fileSystem.Directory.Delete(retry);
-                fileSystem.Directory.Delete(missing);
-                fileSystem.Directory.Delete(temp);
+                try
+                {
+                    fileSystem.Directory.Delete(missing);
+                    fileSystem.Directory.Delete(temp);
+                }
+                catch
+                {
+                    // A new sibling can prevent either delete. Keep rollback on this same guarded path.
+                    CreateStagingDirectory(retry);
+                    throw;
+                }
                 return;
             }
             bool recorded = fileSystem.Directory.Exists(missing);

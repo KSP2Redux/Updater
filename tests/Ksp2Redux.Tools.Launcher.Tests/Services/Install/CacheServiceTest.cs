@@ -332,7 +332,7 @@ public class CacheServiceTest
             fs.File.WriteAllText(unexpected, "personal");
             Assert.That(CacheService.InterruptedRestoreRoot(fs, exe), Is.Null);
             Assert.Throws<InvalidDataException>(() => CacheService.PrepareInterruptedRestore(fs, zip.Object, InstallDir));
-            Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(InstallDir, isForRepatch: true));
+            Assert.Throws<InvalidDataException>(() => service.RecursivelyRestoreCache(InstallDir, isForRepatch: true));
             Assert.That(fs.File.ReadAllText(unexpected), Is.EqualTo("personal"));
             fs.File.Delete(unexpected);
         }
@@ -359,6 +359,36 @@ public class CacheServiceTest
                     Assert.That(fs.File.ReadAllText(path), Is.EqualTo("current " + setting));
             }
         }
+    }
+
+    [TestCase("Missing")]
+    [TestCase("UninstallTemp")]
+    public void InterruptedRestorePreservesTheMarkerIfAParentCannotBeRemoved(string parent)
+    {
+        var (service, fs, zip) = MakeService();
+        RestoreArchivedSettings(fs, zip);
+        string exe = fs.Path.Combine(InstallDir, "KSP2_x64.exe");
+        string temp = fs.Path.Combine(InstallDir, "UninstallTemp");
+        string missing = fs.Path.Combine(temp, "Missing");
+        string note = fs.Path.Combine(parent == "Missing" ? missing : temp, "notes.txt");
+        fs.Directory.CreateDirectory(fs.Path.Combine(InstallDir, "KSP2_x64_Data", "StreamingAssets"));
+        fs.Directory.CreateDirectory(fs.Path.Combine(missing, "KSP2_x64.exe"));
+        using (fs.Intercept.Deleting(FileSystemTypes.Directory, _ =>
+               {
+                   fs.File.WriteAllText(note, "personal");
+                   throw new IOException("Directory is no longer empty.");
+               }, parent))
+        {
+            Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(InstallDir, isForRepatch: true));
+        }
+
+        Assert.That(CacheService.InterruptedRestoreRoot(fs, exe), Is.Null);
+        Assert.Throws<InvalidDataException>(() => service.RecursivelyRestoreCache(InstallDir, isForRepatch: true));
+        Assert.That(fs.File.ReadAllText(note), Is.EqualTo("personal"));
+        fs.File.Delete(note);
+        Assert.That(CacheService.InterruptedRestoreRoot(fs, exe), Is.EqualTo(InstallDir));
+        service.RecursivelyRestoreCache(InstallDir, isForRepatch: true);
+        Assert.That(fs.Directory.Exists(temp), Is.False);
     }
 
     private static void RestoreArchivedSettings(MockFileSystem fs, Mock<IZipFileService> zip, bool interrupt = false)

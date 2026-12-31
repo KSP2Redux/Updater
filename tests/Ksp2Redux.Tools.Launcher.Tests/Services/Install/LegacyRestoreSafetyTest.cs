@@ -1159,24 +1159,36 @@ public class LegacyRestoreSafetyTest
         Assert.That(_messages.Last(), Does.Contain(copy));
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
+    [TestCase(true, "KSP2_x64_Data/boot.config")]
+    [TestCase(false, "KSP2_x64_Data/boot.config")]
+    [TestCase(false, "Redux/Config/settings.cfg")]
+    [TestCase(false, "Redux/config.json")]
     [Platform("Win")]
-    public async Task LateFileLockLeavesARecoverableInstallAfterRollbackFails(bool keepConfig)
+    public async Task LateFileLockLeavesARecoverableInstallAfterRollbackFails(bool keepConfig, string locked)
     {
         const string path = "KSP2_x64_Data/boot.config";
+        if (locked != path)
+        {
+            var patch = new InstallPlan();
+            patch.ApplyPatchFile(PatchFile(locked, "patch default"));
+            await Apply(patch);
+            Put(locked, "player settings");
+        }
         Put(path, "live boot");
         Put("Redux/Config/settings.cfg", "player settings");
         Put("notes.txt", "personal");
-        using (var stream = _fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-        using (var zip = new ZipArchive(stream, ZipArchiveMode.Update))
-        using (var boot = zip.CreateEntry(path).Open())
+        if (locked == path)
+        {
+            using var stream = _fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Update);
+            using var boot = zip.CreateEntry(path).Open();
             boot.Write("live boot"u8);
+        }
 
         var plan = new InstallPlan();
         plan.Uninstall(keepConfig: keepConfig);
         Stream? held = null;
-        _onOpen = () => held ??= _fs.File.Open(At(path), FileMode.Open, FileAccess.Read, FileShare.None);
+        _onOpen = () => held ??= _fs.File.Open(At(locked), FileMode.Open, FileAccess.Read, FileShare.None);
         try
         {
             var failure = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(plan));
@@ -1194,12 +1206,36 @@ public class LegacyRestoreSafetyTest
         await Apply(retry);
 
         Assert.That(_fs.File.ReadAllText(_entry.ExePath), Is.EqualTo("original game"));
-        Assert.That(_fs.File.ReadAllText(At(path)), Is.EqualTo("live boot"));
+        Assert.That(_fs.File.ReadAllText(At(locked)), Is.EqualTo(locked == path ? "live boot" : "player settings"));
         if (keepConfig)
             Assert.That(_fs.File.ReadAllText(At("Redux/Config/settings.cfg")), Is.EqualTo("player settings"));
         Assert.That(_fs.File.ReadAllText(At("notes.txt")), Is.EqualTo("personal"));
         Assert.That(_fs.Directory.Exists(At("UninstallTemp")), Is.False);
         Assert.That(_fs.File.Exists(_archive), Is.False);
+    }
+
+    [Test]
+    public async Task InterruptedRestoreNeverSweepsUpANewFileBesideItsMarker()
+    {
+        const string note = "UninstallTemp/Missing/notes-from-player.txt";
+        _fs.File.Delete(_entry.ExePath);
+        _fs.Directory.CreateDirectory(At("UninstallTemp/Missing/KSP2_x64.exe"));
+        var retry = new InstallPlan();
+        retry.Uninstall(interruptedInstallationId: _entry.Id);
+        _onRevert = () =>
+        {
+            _onRevert = null;
+            Put(note, "keep this");
+        };
+        await Assert.CatchAsync(() => Apply(retry));
+        Assert.That(_fs.File.ReadAllText(At(note)), Is.EqualTo("keep this"));
+        Assert.That(_fs.File.Exists(_archive), Is.True);
+
+        _fs.File.Move(At(note), At("notes.txt"));
+        Assert.That(CacheService.InterruptedRestoreRoot(_fs, _entry.ExePath), Is.EqualTo(_root));
+        await Apply(retry);
+        Assert.That(_fs.File.ReadAllText(_entry.ExePath), Is.EqualTo("original game"));
+        Assert.That(_fs.File.ReadAllText(At("notes.txt")), Is.EqualTo("keep this"));
     }
 
     [Test]
