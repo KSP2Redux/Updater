@@ -33,15 +33,18 @@ public class UninstallRevertsBundlesTest
             .Callback(() => order.Add("revert bundles"));
         TestAppBuilder.ZipFileService
             .Setup(z => z.OpenRead(It.IsAny<string>()))
-            .Callback(() => order.Add("restore files"))
+            .Callback(() => order.Add("open backup"))
             .Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+        TestAppBuilder.ZipFileService
+            .Setup(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), InstallDir, true))
+            .Callback(() => order.Add("restore files"));
 
         // Act
         await settings.UninstallRedux();
         Dispatcher.UIThread.RunJobs();
 
-        // Assert: the restore deletes the journal, so the revert has to come first.
-        Assert.That(order, Is.EqualTo(new[] { "revert bundles", "restore files" }));
+        // Check the backup first, then undo edits while the journal is still available.
+        Assert.That(order, Is.EqualTo(new[] { "open backup", "revert bundles", "restore files" }));
     }
 
     [AvaloniaTest]
@@ -49,6 +52,8 @@ public class UninstallRevertsBundlesTest
     {
         // Arrange
         var settings = Start();
+        TestAppBuilder.ZipFileService.Setup(z => z.OpenRead(It.IsAny<string>()))
+            .Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
         TestAppBuilder.BundleConversion
             .Setup(b => b.RevertAsync(It.IsAny<string>(), It.IsAny<Action<LogMessage>>(), It.IsAny<CancellationToken>()))
             .Throws(new IOException("3 stock bundles hold converted shaders that only Steam's copies can put back."));
@@ -58,7 +63,8 @@ public class UninstallRevertsBundlesTest
         Dispatcher.UIThread.RunJobs();
 
         // Assert: restoring the stock files anyway would delete the journal and strand the converted bundles.
-        TestAppBuilder.ZipFileService.Verify(z => z.OpenRead(It.IsAny<string>()), Times.Never);
+        TestAppBuilder.ZipFileService.Verify(z => z.OpenRead(It.IsAny<string>()), Times.Once);
+        TestAppBuilder.ZipFileService.Verify(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
         Assert.That(TestAppBuilder.FileSystem.File.Exists(TestAppBuilder.FileSystem.Path.Combine(InstallDir, "uninstall.zip")), Is.True);
         TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(
                 "Error!",
