@@ -1,4 +1,5 @@
-﻿using System.IO.Abstractions;
+﻿using System.Buffers;
+using System.IO.Abstractions;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using Ksp2Redux.Tools.Common.Restoration;
@@ -17,7 +18,13 @@ public interface ICacheService
     List<string> IgnoredDirectories { get; }
     void RecursivelyCreateCache(string directory, bool omitPrepatchMarker = false);
     void AddFolder(IZipArchive archive, string directory, string prefix);
-    void RecursivelyRestoreCache(string directory, bool isForRepatch=false, bool keepConfig=false);
+    ICacheRestore OpenRestore(string directory, CancellationToken ct, bool interrupted = false);
+}
+
+/// <summary>Keeps the verified ZIP open across bundle reversion until extraction or cancellation.</summary>
+public interface ICacheRestore : IDisposable
+{
+    void Restore(bool isForRepatch = false, bool keepConfig = false);
 }
 
 public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService,
@@ -144,6 +151,12 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
 
     internal static void PrepareInterruptedRestore(IFileSystem fs, IZipFileService zip, string root)
     {
+        using var archive = zip.OpenRead(fs.Path.Combine(root, "uninstall.zip"));
+        PrepareInterruptedRestore(fs, root, archive.Entries);
+    }
+
+    private static void PrepareInterruptedRestore(IFileSystem fs, string root, IReadOnlyList<IZipArchiveEntry> entries)
+    {
         var comparer = PathComparer(fs, root);
         string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
         string missing = fs.Path.Combine(temp, "Missing");
@@ -180,9 +193,7 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
             CheckStaging(fs.Path.Combine(missing, folder));
 
         // InstallationStateService already checked the directory budget and excluded managed archives.
-        using var archive = zip.OpenRead(fs.Path.Combine(root, "uninstall.zip"));
         bool game = false, assembly = false;
-        var entries = archive.Entries;
         foreach (var entry in entries)
         {
             string relative = entry.FullName.Replace('\\', '/');
@@ -330,6 +341,13 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
     
     public void RecursivelyRestoreCache(string directory, bool isForRepatch=false, bool keepConfig=false)
     {
+        using var restore = OpenRestore(directory, CancellationToken.None);
+        restore.Restore(isForRepatch, keepConfig);
+    }
+
+    public ICacheRestore OpenRestore(string directory, CancellationToken ct, bool interrupted = false)
+    {
+        ct.ThrowIfCancellationRequested();
         installationStateService.EnsureLegacyMutationAllowed(directory);
         string archivePath = fileSystem.Path.Combine(directory, "uninstall.zip");
         if (!fileSystem.File.Exists(archivePath))
@@ -338,37 +356,106 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
         }
 
         ValidateRestoreTree(fileSystem, directory);
-        var upgrade = LegacyRestoreScope.Current;
-        string[] keep = isForRepatch ? [.. SavedDirectories] : keepConfig ? [CONFIG] : [];
-        bool keepSettings = isForRepatch || keepConfig;
-        string[] mods;
-        string temp = fileSystem.Path.Combine(directory, UNINSTALL_TEMP);
-        string missing = fileSystem.Path.Combine(temp, "Missing");
-        using (var zipFile = zipFileService.OpenRead(archivePath))
+        var archive = zipFileService.OpenRead(archivePath);
+        try
         {
-            // The game folder is emptied before the snapshot is extracted, so a damaged entry found mid-extract would
-            // leave it half restored. Reading every entry through first checks each one's CRC while nothing is touched.
-            var entries = zipFile.Entries;
-            List<string>? streamingFiles = null;
-            List<StockBaselineFile>? extracted = upgrade is null ? null : new(entries.Count);
+            var entries = archive.Entries;
+            List<StockBaselineFile>? extracted = LegacyRestoreScope.Current is null ? null : new(entries.Count);
+            VerifyEntries(directory, archivePath, entries, extracted, ct);
+            string[] mods = ModFoldersToPreserve(fileSystem, directory, entries);
+            ct.ThrowIfCancellationRequested();
+            if (interrupted)
+                PrepareInterruptedRestore(fileSystem, directory, entries);
+            return new CheckedRestore(archive, (zip, repatch, keepConfig) =>
+                RestoreChecked(directory, archivePath, zip, mods, extracted, repatch, keepConfig));
+        }
+        catch
+        {
+            archive.Dispose();
+            throw;
+        }
+    }
+
+    // Complete the CRC pass before moving even the conversion journal. A scoped
+    // upgrade also uses these reads to identify files it may remove on rollback.
+    private void VerifyEntries(string directory, string archivePath, IReadOnlyList<IZipArchiveEntry> entries,
+        List<StockBaselineFile>? extracted, CancellationToken ct)
+    {
+        var phase = new InstallProgressMessage("Verifying the original game backup", "Install.Progress.VerifyingStockBackup");
+        using var verification = new FileWorkProgress(phase, entries.Count, entries.Sum(entry => entry.Length), showByteProgress: true);
+        using var hash = extracted is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        try
+        {
             foreach (var entry in entries)
             {
+                ct.ThrowIfCancellationRequested();
                 ValidateArchiveDestination(directory, entry.FullName);
-                using var stream = entry.Open();
-                if (extracted is null)
+                using var item = verification.BeginFile();
+                long read = 0;
+                try
                 {
-                    stream.CopyTo(Stream.Null);
-                    continue;
+                    using var stream = entry.Open();
+                    int count;
+                    while ((count = stream.Read(buffer, 0, buffer.Length)) != 0)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        hash?.AppendData(buffer, 0, count);
+                        read += count;
+                        item.ReportBytes(read);
+                    }
+                    if (read != entry.Length)
+                        throw new InvalidDataException("The backup entry length does not match its directory record.");
                 }
-                // Use the existing CRC pass to identify exactly what an upgrade may clean up.
-                string name = entry.FullName.Replace(fileSystem.Path.DirectorySeparatorChar, '/');
-                extracted.Add(new StockBaselineFile(name, entry.Length, Convert.ToHexString(SHA256.HashData(stream))));
-                if (name.StartsWith("KSP2_x64_Data/StreamingAssets/", StringComparison.OrdinalIgnoreCase) && !name.EndsWith('/'))
-                    (streamingFiles ??= new()).Add(fileSystem.Path.Combine(directory, name));
+                catch (Exception error) when (error is InvalidDataException or IOException)
+                {
+                    var detail = LocalizationService.Default.Message("Cache.EntryReadFailed", entry.FullName, error.ToLogMessage());
+                    throw LocalizationService.Default.Message("Cache.ReadFailed", archivePath, detail)
+                        .ToException(message => new InvalidDataException(message, error)
+                            { Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true } });
+                }
+                extracted?.Add(new StockBaselineFile(entry.FullName.Replace(fileSystem.Path.DirectorySeparatorChar, '/'),
+                    read, Convert.ToHexString(hash!.GetHashAndReset())));
+                item.Complete(read);
             }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
 
-            mods = ModFoldersToPreserve(fileSystem, directory, entries);
-            keep = [.. keep, .. mods];
+    private sealed class CheckedRestore(IZipArchive archive, Action<IZipArchive, bool, bool> restore) : ICacheRestore
+    {
+        private IZipArchive? _archive = archive;
+
+        public void Restore(bool isForRepatch, bool keepConfig)
+        {
+            var zip = _archive ?? throw new ObjectDisposedException(nameof(CheckedRestore));
+            _archive = null;
+            restore(zip, isForRepatch, keepConfig);
+        }
+
+        public void Dispose()
+        {
+            _archive?.Dispose();
+            _archive = null;
+        }
+    }
+
+    private void RestoreChecked(string directory, string archivePath, IZipArchive zipFile, string[] mods,
+        List<StockBaselineFile>? extracted, bool isForRepatch, bool keepConfig)
+    {
+        var upgrade = LegacyRestoreScope.Current;
+        string[] keep = isForRepatch ? [.. SavedDirectories, .. mods] : keepConfig ? [CONFIG, .. mods] : mods;
+        bool keepSettings = isForRepatch || keepConfig;
+        string temp = fileSystem.Path.Combine(directory, UNINSTALL_TEMP);
+        string missing = fileSystem.Path.Combine(temp, "Missing");
+        using (zipFile)
+        {
+            // Recheck the mutation boundary after a potentially lengthy bundle revert.
+            installationStateService.EnsureLegacyMutationAllowed(directory);
+            ValidateRestoreTree(fileSystem, directory);
 
             if (fileSystem.Directory.Exists(temp))
                 RestoreSavedDirectories();
@@ -395,10 +482,13 @@ public class CacheService(IFileSystem fileSystem, IZipFileService zipFileService
                 ClearOutFolder(fileSystem, directory, IgnoredDirectories);
                 // Older ZIPs can replace a bundle under the otherwise untouched StreamingAssets.
                 // Clear just those backed-up files so extraction can refuse all later arrivals.
-                if (streamingFiles is not null)
+                if (extracted is not null)
                 {
-                    foreach (string path in streamingFiles)
+                    foreach (var file in extracted)
                     {
+                        if (!file.Path.StartsWith("KSP2_x64_Data/StreamingAssets/", StringComparison.OrdinalIgnoreCase) || file.Path.EndsWith('/'))
+                            continue;
+                        string path = fileSystem.Path.Combine(directory, file.Path);
                         if (!fileSystem.File.Exists(path))
                             continue;
                         upgrade!.Require(path, directory: false);

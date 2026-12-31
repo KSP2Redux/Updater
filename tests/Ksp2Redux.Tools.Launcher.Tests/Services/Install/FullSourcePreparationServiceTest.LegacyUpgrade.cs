@@ -42,8 +42,8 @@ public partial class FullSourcePreparationServiceTest
                     services.GetRequiredService<IInstallationStateService>());
                 cache.RecursivelyCreateCache(fixture.Install);
                 Put(fs, fixture.Install, plugin, "snapshot bytes"u8.ToArray());
-                Mock.Get(services.GetRequiredService<ICacheService>())
-                    .Setup(c => c.RecursivelyRestoreCache(fixture.Install, false, true))
+                Mock.Get(services.GetRequiredService<ICacheRestore>())
+                    .Setup(c => c.Restore(false, true))
                     .Callback(() => cache.RecursivelyRestoreCache(fixture.Install, keepConfig: true));
             }
 
@@ -70,7 +70,7 @@ public partial class FullSourcePreparationServiceTest
             {
                 // The conflicting files also exist inside the old uninstall archive.
                 Assert.That(fs.File.Exists(BackupPath(fixture)), Is.True);
-                services.GetRequiredService<ICacheService>().RecursivelyRestoreCache(fixture.Install, false, true);
+                services.GetRequiredService<ICacheRestore>().Restore(false, true);
                 Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, plugin)), Is.EqualTo("older bytes"));
             }
             fs.File.Delete(At(fs, fixture.Install, harmony));
@@ -358,9 +358,9 @@ public partial class FullSourcePreparationServiceTest
             .Callback(() => fs.File.WriteAllBytes(path, replacement));
         using var services = (ServiceProvider)Services(fixture);
         var cache = new CacheService(fs, zip.Object, services.GetRequiredService<IInstallationStateService>());
-        var restore = Mock.Get(services.GetRequiredService<ICacheService>());
-        restore.Setup(service => service.RecursivelyRestoreCache(fixture.Install, It.IsAny<bool>(), It.IsAny<bool>()))
-            .Callback<string, bool, bool>(cache.RecursivelyRestoreCache);
+        var restore = Mock.Get(services.GetRequiredService<ICacheRestore>());
+        restore.Setup(service => service.Restore(It.IsAny<bool>(), It.IsAny<bool>()))
+            .Callback<bool, bool>((repatch, config) => cache.RecursivelyRestoreCache(fixture.Install, repatch, config));
         var plan = await SelectedPlan(fixture);
         var log = new List<string>();
         var failure = await Assert.CatchAsync(() => services.GetRequiredService<IInstallPlanService>().ApplyToFolder(
@@ -370,7 +370,7 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fs.File.ReadAllBytes(At(fs, failed, "uninstall.zip")), Is.EqualTo(replacement));
         Assert.That(BackupHash(fixture), Is.EqualTo(original));
         Assert.That(log, Has.Some.Contains(failed));
-        restore.Verify(service => service.RecursivelyRestoreCache(fixture.Install, true, It.IsAny<bool>()), Times.Never);
+        restore.Verify(service => service.Restore(true, It.IsAny<bool>()), Times.Never);
         zip.Verify(service => service.OpenRead(path), Times.Once);
         Assert.That(failure, Is.InstanceOf<InvalidDataException>());
         Assert.That(failure!.Message, Does.Contain("uninstall.zip"));
@@ -504,8 +504,8 @@ public partial class FullSourcePreparationServiceTest
         fixture.Transport.Setup(t => t.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidDataException("Publisher contract invalid."));
         using var services = (ServiceProvider)Services(fixture);
-        var cache = Mock.Get(services.GetRequiredService<ICacheService>());
-        cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false, true)).Callback(() =>
+        var cache = Mock.Get(services.GetRequiredService<ICacheRestore>());
+        cache.Setup(c => c.Restore(false, true)).Callback(() =>
         {
             fixture.Fs.File.Delete(legacyFile);
             fixture.Fs.File.Delete(BackupPath(fixture));
@@ -540,8 +540,8 @@ public partial class FullSourcePreparationServiceTest
         Put(fs, fixture.Install, Ksp2Install.KSP2_EXE_NAME, "installed snapshot"u8.ToArray());
         using var services = (ServiceProvider)Services(fixture);
         bool uninstalled = false;
-        Mock.Get(services.GetRequiredService<ICacheService>())
-            .Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
+        Mock.Get(services.GetRequiredService<ICacheRestore>())
+            .Setup(cache => cache.Restore(false, true))
             .Callback(() =>
             {
                 uninstalled = true;
@@ -611,8 +611,8 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(error!.Path, Is.EqualTo(fixture.Install));
         Assert.That(fs.File.Exists(BackupPath(fixture)), Is.True);
         Put(fs, fixture.Install, overlay, contents);
-        Mock.Get(services.GetRequiredService<ICacheService>())
-            .Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
+        Mock.Get(services.GetRequiredService<ICacheRestore>())
+            .Setup(cache => cache.Restore(false, true))
             .Callback(() =>
             {
                 fs.File.Delete(At(fs, fixture.Install, overlay));
@@ -636,8 +636,8 @@ public partial class FullSourcePreparationServiceTest
         PutLegacyBackup(fixture);
         using var services = (ServiceProvider)Services(fixture);
         string storage = At(fixture.Fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
-        Mock.Get(services.GetRequiredService<ICacheService>())
-            .Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
+        Mock.Get(services.GetRequiredService<ICacheRestore>())
+            .Setup(cache => cache.Restore(false, true))
             .Callback(() =>
             {
                 fixture.Fs.File.Delete(BackupPath(fixture));
@@ -662,8 +662,8 @@ public partial class FullSourcePreparationServiceTest
         PutLegacyBackup(fixture);
         bool corruptOnUninstall = corruptCachedMarker;
         using var services = (ServiceProvider)Services(fixture);
-        Mock.Get(services.GetRequiredService<ICacheService>())
-            .Setup(cache => cache.RecursivelyRestoreCache(fixture.Install, false, true))
+        Mock.Get(services.GetRequiredService<ICacheRestore>())
+            .Setup(cache => cache.Restore(false, true))
             .Callback(() =>
             {
                 fixture.Fs.File.Delete(BackupPath(fixture));
@@ -706,10 +706,10 @@ public partial class FullSourcePreparationServiceTest
         Put(fixture.Fs, fixture.Install, "Redux/legacy.bin", "legacy addition"u8.ToArray());
         Put(fixture.Fs, fixture.Install, BUNDLE, "legacy converted bytes"u8.ToArray());
         using var services = (ServiceProvider)Services(fixture);
-        var cache = Mock.Get(services.GetRequiredService<ICacheService>());
+        var cache = Mock.Get(services.GetRequiredService<ICacheRestore>());
         string backupHash = BackupHash(fixture);
         bool uninstalled = false;
-        cache.Setup(c => c.RecursivelyRestoreCache(fixture.Install, false, true)).Callback(() =>
+        cache.Setup(c => c.Restore(false, true)).Callback(() =>
         {
             uninstalled = true;
             foreach (var file in fixture.Stock.Files)

@@ -271,6 +271,10 @@ public partial class FullSourcePreparationServiceTest
         services.AddSingleton<IKsp2InstallService, Ksp2InstallService>();
         services.AddSingleton<IInstallPlanService, InstallPlanService>();
         var cache = new Mock<ICacheService>(MockBehavior.Strict);
+        var snapshot = new Mock<ICacheRestore>(MockBehavior.Strict);
+        snapshot.Setup(restore => restore.Dispose());
+        cache.Setup(service => service.OpenRestore(fixture.Install, It.IsAny<CancellationToken>())).Returns(snapshot.Object);
+        services.AddSingleton(snapshot.Object);
         cache.SetupGet(service => service.IgnoredDirectories).Returns(new CacheService(fixture.Fs,
             new ZipFileService(fixture.Fs), Mock.Of<IInstallationStateService>()).IgnoredDirectories);
         services.AddSingleton(cache.Object);

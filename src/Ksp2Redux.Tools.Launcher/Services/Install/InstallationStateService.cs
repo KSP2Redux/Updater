@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Testably.Abstractions;
 
@@ -133,12 +134,15 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
     }
 
     /// <inheritdoc />
-    public InstallationState Inspect(string installRoot)
+    public InstallationState Inspect(string installRoot) => Inspect(installRoot, forMutation: false);
+
+    private InstallationState Inspect(string installRoot, bool forMutation)
     {
         string? pending = InspectPending(installRoot);
         if (pending is not null)
             return new InstallationState(pending, pending);
 
+        string? archivePath = null;
         try
         {
             if (fullSource?.HasCatalog(installRoot) == true)
@@ -148,7 +152,7 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
             if (Exists(manifestPath))
                 return ProtectedArchive(installRoot);
 
-            string archivePath = fileSystem.Path.Combine(installRoot, ARCHIVE_NAME);
+            archivePath = fileSystem.Path.Combine(installRoot, ARCHIVE_NAME);
             if (!Exists(archivePath))
                 return new InstallationState(null, null);
 
@@ -202,6 +206,12 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
             }
             return new InstallationState(null, null);
         }
+        catch (InvalidDataException ex) when (forMutation && archivePath is not null)
+        {
+            throw LocalizationService.Default.Message("Cache.ReadFailed", archivePath, ex.ToLogMessage())
+                .ToException(message => new IOException(message, ex)
+                    { Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true } });
+        }
         catch (Exception ex) when (IsInspectionFailure(ex))
         {
             return new InstallationState(null,
@@ -214,7 +224,7 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
     public void EnsureLegacyMutationAllowed(string installRoot)
     {
         fullSource?.EnsureReady(installRoot);
-        if (Inspect(installRoot).LegacyMutationBlockReason is { } reason)
+        if (Inspect(installRoot, forMutation: true).LegacyMutationBlockReason is { } reason)
             throw new IOException(reason);
     }
 
