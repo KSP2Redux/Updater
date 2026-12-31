@@ -1,4 +1,6 @@
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
+using System.Collections.Concurrent;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
 using Ksp2Redux.Tools.Launcher.Models;
@@ -7,6 +9,36 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
 public partial class FullSourceInstallationService
 {
+    // Support reports can quote a previous check. Never use this observation to authorize a restore.
+    private readonly ConcurrentDictionary<Guid, (StockBaselineFile Pin, bool Matched)> _lastArchiveChecks = new();
+
+    internal string DescribeStockBackup(Guid installationId)
+    {
+        // Copying diagnostics must not reconcile a pending install or hash a multi-GB archive on the UI thread.
+        var entry = Entry(installationId);
+        var catalog = ReadCatalog(entry, persistMigration: false);
+        if (catalog is null) return "unknown";
+        if (catalog.Pending is not null || catalog.BackupToRemove is not null || IsCommittedStockHandoff(catalog))
+            return "pending recovery";
+        string path = At(Root(entry), "uninstall.zip");
+        _engine.ValidateControlledPath(path);
+        if (!Exists(path))
+        {
+            if (!catalog.BackupOmitted) return "missing";
+            // A previous switch to a legacy build can leave an inactive archive beside the game.
+            string retained = ReleasedStockArchivePath(entry, catalog.Stock);
+            _engine.ValidateControlledPath(retained);
+            return _fs.File.Exists(retained)
+                ? "not kept for this install (separate archive found, contents unchecked)"
+                : "not kept";
+        }
+        if (catalog.Archive is not { } archive) return "invalid (unrecorded archive)";
+        if (_fs.FileInfo.New(path).Length != archive.Length) return "invalid (size mismatch)";
+        if (_lastArchiveChecks.TryGetValue(installationId, out var check) && check.Pin == archive)
+            return check.Matched ? "present (last checksum matched)" : "present (last checksum failed)";
+        return "present (size matches, checksum unchecked)";
+    }
+
     private Catalog FinishBackupRemoval(Ksp2InstallEntry entry, Catalog catalog)
     {
         if (catalog.BackupToRemove is not { } archived)
@@ -59,9 +91,20 @@ public partial class FullSourceInstallationService
 
     private void RequireBackupPin(StockBaselineFile expected, CancellationToken ct)
     {
-        StockBaselineFile actual = ObserveFile(expected.Path, expected.Path, ct);
-        if (actual != expected)
+        if (!BackupMatches(expected, ct))
             throw new InvalidDataException("Backup bytes differ from their independently saved archive pin. All evidence retained.");
+    }
+
+    private bool BackupMatches(StockBaselineFile expected, CancellationToken ct)
+    {
+        var phase = new InstallProgressMessage("Verifying the original game backup", "Install.Progress.VerifyingStockBackup");
+        using var verification = new FileWorkProgress(phase, 1, expected.Length, showByteProgress: true);
+        using var item = verification.BeginFile();
+        StockBaselineFile actual = ObserveFile(expected.Path, expected.Path, ct, item: item);
+        if (actual != expected)
+            return false;
+        item.Complete(actual.Length);
+        return true;
     }
 
     private void ValidateRecoveryInputPaths(Ksp2InstallEntry entry, StockBaselineManifest stock)

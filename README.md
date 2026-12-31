@@ -113,8 +113,9 @@ redux-launcher-cli install 106488 --channel snapshot
 ```
 
 Close the game first. Keep the original game backup if you plan to switch back.
-For a downgrade from Omni the launcher downloads the patches, restores the original
-game, then applies the older release. If the backup is missing or disabled, you may
+For a downgrade from Omni the launcher verifies that it can restore the original
+game before downloading the patches. It restores the game and applies the older
+release once the patches are ready. If the backup is missing or disabled, you may
 need an unmodified copy from the same store. Point the launcher at a separate game
 folder when prompted. In the CLI, use the profile name or ID from `installs show`
 and the folder containing the original `KSP2_x64.exe`, then retry the install.
@@ -128,6 +129,12 @@ The launcher keeps your settings and mods. Older builds may be incompatible with
 newer saves and mods, so keep a separate copy of saves you want to use again.
 If installation stops after restoring the original game, fix the reported problem
 and choose the desired release again.
+
+When you switch back to a legacy build, the launcher can move the Omni stock
+backup outside the game folder for reuse. A later Omni install with backups off
+can still have that separate archive on disk. Settings diagnostics and
+`redux-launcher-cli doctor --offline` distinguish it from an active backup.
+Leave recovery files in place while a restore is pending.
 
 If a legacy restore was interrupted while the game executable was missing, keep
 `uninstall.zip` and `UninstallTemp` in place. Select that profile and use **Uninstall
@@ -143,6 +150,15 @@ Requires the .NET 11 SDK (pinned in `global.json`).
 dotnet build          # build everything
 dotnet test           # run the test suite
 ```
+
+When packaging a manual preview, pass the full version to both the launcher and CLI
+publish commands, for example `-p:Version=0.6.5.4-preview.9`. Use the same version
+in the macOS package workflow. The SDK adds the commit to the informational
+version. For a source archive without Git metadata, also pass
+`-p:SourceRevisionId=<full commit hash>`. Keep the shared version in
+`Directory.Build.props` unchanged until the next stable release. The automatic
+updater compares numeric versions only. To reach users of the 0.6.5.4 previews,
+the next stable launcher must be 0.6.5.5 or newer.
 
 Each channel has one release feed that lists every build it offers, legacy patches and
 Omni builds together. The public feeds are `manifest-beta.json` and `manifest-stable.json`

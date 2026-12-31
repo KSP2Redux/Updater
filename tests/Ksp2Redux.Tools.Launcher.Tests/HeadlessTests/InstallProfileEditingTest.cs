@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CodeHollow.FeedReader;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.ViewModels;
 using Ksp2Redux.Tools.Launcher.ViewModels.Settings;
@@ -45,6 +46,21 @@ public class InstallProfileEditingTest
 
     private static SettingsTabView SettingsView(MainWindow window) =>
         window.GetVisualDescendants().OfType<SettingsTabView>().Single();
+
+    [AvaloniaTest]
+    public void BackupChoiceCannotChangeWhileAnInstallIsRunning()
+    {
+        var (window, settings) = Start();
+        string label = LocalizationService.Default["Settings.StockBackup.Label"];
+        var option = SettingsView(window).GetVisualDescendants().OfType<CheckBox>().Single(box => label.Equals(box.Content));
+        Assert.That(option.IsEffectivelyEnabled, Is.True);
+        settings.InstallActions.IsProgressVisible = true;
+        RunJobs();
+        Assert.That(option.IsEffectivelyEnabled, Is.False);
+        settings.InstallActions.IsProgressVisible = false;
+        RunJobs();
+        Assert.That(option.IsEffectivelyEnabled, Is.True);
+    }
 
     [AvaloniaTest]
     public void Rename_Committed_SavesTrimmedName()

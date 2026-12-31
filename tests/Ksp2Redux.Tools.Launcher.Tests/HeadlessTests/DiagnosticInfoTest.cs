@@ -4,6 +4,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CodeHollow.FeedReader;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Mac;
@@ -17,6 +18,24 @@ namespace Ksp2Redux.Tools.Launcher.Tests.HeadlessTests;
 
 public class DiagnosticInfoTest
 {
+    [AvaloniaTest]
+    public void PreviewIdentity_DistinguishesBuildsWithTheSameNumericVersion()
+    {
+        const string revision = "ba776a102393db8b152d2d4322a8da78f681e117";
+        var numeric = new Version(0, 6, 5, 4);
+        TestAppBuilder.AssemblyService.Setup(a => a.GetVersion()).Returns(numeric);
+        var settings = TestAppBuilder.ServiceProvider.GetRequiredService<SettingsTabViewModel>();
+        Assert.That(settings.LauncherVersion, Is.EqualTo("0.6.5.4"));
+        foreach (int preview in new[] { 8, 9 })
+        {
+            TestAppBuilder.AssemblyService.Setup(a => a.GetInformationalVersion()).Returns($"0.6.5.4-preview.{preview}+{revision}");
+            Assert.That(settings.LauncherVersionText, Does.Contain($"0.6.5.4 Preview {preview} ({revision[..10]})"));
+            Assert.That(settings.BuildDiagnosticInfo(), Does.Contain($"0.6.5.4 Preview {preview} ({revision})"));
+        }
+        TestAppBuilder.AssemblyService.Setup(a => a.GetInformationalVersion()).Returns($"0.6.5.5+{revision}");
+        Assert.That(settings.LauncherVersion, Is.EqualTo($"0.6.5.5 ({revision[..10]})"));
+    }
+
     [AvaloniaTest]
     public async Task BuildDiagnosticInfo_ActiveInstallAndLogPresent_BundlesEverythingIntoOneBlock()
     {
@@ -43,9 +62,35 @@ public class DiagnosticInfoTest
         // Assert
         Assert.That(diagnosticInfo, Does.Contain("KSP2 Redux Launcher v"));
         Assert.That(diagnosticInfo, Does.Contain("Active install:"));
+        Assert.That(diagnosticInfo, Does.Contain("Install type: stock"));
+        Assert.That(diagnosticInfo, Does.Contain("Original game folder: not configured"));
         Assert.That(diagnosticInfo, Does.Contain("--- Recent log ---"));
         Assert.That(diagnosticInfo, Does.Contain("marker line for the diagnostic tail"),
             "The launcher keeps its log open for writing, so the tail has to be read with a share mode that allows that.");
+    }
+
+    [AvaloniaTest]
+    public void BuildDiagnosticInfo_ChecksTheLegacySnapshotDirectoryWithoutExtractingIt()
+    {
+        TestHelpers.MockKsp2StockSteamInstall();
+        var fs = TestAppBuilder.FileSystem;
+        const string root = @"C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program 2";
+        TestAppBuilder.ModuleDefinitionService.Setup(m => m.ReadModule(It.IsAny<string>()))
+            .Returns(() => TestHelpers.GenerateMockVersionID(("VERSION_TEXT", "0.2.9.0.109473"),
+                ("DEBUG_INFO", "BUILD_INFO"), ("CHANNEL_NAME", "beta")).module);
+        var installs = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>();
+        installs.AddInstall(fs.Path.Combine(root, "KSP2_x64.exe"), "Existing snapshot");
+        var settings = TestAppBuilder.ServiceProvider.GetRequiredService<SettingsTabViewModel>();
+        Assert.That(settings.BuildDiagnosticInfo(), Does.Contain("Install type: legacy").And.Contain("Backup: missing"));
+        string path = fs.Path.Combine(root, "uninstall.zip");
+        using (var output = fs.File.Create(path))
+        using (var zip = new ZipFileService(fs).NewArchive(output, System.IO.Compression.ZipArchiveMode.Create, false))
+            zip.CreateEntry("original.txt");
+        Assert.That(settings.BuildDiagnosticInfo(), Does.Contain("Backup: present (ZIP directory checked"));
+        Assert.That(fs.File.Exists(fs.Path.Combine(root, "original.txt")), Is.False);
+        fs.File.WriteAllText(path, "truncated");
+        Assert.That(settings.BuildDiagnosticInfo(), Does.Contain("Backup: invalid"));
+        Assert.That(fs.File.ReadAllText(path), Is.EqualTo("truncated"));
     }
 
     [AvaloniaTest]

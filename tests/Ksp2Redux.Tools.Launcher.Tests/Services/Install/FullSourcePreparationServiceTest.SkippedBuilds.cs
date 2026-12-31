@@ -4,6 +4,7 @@ using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
@@ -91,10 +92,9 @@ public partial class FullSourcePreparationServiceTest
             feed.GetAllVersions().Single(version => version.BuildNumber == build));
     }
 
-    private static async Task ApplyAsync(Fixture fixture, IInstallPlanService service, string build, List<string>? log = null,
-        List<(long Bytes, long Total)>? progress = null) =>
+    private static async Task ApplyAsync(Fixture fixture, IInstallPlanService service, string build, List<string>? log = null) =>
         await service.ApplyToFolder(await SelectedPlan(fixture, build), fixture.Install, message => log?.Add(message.English),
-            (bytes, total) => progress?.Add((bytes, total)), (_, _) => { }, CancellationToken.None);
+            (_, _) => { }, (_, _) => { }, CancellationToken.None);
 
     // Install the first release and drop everything that could supply original files afterwards.
     private static async Task InstallWithoutStockAsync(Fixture fixture, IInstallPlanService service)
@@ -139,9 +139,10 @@ public partial class FullSourcePreparationServiceTest
     /// Update past several builds with only the installed game, although each build only publishes an update from the
     /// one before it.
     /// </summary>
+    /// <param name="unavailableDeadEnd">Whether a build outside the chosen path has expired.</param>
     /// <returns>The verification task.</returns>
-    [Test]
-    public async Task SkippedBuilds_UpdateTheInstalledGameWithoutOriginalFiles()
+    [TestCase(false), TestCase(true)]
+    public async Task SkippedBuilds_UpdateTheInstalledGameWithoutOriginalFiles(bool unavailableDeadEnd)
     {
         var fixture = Create();
         using var services = (ServiceProvider)Services(fixture);
@@ -150,15 +151,28 @@ public partial class FullSourcePreparationServiceTest
         var chain = new BuildChain(fixture);
         AddTypicalBuilds(chain);
         chain.Serve();
+        if (unavailableDeadEnd)
+            MissingDescriptor(fixture, "202", HttpStatusCode.Gone);
         var log = new List<string>();
         var progress = new List<(long Bytes, long Total)>();
+        var phases = new List<InstallPhaseProgress>();
+        var plan = await SelectedPlan(fixture, "204");
 
-        await ApplyAsync(fixture, service, "204", log, progress);
+        await service.ApplyToFolder(plan, fixture.Install, message => log.Add(message.English),
+            (bytes, total) => progress.Add((bytes, total)), (_, _) => { }, CancellationToken.None, phases.Add);
 
         AssertTree(fixture.Fs, fixture.Install, chain.Newest);
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, NEW_FILE)), Is.False);
         Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.ReleaseId, Is.EqualTo("release-204"));
-        Assert.That(log, Does.Contain("Combining the updates of 3 builds into one..."));
+        Assert.That(plan.UpdateRoute, Is.EqualTo(FullSourceUpdateRoute.Combined));
+        Assert.That(log, Has.One.EqualTo("Checking available updates..."));
+        Assert.That(log, Has.One.EqualTo("Reading 3 updates to combine them into one..."));
+        Assert.That(log, Has.One.EqualTo("Combining updates..."));
+        Assert.That(log, Has.One.EqualTo(LocalizationService.Default.Message("Install.Preparation.CombinedUpdate").English));
+        Assert.That(log, Has.None.Contain("full release instead"));
+        Assert.That(log, Does.Not.Contain(LocalizationService.Default.Message("Install.Preparation.PreparingStock").English));
+        Assert.That(phases.Select(phase => phase.Caption), Does.Contain("Checking available updates (4/4 builds)"));
+        Assert.That(phases.Select(phase => phase.Caption), Does.Contain("Combining updates (3/3 updates)"));
         string[] requested = RequestedFiles(fixture);
         Assert.That(requested.Where(name => name.EndsWith("release.json")).Select(name => name.Split('/')[0]),
             Is.EquivalentTo(new[] { "build-201", "build-203", "build-204" }));
@@ -170,15 +184,23 @@ public partial class FullSourcePreparationServiceTest
         fixture.Steam.VerifyNoOtherCalls();
     }
 
+    private static void MissingDescriptor(Fixture fixture, string build, HttpStatusCode status) =>
+        fixture.Transport.Setup(provider => provider.GetDescriptorAsync(It.IsAny<FeedInfo>(),
+                It.Is<FullSourceReleaseReference>(reference => reference.ReleaseId == "release-" + build), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Unavailable", null, status));
+
     /// <summary>Continue with the original files when the builds between offer no complete chain of updates.</summary>
     /// <param name="gap">What is missing between the installed build and the selected one.</param>
+    /// <param name="reason">The explanation before switching to the full release.</param>
     /// <returns>The verification task.</returns>
-    [TestCase("no-update")]
-    [TestCase("missing-marker")]
-    [TestCase("missing-descriptor")]
-    [TestCase("unlisted-build")]
-    [TestCase("unlisted-installed-build")]
-    public async Task SkippedBuilds_UseOriginalFilesWhenTheUpdatesHaveAGap(string gap)
+    [TestCase("no-update", "Install.Preparation.NoUpdatePath")]
+    [TestCase("missing-marker", "Install.Preparation.UpdateMissing")]
+    [TestCase("expired-marker", "Install.Preparation.UpdateExpired")]
+    [TestCase("missing-descriptor", "Install.Preparation.UpdateMissing")]
+    [TestCase("expired-descriptor", "Install.Preparation.UpdateExpired")]
+    [TestCase("unlisted-build", "Install.Preparation.NoUpdatePath")]
+    [TestCase("unlisted-installed-build", "Install.Preparation.InstalledBuildNotListed")]
+    public async Task SkippedBuilds_UseOriginalFilesWhenTheUpdatesHaveAGap(string gap, string reason)
     {
         var fixture = Create();
         using var services = (ServiceProvider)Services(fixture);
@@ -189,35 +211,69 @@ public partial class FullSourcePreparationServiceTest
         chain.Add("202", files => files[BUNDLE][200000] ^= 1, hasUpdate: gap != "no-update");
         chain.Add("203", files => files[NEW_FILE] = [1, 2, 3]);
         chain.Serve(gap switch { "unlisted-build" => ["202"], "unlisted-installed-build" => ["200"], _ => [] });
-        if (gap == "missing-marker")
-            chain.Fault = url => url.Contains("build-202/update-") ? new HttpResponseMessage(HttpStatusCode.NotFound) : null;
-        if (gap == "missing-descriptor")
-        {
-            fixture.Transport.Setup(provider => provider.GetDescriptorAsync(It.IsAny<FeedInfo>(),
-                    It.Is<FullSourceReleaseReference>(reference => reference.ReleaseId == "release-202"), It.IsAny<CancellationToken>()))
-                .ThrowsAsync(new HttpRequestException("Not found", null, HttpStatusCode.NotFound));
-        }
+        var status = gap.StartsWith("expired") ? HttpStatusCode.Gone : HttpStatusCode.NotFound;
+        if (gap.EndsWith("-marker"))
+            chain.Fault = url => url.Contains("build-202/update-") ? new HttpResponseMessage(status) : null;
+        if (gap.EndsWith("-descriptor"))
+            MissingDescriptor(fixture, "202", status);
         var log = new List<string>();
+        var plan = await SelectedPlan(fixture, "203");
+        var bytes = new List<long>();
+        Task Apply() => service.ApplyToFolder(plan, fixture.Install, message => log.Add(message.English),
+            (completed, _) => bytes.Add(completed), (_, _) => { }, CancellationToken.None);
 
-        var failure = await Assert.CatchAsync(() => ApplyAsync(fixture, service, "203", log));
+        var failure = await Assert.CatchAsync(Apply);
         Assert.That(failure!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id), failure.ToString());
+        Assert.That(plan.UpdateRoute, Is.EqualTo(FullSourceUpdateRoute.Stock));
+        Assert.That(log, Has.One.EqualTo(LocalizationService.Default.Message(reason).English));
+        Assert.That(bytes, Is.Ordered);
+        log.Clear();
+        bytes.Clear();
         fixture.Entry.StockSourceFolder = fixture.StockRoot;
-        await ApplyAsync(fixture, service, "203", log);
+        await Apply();
 
         AssertTree(fixture.Fs, fixture.Install, chain.Newest);
-        Assert.That(log.Any(line => line.StartsWith("The updates between your build and this one could not be combined.")),
-            Is.EqualTo(gap == "missing-marker"));
+        Assert.That(bytes, Is.Ordered);
+        Assert.That(log, Has.One.EqualTo(LocalizationService.Default.Message(reason).English));
+        Assert.That(log, Has.One.EqualTo(LocalizationService.Default.Message("Install.Preparation.PreparingStock").English));
+        Assert.That(log, Has.One.Contain("full release instead"));
+        Assert.That(log, Does.Not.Contain(LocalizationService.Default.Message("Install.Preparation.CombinedUpdate").English));
         Assert.That(RequestedFiles(fixture), Does.Contain("build-203/release.json"));
-        if (gap != "missing-marker")
+        if (!gap.EndsWith("-marker"))
             Assert.That(RequestedFiles(fixture), Has.None.Contain("/update-"));
     }
 
-    /// <summary>
-    /// Report a lost connection as such. The original files would be asked for in vain, because they need downloads too.
-    /// </summary>
-    /// <returns>The verification task.</returns>
-    [Test]
-    public async Task SkippedBuilds_ReportALostConnectionInsteadOfAskingForOriginalFiles()
+    [TestCase(HttpStatusCode.NotFound, "Install.Preparation.UpdateMissing")]
+    [TestCase(HttpStatusCode.Gone, "Install.Preparation.UpdateExpired")]
+    public async Task DirectUpdate_UnavailableMarkerFallsBackToFullRelease(HttpStatusCode status, string reason)
+    {
+        var fixture = Create();
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        await InstallWithoutStockAsync(fixture, service);
+        fixture.Entry.StockSourceFolder = fixture.StockRoot;
+        var chain = new BuildChain(fixture);
+        chain.Add("201", files => files[BUNDLE][150000] ^= 1);
+        chain.Serve();
+        chain.Fault = url => url.Contains("/update-") ? new HttpResponseMessage(status) : null;
+        var plan = await SelectedPlan(fixture, "201");
+        var log = new List<LogMessage>();
+
+        await service.ApplyToFolder(plan, fixture.Install, log.Add, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        AssertTree(fixture.Fs, fixture.Install, chain.Newest);
+        Assert.That(plan.UpdateRoute, Is.EqualTo(FullSourceUpdateRoute.Stock));
+        var loc = LocalizationService.Default;
+        Assert.That(log, Has.One.EqualTo(loc.Message(reason)));
+        Assert.That(log, Has.One.EqualTo(loc.Message("Install.Preparation.PreparingStock")));
+        Assert.That(log, Does.Not.Contain(loc.Message("Install.Preparation.DirectUpdate")));
+        Assert.That(RequestedFiles(fixture), Does.Contain("build-201/release.json"));
+    }
+
+    [TestCase("204", false)]
+    [TestCase("201", false)]
+    [TestCase("201", true)]
+    public async Task SkippedBuilds_DoNotHideAccessOrPackFailures(string build, bool missingPack)
     {
         var fixture = Create();
         using var services = (ServiceProvider)Services(fixture);
@@ -226,12 +282,51 @@ public partial class FullSourcePreparationServiceTest
         var chain = new BuildChain(fixture);
         AddTypicalBuilds(chain);
         chain.Serve();
-        chain.Fault = url => url.Contains("/update-") ? new HttpResponseMessage(HttpStatusCode.Forbidden) : null;
+        chain.Fault = url => url.Contains("/update-") && url.EndsWith(missingPack ? ".bin" : ".json")
+            ? new HttpResponseMessage(missingPack || build == "204" && url.Contains("build-201/")
+                ? HttpStatusCode.NotFound : HttpStatusCode.Forbidden) : null;
+        var plan = await SelectedPlan(fixture, build);
+        var log = new List<LogMessage>();
 
-        var failure = await Assert.CatchAsync(() => ApplyAsync(fixture, service, "204"));
+        var failure = await Assert.ThrowsAsync<PatchDownloadException>(() => service.ApplyToFolder(plan, fixture.Install, log.Add,
+            (_, _) => { }, (_, _) => { }, CancellationToken.None));
 
-        Assert.That(failure, Is.TypeOf<PatchDownloadException>());
-        Assert.That(RequestedFiles(fixture), Has.None.EqualTo("build-204/release.json"));
+        Assert.That((failure!.InnerException as HttpRequestException)?.StatusCode,
+            Is.EqualTo(missingPack ? HttpStatusCode.NotFound : HttpStatusCode.Forbidden));
+        Assert.That(plan.UpdateRoute, Is.EqualTo(missingPack ? FullSourceUpdateRoute.Direct : (FullSourceUpdateRoute?)null));
+        Assert.That(log, Does.Not.Contain(LocalizationService.Default.Message("Install.Preparation.PreparingStock")));
+        Assert.That(RequestedFiles(fixture), Has.None.EqualTo($"build-{build}/release.json"));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+    }
+
+    [TestCase("Checking available updates...")]
+    [TestCase("Combining updates...")]
+    public async Task SkippedBuilds_CancellationStopsWithoutFallbackOrCompletion(string phase)
+    {
+        var fixture = Create();
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        await InstallWithoutStockAsync(fixture, service);
+        var chain = new BuildChain(fixture);
+        AddTypicalBuilds(chain);
+        chain.Serve();
+        var plan = await SelectedPlan(fixture, "204");
+        plan.UpdateRoute = FullSourceUpdateRoute.Stock; // A previous attempt must not leak into this one.
+        using var cancel = new CancellationTokenSource();
+        var log = new List<string>();
+
+        await Assert.CatchAsync<OperationCanceledException>(() => service.ApplyToFolder(plan, fixture.Install, message =>
+        {
+            log.Add(message.English);
+            if (message.English == phase)
+                cancel.Cancel();
+        }, (_, _) => { }, (_, _) => { }, cancel.Token));
+
+        Assert.That(plan.UpdateRoute, Is.Null);
+        Assert.That(log, Has.One.EqualTo(phase));
+        Assert.That(log, Has.None.Contain("full release instead"));
+        Assert.That(log, Does.Not.Contain("Finished combining updates."));
+        Assert.That(RequestedFiles(fixture), Has.None.Contain("pack-"));
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
     }
 
@@ -252,9 +347,11 @@ public partial class FullSourcePreparationServiceTest
         fixture.DescriptorReads.Clear();
         fixture.Entry.StockSourceFolder = fixture.StockRoot;
 
-        await ApplyAsync(fixture, service, "200");
+        var log = new List<string>();
+        await ApplyAsync(fixture, service, "200", log);
 
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+        Assert.That(log, Has.One.EqualTo(LocalizationService.Default.Message("Install.Preparation.OlderBuild").English));
         Assert.That(fixture.DescriptorReads, Is.All.EqualTo(RELEASE_ID));
         Assert.That(RequestedFiles(fixture), Has.None.Contain("update-"));
     }

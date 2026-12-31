@@ -81,7 +81,15 @@ public static class CliProgressDisplay
                 var step = "";
 
                 await apply(
-                    line => task.Description = Markup.Escape(step.Length == 0 ? line : $"{step}  {line}"),
+                    line =>
+                    {
+                        // Recovery paths must survive subsequent progress redraws.
+                        if (line.Contains("Redux-preserved-", StringComparison.Ordinal) ||
+                            line.Contains(".redux-rollback-", StringComparison.Ordinal))
+                            output.Progress(line);
+                        else
+                            task.Description = Markup.Escape(step.Length == 0 ? line : $"{step}  {line}");
+                    },
                     (current, total) =>
                     {
                         task.State.Update<bool>(WhileDownloadingColumn.STATE_KEY, _ => true);

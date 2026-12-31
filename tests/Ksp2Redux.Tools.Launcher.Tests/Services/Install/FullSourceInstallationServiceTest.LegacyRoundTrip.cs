@@ -2,6 +2,7 @@ using System.IO.Abstractions;
 using System.IO.Compression;
 using System.Text;
 using Ksp2Redux.Tools.BundleConversion;
+using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.Restoration;
@@ -75,7 +76,7 @@ public partial class FullSourceInstallationServiceTest
     [Test, Platform("Win")]
     public async Task LegacyUpgrade_OldArchiveRestoresKnownBundleAndKeepsLiveModsAsync()
     {
-        var fixture = NativeFixture();
+        var fixture = NativeFixture(legacyGame: true);
         var fs = fixture.Fs;
         var coordinator = fixture.Service();
         var zip = new ZipFileService(fs);
@@ -124,7 +125,7 @@ public partial class FullSourceInstallationServiceTest
     [TestCase(false), TestCase(true), Platform("Win")]
     public async Task LegacyUpgrade_RetiresOnlyGameFilesAndDuplicateBytesAsync(bool changed)
     {
-        var fixture = NativeFixture();
+        var fixture = NativeFixture(legacyGame: true);
         var fs = fixture.Fs;
         var coordinator = fixture.Service();
         var zip = new ZipFileService(fs);
@@ -346,6 +347,7 @@ public partial class FullSourceInstallationServiceTest
 
         const string updatedSettings = "settings changed in Omni";
         bool downloadOffline = false;
+        int requestedPatches = 0;
         var downloads = new Mock<IPatchDownloadService>(MockBehavior.Strict);
         downloads.Setup(service => service.EnqueueAll(It.IsAny<IReadOnlyList<PatchDownloadRequest>>(),
                 It.IsAny<PatchDownloadSource>(), It.IsAny<int>(), It.IsAny<Action<LogMessage>>(),
@@ -354,6 +356,7 @@ public partial class FullSourceInstallationServiceTest
                 Action<long, long> _, CancellationToken _) => requests.Select(request =>
             {
                 Assert.That(request.Patch, Is.EqualTo(versionPatch));
+                requestedPatches++;
                 if (downloadOffline)
                     return Task.FromException<string>(new HttpRequestException("Interrupted snapshot download."));
                 string staged = At(fs, fixture.Storage, $"{Guid.NewGuid():N}.patch");
@@ -503,6 +506,7 @@ public partial class FullSourceInstallationServiceTest
         await Assert.ThrowsAsync<HttpRequestException>(() => ApplyAsync(fromOmni));
         downloadOffline = false;
         AssertV3Bytes();
+        Assert.That(coordinator.DescribeStockBackup(fixture.Entry.Id), Does.Contain("last checksum matched"));
         Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(v3Archive));
         Put(fs, fixture.Install, "player-notes.txt", new string('x', 64 * 1024));
         var disk = Mock.Get(fixture.Space);
@@ -521,9 +525,26 @@ public partial class FullSourceInstallationServiceTest
         disk.Setup(service => service.GetAvailableFreeSpace(temp)).Returns(long.MaxValue);
         if (removeBackup)
         {
+            int before = requestedPatches;
+            byte[] damaged = v3Archive.ToArray();
+            damaged[damaged.Length / 2] ^= 1;
+            fs.File.WriteAllBytes(fixture.Archive, damaged);
+            var corrupt = await Assert.ThrowsAsync<IOException>(() => ApplyAsync(fromOmni));
+            Assert.That(FullSourceInstallationService.HasRecoveryGuidance(corrupt!), Is.True);
+            Assert.That(InstallWorkflow.RecoveryMessage(corrupt!), Does.Contain("uninstall.zip").And.Contain("outside the game folder"));
+            Assert.That(requestedPatches, Is.EqualTo(before), "A damaged backup must stop the download.");
+            Assert.That(coordinator.DescribeStockBackup(fixture.Entry.Id), Does.Contain("last checksum failed"),
+                "A same-size corruption found during the attempted rollback must be reported.");
+            AssertV3Bytes();
             fs.File.Delete(fixture.Archive);
             var missing = await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAsync(fromOmni));
             Assert.That(missing!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+            Assert.That(requestedPatches, Is.EqualTo(before), "Ask for the original game before downloading patches.");
+            fixture.Entry.StockSourceFolder = fs.Path.Combine(fixture.Root, "wrong-original");
+            fs.Directory.CreateDirectory(fixture.Entry.StockSourceFolder);
+            var wrong = await Assert.ThrowsAsync<InvalidDataException>(() => ApplyAsync(fromOmni));
+            Assert.That(wrong!.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+            Assert.That(requestedPatches, Is.EqualTo(before), "Reject an unusable folder before downloading patches.");
             AssertV3Bytes();
             fixture.Entry.StockSourceFolder = original;
         }

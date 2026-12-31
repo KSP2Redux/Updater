@@ -703,7 +703,10 @@ public partial class InstallTransactionEngine
         InstallProgressMessage phase, StablePathListings? listings = null, Func<StockBaselineFile, bool>? metadataOnly = null,
         ReadPins? pins = null, Func<StockBaselineFile, bool>? retainMismatch = null)
     {
-        using var verified = new FileWorkProgress(phase, files.Count);
+        // A metadata-only pass can skip file contents, so count paths for that phase.
+        long bytes = metadataOnly is null && InstallProgressClock.Current?.HasProgressDisplay == true
+            ? files.Sum(file => file.Length) : 0;
+        using var verified = new FileWorkProgress(phase, files.Count, bytes, showByteProgress: true);
         if ((IsNativeWindows || IsNativeLinux) && files.Count >= 64)
         {
             // Only independent readers run in parallel. Publication and recovery journals stay ordered.
@@ -740,12 +743,12 @@ public partial class InstallTransactionEngine
             else
             {
                 bool matches = pins?.Includes(path) == true
-                    ? VerifyAndHold(pins, path, file, listings, ct, allowMismatch: retainMismatch is not null)
-                    : Matches(path, file, listings);
+                    ? VerifyAndHold(pins, path, file, listings, ct, allowMismatch: retainMismatch is not null, item: item)
+                    : Matches(path, file, listings, item: item);
                 if (!matches && retainMismatch?.Invoke(file) != true)
                     throw UnexpectedFileBytes(path);
             }
-            item.Complete();
+            item.Complete(file.Length);
         }
     }
 
@@ -1192,7 +1195,8 @@ public partial class InstallTransactionEngine
         }
     }
 
-    private bool Matches(string path, StockBaselineFile file, StablePathListings? listings = null, ulong? expectedMount = null)
+    private bool Matches(string path, StockBaselineFile file, StablePathListings? listings = null, ulong? expectedMount = null,
+        FileWorkProgress.WorkItem item = default)
     {
         Safe(path, listings, expectedMount: expectedMount);
         if (!_fileSystem.File.Exists(path))
@@ -1203,7 +1207,7 @@ public partial class InstallTransactionEngine
             bufferSize, FileOptions.SequentialScan);
         if (stream.Length != file.Length)
             return false;
-        return Convert.ToHexString(SHA256.HashData(stream)) == file.Sha256 &&
+        return Convert.ToHexString(SHA256.HashData(item.TrackFile(stream, file.Length))) == file.Sha256 &&
             (!IsNativeLinux || file.UnixMode is null || StockArchive.LinuxModeMatches(path, file.UnixMode.Value));
     }
 

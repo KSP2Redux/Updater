@@ -58,7 +58,33 @@ public class ZipArchiveWrapper(ZipArchive archive) : IZipArchive
         // FileSystem is an argument only for this check, to prevent unwanted interaction with the real file system
         if (fileSystem is not RealFileSystem)
             throw new InvalidOperationException("Extracting a real zip archive in a mock file system is not supported. Please use a mock zip archive instead.");
-        archive.ExtractToDirectory(destinationDirectoryName, overwriteFiles);
+        if (fileSystem.Path.DirectorySeparatorChar != '/' || !archive.Entries.Any(entry => entry.FullName.Contains('\\')))
+        {
+            archive.ExtractToDirectory(destinationDirectoryName, overwriteFiles);
+            return;
+        }
+
+        // Unix treats backslashes in older Windows backups as literal characters.
+        // Extract to the same relative names used by the launcher's restore checks.
+        string root = fileSystem.Directory.CreateDirectory(destinationDirectoryName).FullName;
+        if (!fileSystem.Path.EndsInDirectorySeparator(root))
+            root += fileSystem.Path.DirectorySeparatorChar;
+        foreach (var entry in archive.Entries)
+        {
+            string name = entry.FullName.Replace('\\', '/');
+            string target = fileSystem.Path.GetFullPath(fileSystem.Path.Combine(root, name));
+            if (target.Length <= root.Length || !target.StartsWith(root, StringComparison.Ordinal))
+                throw new InvalidDataException("The ZIP entry is outside the destination directory.");
+            if (name.EndsWith('/'))
+            {
+                if (entry.Length != 0)
+                    throw new InvalidDataException("A directory entry contains file data.");
+                fileSystem.Directory.CreateDirectory(target);
+                continue;
+            }
+            fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(target)!);
+            entry.ExtractToFile(target, overwriteFiles);
+        }
     }
     
     public IZipArchiveEntry CreateEntryFromFile(string sourceFileName, string entryName)

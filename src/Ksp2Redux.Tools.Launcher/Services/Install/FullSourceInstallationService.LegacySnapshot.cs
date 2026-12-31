@@ -160,12 +160,23 @@ public partial class FullSourceInstallationService
         if (preflight is not null)
             await preflight(bytes);
         DiskSpaceService.Check(_diskSpace, root, bytes, "Install.Disk.Install");
-        log(Loc.Message("Install.LegacySnapshot"));
+        if (InstallProgressClock.Current is null)
+            log(Loc.Message("Install.LegacySnapshot"));
         var manifest = await Task.Run(() =>
         {
             // Reuse parent listings within each pass only. Preflight and copying can change the tree.
             var readings = new InstallTransactionEngine.StablePathListings();
-            var observed = files.Keys.Select(path => ObserveFile(At(root, path), path, ct, listings: readings)).ToArray();
+            long fileBytes = files.Values.Sum(file => file.Length);
+            using var checking = new FileWorkProgress(
+                new InstallProgressMessage("Checking files for rollback", "Install.Progress.CheckingRollbackFiles"), files.Count, fileBytes);
+            var observed = files.Keys.Select(path =>
+            {
+                ct.ThrowIfCancellationRequested();
+                using var item = checking.BeginFile();
+                var file = ObserveFile(At(root, path), path, ct, listings: readings);
+                item.Complete(file.Length);
+                return file;
+            }).ToArray();
             var contract = new StockBaselineManifest("legacy-rollback", "Local installation before legacy upgrade",
                 observed, directories);
             try
@@ -179,14 +190,18 @@ public partial class FullSourceInstallationService
                     StockArchive.CreateDirectory(_fs, target);
                 }
                 var copying = new InstallTransactionEngine.StablePathListings();
+                using var saving = new FileWorkProgress(
+                    new InstallProgressMessage("Copying files for rollback", "Install.Progress.CopyingRollbackFiles"), observed.Length, fileBytes);
                 foreach (var file in observed)
                 {
                     ct.ThrowIfCancellationRequested();
+                    using var item = saving.BeginFile();
                     string source = At(root, file.Path);
                     string target = At(snapshot, file.Path);
                     _engine.ValidateStableControlledPath(source, copying);
                     _engine.ValidateNewManifestFilePath(target, copying);
                     _fs.File.Copy(source, target, false);
+                    item.Complete(file.Length);
                 }
                 VerifyLegacySnapshot(snapshot, contract, ct);
                 if (!StillCoversInstall())

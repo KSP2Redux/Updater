@@ -150,7 +150,7 @@ public partial class SettingsTabViewModel : ViewModelBase
     partial void OnIsSteamBusyChanged(bool value) => SyncSteamStatus();
 
 
-    public string LauncherVersion => _assemblyService.GetVersion()?.ToString(4) ?? "?";
+    public string LauncherVersion => ExecutingAssemblyService.DisplayVersion(_assemblyService, compact: true);
 
     public string LauncherVersionText => _localization.Format("Settings.LauncherVersion", LauncherVersion);
 
@@ -1085,7 +1085,7 @@ public partial class SettingsTabViewModel : ViewModelBase
     public string BuildDiagnosticInfo()
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"KSP2 Redux Launcher v{LauncherVersion}");
+        sb.AppendLine($"KSP2 Redux Launcher v{ExecutingAssemblyService.DisplayVersion(_assemblyService)}");
         // A launcher process that differs from the OS architecture is an x64 build running under Rosetta or emulation.
         sb.AppendLine($"OS: {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture}), launcher process {RuntimeInformation.ProcessArchitecture}");
         sb.AppendLine($"Culture: {CultureInfo.CurrentCulture.Name}, launcher language {_localization.Culture.Name}");
@@ -1115,11 +1115,17 @@ public partial class SettingsTabViewModel : ViewModelBase
         {
             sb.AppendLine($"Active install: {entry.Name}");
             var ksp2 = _ksp2InstallService.Ksp2;
-            var installDir = _fileSystem.Path.GetDirectoryName(entry.ExePath);
-            var reduxInstalled = installDir is not null && _fileSystem.File.Exists(_fileSystem.Path.Combine(installDir, "uninstall.zip"));
             sb.AppendLine(ksp2 is { IsValid: true }
-                ? $"Detected: {ksp2.Distribution}, version {ksp2.GameVersion}, Redux stock snapshot {(reduxInstalled ? "present" : "missing")}"
+                ? $"Detected: {ksp2.Distribution}, version {ksp2.GameVersion}"
                 : "Detected: (not currently detected as valid)");
+            var recovery = _installationStateService.DescribeRecovery(entry, ksp2);
+            sb.AppendLine($"Install type: {recovery.InstallType}");
+            sb.AppendLine($"Backup: {recovery.Backup}");
+            sb.AppendLine($"Original game folder: {recovery.OriginalGameFolder}");
+            sb.AppendLine($"Selected: {DescribeSelection()}");
+            var attempt = _homeTabViewModel.LastInstallAttempt;
+            if (attempt.InstallId == entry.Id)
+                sb.AppendLine($"Last attempt: {attempt.Description}");
         }
         else
         {
@@ -1143,6 +1149,16 @@ public partial class SettingsTabViewModel : ViewModelBase
         }
 
         return report;
+    }
+
+    private string DescribeSelection()
+    {
+        var selected = _homeTabViewModel.SelectedVersion;
+        if (selected is null) return "none";
+        string type = selected.Channel == "installed" ? "installed"
+            : !_releasesFeedService.ReleasesFeed.TryGetValue(selected.Channel, out var feed) ? "unknown"
+            : feed.GetFullSourcePlan(selected.Version) is null ? "legacy" : "Omni";
+        return $"{type} {selected.Version}";
     }
 
     private void AppendFeeds(StringBuilder sb)

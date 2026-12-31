@@ -44,6 +44,9 @@ public partial class HomeTabViewModel : ViewModelBase
     [ObservableProperty]
     public partial GameVersionViewModel? SelectedVersion { get; set; }
 
+    // Keep the attempted route when a refresh changes the selection. Do not retain the plan or its download requests.
+    internal (Guid? InstallId, string Description) LastInstallAttempt { get; private set; }
+
     [ObservableProperty]
     public partial Ksp2InstallChoiceViewModel? SelectedInstall { get; set; }
 
@@ -96,7 +99,10 @@ public partial class HomeTabViewModel : ViewModelBase
     public partial float DownloadProgressMb { get; set; } = 250;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDownloadTotal))]
     public partial float DownloadProgressTotalMb { get; set; } = 450;
+
+    public bool HasDownloadTotal => DownloadProgressTotalMb > 0;
 
     /// <summary>Download speed and time left while patches download, or null before it is measured.</summary>
     [ObservableProperty]
@@ -118,9 +124,14 @@ public partial class HomeTabViewModel : ViewModelBase
     public bool IsPhaseIndeterminate => InstallPhase is { Total: null };
     public int PhaseMaximum => Math.Max(1, InstallPhase?.Total ?? 1);
     public int PhaseValue => InstallPhase?.Total == 0 ? 1 : InstallPhase?.Completed ?? 0;
-    public string? PhaseCaption => InstallPhase?.Remaining is { } remaining
-        ? $"{InstallPhase.Caption} · {FormatTimeLeft(remaining)}"
-        : InstallPhase?.Caption;
+    public string? PhaseCaption => FormatPhase(InstallPhase);
+
+    [ObservableProperty]
+    public partial string? LaunchProgressCaption { get; private set; }
+
+    private string? FormatPhase(InstallPhaseProgress? phase) => phase?.Remaining is { } remaining
+        ? $"{phase.Caption} · {FormatTimeLeft(remaining)}"
+        : phase?.Caption;
 
     [ObservableProperty]
     public partial bool IsInstallLogVisible { get; set; }
@@ -306,36 +317,54 @@ public partial class HomeTabViewModel : ViewModelBase
     [RelayCommand]
     public async Task UpdateVersionsList(bool updateChannels = true)
     {
-        if(updateChannels)
-            await UpdateAsync();
+        if (updateChannels)
+            await RefreshManifestsAsync();
         RebuildVersionsCollectionPreservingSelection();
         UpdateMainButtonState();
     }
-    private async Task UpdateAsync(bool offerMirrorSwitch = true)
+
+    internal async Task RefreshManifestsAsync(bool offerMirrorSwitch = true)
     {
-        var allSucceeded = true;
-        foreach (var feed in _releasesFeedService.Feeds)
+        if (_refreshingFeeds) return;
+        _refreshingFeeds = true;
+        try
         {
-            bool succeeded = await feed.UpdateManifest() || (offerMirrorSwitch && await OfferManifestMirrorSwitchAsync(feed));
-            if (!succeeded && !feed.NeedsNewerLauncher) allSucceeded = false;
+            bool failed = false;
+            foreach (var feed in _releasesFeedService.Feeds)
+            {
+                bool succeeded = await feed.UpdateManifest();
+                if (!succeeded && offerMirrorSwitch && CanOfferMirrorSwitch(feed.LastUpdateException))
+                {
+                    // Every public channel shares this choice. Never ask again or switch back in the same refresh.
+                    offerMirrorSwitch = false;
+                    try
+                    {
+                        succeeded = await OfferManifestMirrorSwitchAsync(feed);
+                    }
+                    catch (Exception error)
+                    {
+                        _log.Error($"Failed to switch mirrors for {feed.Info.Filename}.", error);
+                    }
+                }
+                failed |= !succeeded && !feed.NeedsNewerLauncher;
+            }
+            FeedRefreshFailed = failed;
+            FeedNeedsNewerLauncher = _releasesFeedService.Feeds.Any(feed => feed.NeedsNewerLauncher);
+            FeedsRefreshed?.Invoke(this, EventArgs.Empty);
         }
-        FeedRefreshFailed = !allSucceeded;
-        FeedNeedsNewerLauncher = _releasesFeedService.Feeds.Any(feed => feed.NeedsNewerLauncher);
-        FeedsRefreshed?.Invoke(this, EventArgs.Empty);
+        finally
+        {
+            _refreshingFeeds = false;
+        }
     }
 
-    internal async Task<bool> OfferManifestMirrorSwitchAsync(ManifestReleasesFeed feed)
+    private async Task<bool> OfferManifestMirrorSwitchAsync(ManifestReleasesFeed feed)
     {
-        if (FindPatchDownloadException(feed.LastUpdateException) is not { CanSwitchSource: true } downloadFailure ||
-            _launcherConfigService.Config.PatchDownloadSource != downloadFailure.DownloadSource)
-        {
-            return false;
-        }
-
-        var alternateSource = downloadFailure.DownloadSource.GetAlternate();
+        var source = _launcherConfigService.Config.PatchDownloadSource;
+        var alternateSource = source.GetAlternate();
         var result = await _messageBoxService.ShowMessageBoxAsOwnedAsync(
-            _localization.Format("Mirror.Manifest.Title", downloadFailure.DownloadSource),
-            _localization.Format("Mirror.Manifest.Message", downloadFailure.DownloadSource, alternateSource),
+            _localization.Format("Mirror.Manifest.Title", source),
+            _localization.Format("Mirror.Manifest.Message", source, alternateSource),
             ButtonEnum.YesNo,
             windowStartupLocation: WindowStartupLocation.CenterOwner);
         if (result != ButtonResult.Yes)
@@ -361,17 +390,9 @@ public partial class HomeTabViewModel : ViewModelBase
         // Leave the versions list and main button alone while an install or update is running,
         // otherwise a background refresh would clobber the Cancel button mid operation.
         if (_cancelCurrentOperation is not null || _refreshingFeeds) return;
-        _refreshingFeeds = true;
-        try
-        {
-            await UpdateAsync(offerMirrorSwitch);
-            RebuildVersionsCollectionPreservingSelection();
-            UpdateMainButtonState();
-        }
-        finally
-        {
-            _refreshingFeeds = false;
-        }
+        await RefreshManifestsAsync(offerMirrorSwitch);
+        RebuildVersionsCollectionPreservingSelection();
+        UpdateMainButtonState();
     }
 
     // RebuildVersionsCollection resets SelectedVersion to a default, which would pull the user's
@@ -493,6 +514,35 @@ public partial class HomeTabViewModel : ViewModelBase
         }
     }
 
+    private async Task<IDisposable?> AcquireLaunchLeaseAsync(string root, CancellationToken cancellationToken)
+    {
+        bool finished = false;
+        try
+        {
+            return await Task.Run(() =>
+            {
+                using var clock = InstallProgressLocalization.CreateClock(line => _log.Info(line.English), Report, _localization);
+                using var scope = clock.Enter();
+                return _installationStateService.AcquireLaunchLease(root, cancellationToken);
+            }, cancellationToken);
+        }
+        finally
+        {
+            finished = true;
+            LaunchProgressCaption = null;
+        }
+
+        void Report(InstallPhaseProgress phase)
+        {
+            // The clock's idle caption describes installation. Only show actual verification work.
+            if (phase.Total is not > 0) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!finished) LaunchProgressCaption = FormatPhase(phase);
+            });
+        }
+    }
+
     private async Task<bool> TryStartGame(ProcessStartInfo startInfo, string failureLog, Func<Exception, string> failureMessage,
         TimeSpan startTimeout, CancellationToken cancellationToken)
     {
@@ -502,8 +552,7 @@ public partial class HomeTabViewModel : ViewModelBase
             string root = install.InstallDir;
             if (!_operatingSystemService.IsMacOS())
                 _ksp2InstallService.ApplyActiveInstallBootConfig();
-            using IDisposable? lease = await Task.Run(
-                () => _installationStateService.AcquireLaunchLease(root, cancellationToken), cancellationToken);
+            using IDisposable? lease = await AcquireLaunchLeaseAsync(root, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (_repairSuggestedExe == install.ExePath)
                 _repairSuggestedExe = null;
@@ -659,8 +708,7 @@ public partial class HomeTabViewModel : ViewModelBase
 
             var startInfo = _wineRuntimeService.CreateLaunchInfo(runtime, ksp2.ExePath, ksp2.InstallDir!, launchArguments);
             _ksp2InstallService.ApplyActiveInstallBootConfig();
-            using IDisposable? lease = await Task.Run(
-                () => _installationStateService.AcquireLaunchLease(ksp2.InstallDir!, cancellationToken), cancellationToken);
+            using IDisposable? lease = await AcquireLaunchLeaseAsync(ksp2.InstallDir!, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             _log.Info($"Launching KSP2 through {runtime.DisplayName} ({runtime.WineBinary}).");
             _gameProcessService.Start(startInfo);
@@ -823,7 +871,12 @@ public partial class HomeTabViewModel : ViewModelBase
                 .Where(version => install.IsInstalledVersion(version))
                 .OrderByDescending(version => version.Channel == ReleaseChannels.STABLE)
                 .FirstOrDefault();
-            currentVersion = new GameVersionViewModel(publishedVersion ?? installedVersion)
+            // With no usable publication history, an embedded beta tag cannot distinguish a
+            // snapshot from a promoted Stable release. Keep the installed identity intact.
+            bool uncertain = install.ManagedRelease is null && publishedVersion is null &&
+                installedVersion.Channel == ReleaseChannels.SNAPSHOT &&
+                (FeedRefreshFailed || FeedNeedsNewerLauncher || _releasesFeedService.Feeds.Count == 0);
+            currentVersion = new GameVersionViewModel(publishedVersion ?? installedVersion, showChannel: !uncertain)
             {
                 Channel = "installed"
             };
@@ -1017,7 +1070,7 @@ public partial class HomeTabViewModel : ViewModelBase
         return null;
     }
 
-    private bool CanOfferMirrorSwitch(Exception exception) =>
+    private bool CanOfferMirrorSwitch(Exception? exception) =>
         FindPatchDownloadException(exception) is { CanSwitchSource: true } downloadFailure &&
         downloadFailure.DownloadSource == _launcherConfigService.Config.PatchDownloadSource;
 
@@ -1234,8 +1287,33 @@ public partial class HomeTabViewModel : ViewModelBase
         }
     }
 
+    private async Task<bool> ConfirmConversionAsync(string version, InstallPlan.OmniConversion estimate, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        string gameSpace = DiskCapacity.Format(estimate.InstallBytes);
+        string space = estimate.CacheBytes > 0
+            ? _localization.Format("Install.FirstConversion.SeparateCache", gameSpace, DiskCapacity.Format(estimate.CacheBytes))
+            : _localization.Format("Install.FirstConversion.Space", gameSpace);
+        string recovery = estimate.KeepStockBackup
+            ? _localization["Install.FirstConversion.WithBackup"]
+            : _localization["Install.FirstConversion.WithoutBackup"] + "\n\n" +
+              _localization.Format("Install.FirstConversion.EnableBackup", _localization["Settings.StockBackup.Label"]);
+        var answer = await _messageBoxService.ShowMessageBoxAsOwnedAsync(
+            _localization["Install.FirstConversion.Title"],
+            _localization.Format("Install.FirstConversion.Message", version, space, recovery),
+            ButtonEnum.YesNo, Icon.Question, windowStartupLocation: WindowStartupLocation.CenterOwner);
+        return answer == ButtonResult.Yes;
+    }
+
     private async Task RunPlanOnInstall(InstallPlan plan, string installDir)
     {
+        var entryId = _ksp2InstallService.TargetEntry?.Id;
+        var from = _ksp2InstallService.Ksp2?.DiagnosticType ?? "unknown";
+        var target = plan.IsFullSource ? $"Omni {plan.FullSourceVersion} ({plan.FullSourceChannel})"
+            : plan.TargetVersion is { } versionTarget ? $"legacy {versionTarget}"
+            : plan.Patches ? "local patch" : "stock";
+        string attempt = plan.IsFullSourceRepair ? $"repair {target}" : $"{from} to {target}";
+        LastInstallAttempt = (entryId, attempt);
         UpdateStepsProgress(0, plan.Steps.Count);
         _installPlanService.Describe(plan, Log);
 
@@ -1244,6 +1322,9 @@ public partial class HomeTabViewModel : ViewModelBase
         bool finished = false;
         if (plan.IsFullSource || plan.RestoreManagedStock)
             InstallPhase = new("");
+        if (plan.FullSourceVersion is { } version && !plan.IsFullSourceRepair)
+            plan.ConfirmConversionAsync = estimate => Dispatcher.UIThread.InvokeAsync(
+                () => ConfirmConversionAsync(version, estimate, operation.Token));
         try
         {
             while (true)
@@ -1269,6 +1350,9 @@ public partial class HomeTabViewModel : ViewModelBase
         }
         finally
         {
+            if (plan.UpdateRoute is { } route)
+                LastInstallAttempt = (entryId, $"{attempt}, route={route}");
+            plan.ConfirmConversionAsync = null;
             if (sourceProfile is not null) sourceProfile.PendingStockSourceFolder = null;
             finished = true;
             InstallPhase = null;

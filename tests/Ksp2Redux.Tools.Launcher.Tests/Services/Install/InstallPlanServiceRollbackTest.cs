@@ -15,7 +15,7 @@ public class InstallPlanServiceRollbackTest
     private const string InstallDir = @"C:\Games\Ksp2";
     private const string PatchPath = @"C:\downloads\corrupt.patch";
 
-    private static (InstallPlanService Service, Mock<ICacheService> CacheService, MockFileSystem Fs)
+    private static (InstallPlanService Service, Mock<ICacheRestore> Snapshot, MockFileSystem Fs)
         MakeService(Mock<IZipFileService> zipFileService, IReadOnlyList<Task<string>>? downloads = null, IInstallFileLockService? fileLock = null)
     {
         var fs = new MockFileSystem(o => o.SimulatingOperatingSystem(SimulationMode.Windows));
@@ -24,6 +24,8 @@ public class InstallPlanServiceRollbackTest
         fs.File.WriteAllBytes(PatchPath, [0x01]);
 
         var cacheService = new Mock<ICacheService>();
+        var snapshot = new Mock<ICacheRestore>();
+        cacheService.Setup(c => c.OpenRestore(InstallDir, It.IsAny<CancellationToken>(), It.IsAny<Action<LogMessage>>())).Returns(snapshot.Object);
         var environmentProvider = new MockEnvironmentProvider();
         var assemblyService = new Mock<IAssemblyService>();
         var moduleDefinitionService = new Mock<IModuleDefinitionService>();
@@ -40,7 +42,7 @@ public class InstallPlanServiceRollbackTest
         var service = new InstallPlanService(fs, cacheService.Object, environmentProvider, assemblyService.Object,
             moduleDefinitionService.Object, zipFileService.Object, diskSpace.Object,
             patchDownloadService.Object, configService.Object, Mock.Of<IInstallationStateService>(), installFileLockService: fileLock);
-        return (service, cacheService, fs);
+        return (service, snapshot, fs);
     }
 
     private static InstallPlan MakeCorruptPatchPlan()
@@ -65,7 +67,7 @@ public class InstallPlanServiceRollbackTest
         Assert.That(ex!.RolledBack, Is.True);
         Assert.That(ex.Message, Does.Contain("rolled back"));
         Assert.That(ex.InnerException, Is.InstanceOf<IOException>());
-        cacheService.Verify(c => c.RecursivelyRestoreCache(InstallDir, true), Times.Once);
+        cacheService.Verify(c => c.Restore(true), Times.Once);
     }
 
     [Test]
@@ -76,7 +78,7 @@ public class InstallPlanServiceRollbackTest
 
         var (service, cacheService, fs) = MakeService(zipFileService);
         fs.File.WriteAllBytes(fs.Path.Combine(InstallDir, "uninstall.zip"), [0x00]);
-        cacheService.Setup(c => c.RecursivelyRestoreCache(InstallDir, true))
+        cacheService.Setup(c => c.Restore(true))
             .Throws(new IOException("disk full while restoring"));
 
         var ex = await Assert.ThrowsAsync<InstallFailedException>(async () =>
@@ -100,7 +102,7 @@ public class InstallPlanServiceRollbackTest
             await service.ApplyToFolder(MakeCorruptPatchPlan(), InstallDir, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
 
         Assert.That(ex!.Message, Is.EqualTo("archive is corrupt"));
-        cacheService.Verify(c => c.RecursivelyRestoreCache(It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
+        cacheService.Verify(c => c.Restore(It.IsAny<bool>()), Times.Never);
     }
 
     [Test]
@@ -114,7 +116,7 @@ public class InstallPlanServiceRollbackTest
             await service.ApplyToFolder(MakeDownloadingReinstallPlan(), InstallDir, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
 
         Assert.That(ex!.Message, Is.EqualTo("connection dropped"));
-        cacheService.Verify(c => c.RecursivelyRestoreCache(It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
+        cacheService.Verify(c => c.Restore(It.IsAny<bool>()), Times.Never);
     }
 
     [Test]
@@ -131,7 +133,7 @@ public class InstallPlanServiceRollbackTest
             await service.ApplyToFolder(MakeDownloadingReinstallPlan(), InstallDir, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
 
         fileLock.Verify(l => l.EnsureNoFilesInUse(InstallDir), Times.Exactly(2));
-        cacheService.Verify(c => c.RecursivelyRestoreCache(It.IsAny<string>(), It.IsAny<bool>()), Times.Never);
+        cacheService.Verify(c => c.Restore(It.IsAny<bool>()), Times.Never);
     }
 
     private static InstallPlan MakeDownloadingReinstallPlan()

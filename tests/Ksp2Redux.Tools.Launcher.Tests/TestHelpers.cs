@@ -39,6 +39,20 @@ public static class TestHelpers
         }
     }
 
+    internal static IZipArchive LegacyGameArchive()
+    {
+        var stream = new MemoryStream();
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using (var game = archive.CreateEntry("KSP2_x64.exe").Open())
+                game.Write("original"u8);
+            using var assembly = archive.CreateEntry("KSP2_x64_Data/Managed/Assembly-CSharp.dll").Open();
+            assembly.Write("game code"u8);
+        }
+        stream.Position = 0;
+        return new ZipArchiveWrapper(new ZipArchive(stream, ZipArchiveMode.Read));
+    }
+
     internal static void InterruptLegacyRestore(MockFileSystem fs, Mock<IZipFileService> zip, string root,
         bool deletedConfig = false, bool includeExe = true)
     {

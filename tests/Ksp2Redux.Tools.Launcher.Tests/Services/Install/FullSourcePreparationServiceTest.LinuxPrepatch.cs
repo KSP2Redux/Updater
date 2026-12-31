@@ -470,7 +470,7 @@ public partial class FullSourcePreparationServiceTest
             cache.RecursivelyCreateCache(fixture.Install);
             Put(fs, fixture.Install, "Redux/Config/Player.cfg", "keep"u8.ToArray());
             fs.File.WriteAllText(fixture.Entry.ExePath, "legacy executable");
-            Mock.Get(services.GetRequiredService<ICacheService>()).Setup(service => service.RecursivelyRestoreCache(fixture.Install, false, true))
+            Mock.Get(services.GetRequiredService<ICacheRestore>()).Setup(service => service.Restore(false, true))
                 .Callback(() =>
                 {
                     Assert.Throws<IOException>(() =>

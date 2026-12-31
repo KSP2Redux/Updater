@@ -7,6 +7,7 @@ using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Feeds;
 using Ksp2Redux.Tools.Launcher.Services.Game;
@@ -25,6 +26,43 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task FirstOmniInstallStillAsksAfterAnInterruptedConversionWasRolledBack(bool keep)
+    {
+        var fixture = Create();
+        var plan = await SelectedPlan(fixture);
+        var (initial, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id,
+            false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        using (initial.StageLease)
+        {
+            var interrupted = fixture.Coordinator((operation, after) =>
+            {
+                if (operation == "operation-ready:publish" && after)
+                    throw new IOException("Interrupted before applying the new files.");
+            });
+            await Assert.ThrowsAsync<IOException>(() => interrupted.ApplyAsync(fixture.Entry.Id, initial,
+                stock, false, _ => { }, CancellationToken.None));
+        }
+        var status = fixture.Coordinator().Reconcile(fixture.Entry.Id)!;
+        Assert.That(status.Release, Is.Null);
+        fixture.Entry.KeepStockBackup = keep;
+        var retry = await SelectedPlan(fixture);
+        int prompts = 0;
+        retry.ConfirmConversionAsync = estimate =>
+        {
+            Assert.That(estimate.KeepStockBackup, Is.EqualTo(keep));
+            prompts++;
+            return Task.FromResult(false);
+        };
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        await Assert.CatchAsync<OperationCanceledException>(() => service.ApplyToFolder(retry, fixture.Install,
+            _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+        Assert.That(prompts, Is.EqualTo(1));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+    }
+
     private static FeedInfo AddUnavailableFeed(Fixture fixture)
     {
         var unrelated = new FeedInfo { Repository = "https://github.com/fixture/unavailable", Filename = "stable.json" };
@@ -163,7 +201,10 @@ public partial class FullSourcePreparationServiceTest
             Operation = "apply", Release = RELEASE_ID, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
         }), Is.Zero, output.ToString());
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
-        Assert.That(progress.Output, Does.Contain("Preparing local game files").And.Contain("packs are ready"));
+        int stock = progress.Output.IndexOf(LocalizationService.Default.Message("Install.Preparation.PreparingStock").English,
+            StringComparison.Ordinal);
+        Assert.That(stock, Is.GreaterThanOrEqualTo(0));
+        Assert.That(progress.Output.IndexOf("packs are ready", StringComparison.Ordinal), Is.GreaterThan(stock));
     }
 
     /// <summary>
@@ -267,6 +308,10 @@ public partial class FullSourcePreparationServiceTest
         services.AddSingleton<IKsp2InstallService, Ksp2InstallService>();
         services.AddSingleton<IInstallPlanService, InstallPlanService>();
         var cache = new Mock<ICacheService>(MockBehavior.Strict);
+        var snapshot = new Mock<ICacheRestore>(MockBehavior.Strict);
+        snapshot.Setup(restore => restore.Dispose());
+        cache.Setup(service => service.OpenRestore(fixture.Install, It.IsAny<CancellationToken>(), It.IsAny<Action<LogMessage>>())).Returns(snapshot.Object);
+        services.AddSingleton(snapshot.Object);
         cache.SetupGet(service => service.IgnoredDirectories).Returns(new CacheService(fixture.Fs,
             new ZipFileService(fixture.Fs), Mock.Of<IInstallationStateService>()).IgnoredDirectories);
         services.AddSingleton(cache.Object);
@@ -400,6 +445,36 @@ public partial class FullSourcePreparationServiceTest
     }
 
     [AvaloniaTest]
+    [TestCase(false, ButtonResult.No)]
+    [TestCase(true, ButtonResult.Cancel)]
+    [TestCase(false, ButtonResult.Yes)]
+    [TestCase(true, ButtonResult.Yes)]
+    public async Task FirstOmniInstall_HomeExplainsRecoveryAndRespectsTheAnswer(bool keep, ButtonResult answer)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = keep;
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
+            ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(answer);
+        var home = await OpenHomeAsync(fixture, messages: messages.Object);
+        home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+        await home.UpdateRedux();
+
+        messages.Verify(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.Contains("Omni")),
+            It.Is<string>(text => text.Contains(VERSION) && text.Contains("game drive") && text.Contains("MiB") &&
+                text.Contains("saves") && text.Contains(keep ? "will keep" : "won't keep") && text.Contains("Settings") == !keep),
+            ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner), Times.Once);
+        bool installed = answer == ButtonResult.Yes;
+        Assert.That(home.LastInstallAttempt.InstallId, Is.EqualTo(fixture.Entry.Id));
+        Assert.That(home.LastInstallAttempt.Description, Does.Contain($"stock to Omni {VERSION}"));
+        if (installed)
+            Assert.That(home.LastInstallAttempt.Description, Does.Contain("route=Stock"));
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.EqualTo(installed));
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.EqualTo(installed && keep));
+        AssertTree(fixture.Fs, fixture.Install, installed ? fixture.Target : fixture.Stock);
+    }
+
+    [AvaloniaTest]
     [TestCase(true)]
     [TestCase(false)]
     public async Task PublicChannel_OfflineStartOrChangingProfilesKeepsTheInstalledBuild(bool offline)
@@ -510,9 +585,13 @@ public partial class FullSourcePreparationServiceTest
         await feed.UpdateManifest();
         var feeds = services.GetRequiredService<IReleasesFeedService>();
         feeds.Add(feed);
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.Contains("Omni")),
+            It.Is<string>(text => text.Contains(VERSION)), ButtonEnum.YesNo, Icon.Question, null,
+            Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(ButtonResult.Yes);
         var home = new HomeTabViewModel(installs, fixture.Configuration.Object, feeds,
             services.GetRequiredService<IInstallPlanService>(), Mock.Of<IUpdateService>(), fixture.Os.Object,
-            Mock.Of<IMessageBoxService>(), services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
+            messages.Object, services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
             Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), services.GetRequiredService<IGameProcessService>(),
             services.GetRequiredService<IInstallationStateService>());
         home.SelectedVersion = new GameVersionViewModel(feed.GetAllVersions().Single());

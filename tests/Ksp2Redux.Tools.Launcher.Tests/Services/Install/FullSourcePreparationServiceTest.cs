@@ -20,6 +20,7 @@ using Ksp2Redux.Tools.Launcher.Services.Game;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Steam;
+using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Ksp2Redux.Tools.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -369,7 +370,7 @@ public partial class FullSourcePreparationServiceTest
     }
 
     private static Fixture Create(IFileSystem? fileSystem = null, string root = @"C:\preparation-fixture", string? storage = null,
-        params string[] targetAdditions)
+        bool legacyGame = false, params string[] targetAdditions)
     {
         IFileSystem fs = fileSystem ?? new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
         string stockRoot = At(fs, root, "frozen-stock");
@@ -382,6 +383,8 @@ public partial class FullSourcePreparationServiceTest
             [WEM] = Encoding.UTF8.GetBytes("fixture-original-encoded-media"),
             [SHARED] = Encoding.UTF8.GetBytes("fixture shared plugin")
         };
+        if (legacyGame)
+            stockFiles.Add("KSP2_x64_Data/Managed/Assembly-CSharp.dll", "stock assembly"u8.ToArray());
         var targetFiles = stockFiles.ToDictionary(pair => pair.Key, pair => (byte[])pair.Value.Clone());
         foreach (string path in targetAdditions)
             targetFiles.Add(path, "published bytes"u8.ToArray());
@@ -670,11 +673,13 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, prepared.SourceRoot, target);
     }
 
-    /// <summary>The install log distinguishes local preparation from pack downloads and reconstruction.</summary>
-    [Test]
-    public async Task FreshInstallReportsLocalPreparationBetweenManifestAndPacks()
+    /// <summary>Explain the backup choice before checking stock, then distinguish preparation from downloads and reconstruction.</summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task FreshInstallReportsBackupChoiceAndPreparationBeforePacks(bool keepBackup)
     {
         Fixture fixture = Create();
+        fixture.Entry.KeepStockBackup = keepBackup;
         var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
         fixture.ResponseOverride = (url, offset, _) =>
         {
@@ -688,15 +693,19 @@ public partial class FullSourcePreparationServiceTest
             CancellationToken.None, reportPreparation: message => events.Enqueue(message.English));
 
         string[] order = events.ToArray();
-        Assert.That(order[0], Is.EqualTo("Checking the original game files..."));
+        string notice = keepBackup ? "Install.FirstConversion.WithBackup" : "Install.FirstConversion.WithoutBackup";
+        int checking = Array.IndexOf(order, LocalizationService.Default.Message("Install.Preparation.CheckingStock").English);
         int manifest = Array.IndexOf(order, "release.json");
-        int stock = Array.IndexOf(order, "Release manifest verified. Preparing local game files...");
+        int stock = Array.IndexOf(order, LocalizationService.Default.Message("Install.Preparation.PreparingStock").English);
         int fetching = Array.IndexOf(order, "Downloading only the packs you don’t have...");
         int firstPack = Array.IndexOf(order, "pack");
         int reconstruction = Array.FindIndex(order, line => line.Contains("packs are ready", StringComparison.Ordinal));
         Assert.Multiple(() =>
         {
-            Assert.That(manifest, Is.GreaterThan(0));
+            Assert.That(plan.UpdateRoute, Is.EqualTo(FullSourceUpdateRoute.Stock));
+            Assert.That(order[0], Is.EqualTo(LocalizationService.Default.Message(notice).English));
+            Assert.That(checking, Is.GreaterThan(0));
+            Assert.That(manifest, Is.GreaterThan(checking));
             Assert.That(stock, Is.GreaterThan(manifest));
             Assert.That(fetching, Is.GreaterThan(stock));
             Assert.That(firstPack, Is.GreaterThan(fetching));
@@ -1137,8 +1146,10 @@ public partial class FullSourcePreparationServiceTest
         string[]? preparedFiles = null;
         StockBaselineManifest? preparedLayout = null;
         long updateMarkerBytes = fixture.Fs.FileInfo.New(At(fixture.Fs, updateArtifactRoot, "release.json")).Length;
+        var messages = new List<LogMessage>();
         void ObservePreparedStage(LogMessage message)
         {
+            messages.Add(message);
             if (message.English != "Verifying and applying the prepared release...")
                 return;
             string stage = fixture.Fs.Directory.EnumerateDirectories(stages).Single(path => !beforeStages.Contains(path));
@@ -1198,6 +1209,12 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(fixture.Fs.Directory.EnumerateFileSystemEntries(stages), Is.EquivalentTo(beforeStages));
 
         bool usesInstalledSource = scenario is "update" or "legacy";
+        var loc = LocalizationService.Default;
+        Assert.That(plan.UpdateRoute, Is.EqualTo(usesInstalledSource ? FullSourceUpdateRoute.Direct : FullSourceUpdateRoute.Stock));
+        Assert.That(messages, Has.Exactly(usesInstalledSource ? 1 : 0).EqualTo(loc.Message("Install.Preparation.DirectUpdate")));
+        Assert.That(messages, Has.Exactly(usesInstalledSource ? 0 : 1).EqualTo(loc.Message("Install.Preparation.PreparingStock")));
+        Assert.That(messages, Has.Exactly(missingJournal ? 1 : 0).EqualTo(loc.Message("Install.Preparation.IncompatibleUpdateSource")));
+        Assert.That(messages, Does.Not.Contain(loc.Message("Install.Preparation.CombinedUpdate")));
         int[] expectedPacks = usesInstalledSource ? updatePacks : stockPacks;
         if (scenario is "repair" or "unsupported" or "legacy-missing-journal")
         {
@@ -1671,6 +1688,157 @@ public partial class FullSourcePreparationServiceTest
             });
         await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    [Platform("Linux")]
+    public async Task LegacyUpgradeCountsTheRetainedLinuxBackupOnlyAtItsOriginalRoot(bool originalRoot)
+    {
+        using var native = new NativeLinuxFixture("-retained-backup");
+        var fixture = Create(native.FileSystem, native.Root, legacyGame: true);
+        fixture.Os.Setup(os => os.IsWindows()).Returns(false);
+        fixture.Os.Setup(os => os.IsLinux()).Returns(true);
+        var fs = fixture.Fs;
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        var cache = new CacheService(fs, new ZipFileService(fs), services.GetRequiredService<IInstallationStateService>());
+        Mock.Get(services.GetRequiredService<ICacheService>())
+            .Setup(c => c.OpenRestore(fixture.Install, It.IsAny<CancellationToken>(), It.IsAny<Action<LogMessage>>(), false, null))
+            .Returns(() => cache.OpenRestore(fixture.Install, CancellationToken.None));
+        Task Run(InstallPlan plan) => service.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        await Run(await SelectedPlan(fixture));
+        string digest = BackupHash(fixture);
+        var uninstall = new InstallPlan();
+        uninstall.Uninstall();
+        await Run(uninstall);
+        string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+        string retained = fs.Directory.GetFiles(storage, "*-released-stock.zip").Single();
+        if (!originalRoot)
+        {
+            byte[] manifest = new StockArchive(fs, new ZipFileService(fs)).ReadEmbeddedManifest(retained)!;
+            string file = FullSourceInstallationService.ReleasedStockArchiveName(At(fs, fixture.Root, "other"), manifest, false);
+            fs.File.Move(retained, At(fs, storage, file));
+        }
+        Put(fs, fixture.Install, "empty/notes.txt", "player note"u8.ToArray());
+        cache.RecursivelyCreateCache(fixture.Install);
+        Put(fs, fixture.Install, "KSP2_x64_Data/Managed/Assembly-CSharp.dll", "legacy overlay"u8.ToArray());
+        var next = await SelectedPlan(fixture);
+        fixture.Entry.KeepStockBackup = false;
+        long minimum = 0;
+        next.ConfirmConversionAsync = estimate =>
+        {
+            minimum = estimate.InstallBytes;
+            return Task.FromResult(false);
+        };
+        await Assert.CatchAsync<OperationCanceledException>(() => Run(next));
+        Assert.That(minimum, Is.Positive);
+        fixture.Entry.KeepStockBackup = true;
+        fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(minimum + 8192);
+        next.ConfirmConversionAsync = estimate => Task.FromResult(estimate.InstallBytes == minimum);
+        if (!originalRoot)
+        {
+            await Assert.ThrowsAsync<InsufficientDiskSpaceException>(() => Run(next));
+            Assert.That(fs.File.Exists(BackupPath(fixture)), Is.True);
+            return;
+        }
+        await Run(next);
+        Assert.That(BackupHash(fixture), Is.EqualTo(digest));
+        Assert.That(fs.File.Exists(retained), Is.False);
+        AssertTree(fs, fixture.Install, fixture.Target);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task LegacyUpgradeUsesOnlyTheRetainedBackupForTheOriginalStorefront(bool matchingStore)
+    {
+        var fixture = Create(legacyGame: true);
+        var fs = fixture.Fs;
+        string otherRoot = At(fs, fixture.Root, "other-stock");
+        var originals = fixture.Stock.Files.ToDictionary(file => file.Path,
+            file => fs.File.ReadAllBytes(At(fs, fixture.StockRoot, file.Path)));
+        originals[Ksp2Install.KSP2_EXE_NAME][0] ^= 1;
+        var other = PutManifest(fs, otherRoot, "other-storefront", originals);
+        string artifact = At(fs, fixture.Root, "two-stores");
+        var pipeline = new ReleaseRecipePipeline(fs, _ => { });
+        var publication = pipeline.PublishHosted(At(fs, fixture.Root, "frozen-target"), fixture.Target,
+            [new ReleaseRecipeSourceTree(fixture.StockRoot, fixture.Stock, []), new ReleaseRecipeSourceTree(otherRoot, other, [])], artifact);
+        fixture.Artifact = artifact;
+        fixture.Patch = pipeline.CreateFeedEntry(artifact, publication, RELEASE_ID, CHANNEL, VERSION,
+            "https://fixture.test/build/release.json", "https://fixture-backup.test/build/release.json",
+            [new FullSourceBaselineDefinition(fixture.Stock.ToJson(), []), new FullSourceBaselineDefinition(other.ToJson(), [])], DateTime.UtcNow);
+        fixture.Entry.KeepStockBackup = true;
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        Task Run(InstallPlan plan) => service.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        await Run(await SelectedPlan(fixture));
+        string digest = BackupHash(fixture);
+        var uninstall = new InstallPlan();
+        uninstall.Uninstall();
+        await Run(uninstall);
+        if (!matchingStore)
+        {
+            string storage = At(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}");
+            string file = fs.Directory.GetFiles(storage, "*-released-stock.zip").Single();
+            fs.File.Move(file, At(fs, storage, FullSourceInstallationService.ReleasedStockArchiveName(
+                fixture.Install, other.ToJson(), true)));
+        }
+        PutLegacyBackup(fixture);
+        Mock.Get(services.GetRequiredService<ICacheRestore>()).Setup(cache => cache.Restore(false, true))
+            .Callback(() => fs.File.Delete(BackupPath(fixture)));
+        var next = await SelectedPlan(fixture);
+        long minimum = 0;
+        fixture.Entry.KeepStockBackup = false;
+        next.ConfirmConversionAsync = estimate =>
+        {
+            minimum = estimate.InstallBytes;
+            return Task.FromResult(false);
+        };
+        await Assert.CatchAsync<OperationCanceledException>(() => Run(next));
+        Assert.That(minimum, Is.Positive);
+        fixture.Entry.KeepStockBackup = true;
+        fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(minimum + 8192);
+        next.ConfirmConversionAsync = estimate => Task.FromResult(estimate.InstallBytes == minimum);
+        if (!matchingStore)
+        {
+            await Assert.ThrowsAsync<InsufficientDiskSpaceException>(() => Run(next));
+            Assert.That(fs.File.Exists(BackupPath(fixture)), Is.True);
+            return;
+        }
+        await Run(next);
+        Assert.That(BackupHash(fixture), Is.EqualTo(digest));
+        AssertTree(fs, fixture.Install, fixture.Target);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task FirstConversionBudgetsForANewBackupWhenTheProfileHasMoved(bool oldBackup)
+    {
+        var fixture = Create();
+        var fs = fixture.Fs;
+        fixture.Entry.KeepStockBackup = true;
+        if (oldBackup)
+        {
+            string previous = FullSourceInstallationService.ReleasedStockArchiveName(
+                At(fs, fixture.Root, "previous-game"), fixture.Stock.ToJson(), true);
+            Put(fs, fixture.Root, $".redux-fullsource-{fixture.Entry.Id:N}/{previous}", "other folder"u8.ToArray());
+        }
+        using var services = (ServiceProvider)Services(fixture);
+        var installer = services.GetRequiredService<IInstallPlanService>();
+        var plan = await SelectedPlan(fixture);
+        long shown = 0;
+        plan.ConfirmConversionAsync = estimate =>
+        {
+            shown = estimate.InstallBytes;
+            fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(shown);
+            return Task.FromResult(true);
+        };
+
+        await installer.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        Assert.That(shown, Is.Positive);
+        AssertTree(fs, fixture.Install, fixture.Target);
     }
 
     /// <summary>

@@ -47,6 +47,7 @@ public sealed class CurrentCommand : ReduxCommand<CurrentSettings>
                 version = CliContext.FormatVersion(version),
                 buildNumber = version.BuildNumber,
                 channel = version.Channel,
+                selectedChannel = entry.ReleaseChannel,
                 commitHash = version.CommitHash,
                 distribution = install.Distribution.ToString(),
                 installDir = install.InstallDir,
@@ -54,11 +55,12 @@ public sealed class CurrentCommand : ReduxCommand<CurrentSettings>
             () =>
             {
                 context.Output.Result(CliContext.FormatVersion(version));
-                context.Output.Detail($"  install:      {entry.Name} ({entry.Id})");
-                context.Output.Detail($"  channel:      {ReleaseChannels.DisplayName(version.Channel)}");
-                context.Output.Detail($"  commit:       {version.CommitHash}");
-                context.Output.Detail($"  distribution: {install.Distribution}");
-                context.Output.Detail($"  directory:    {install.InstallDir}");
+                context.Output.Detail($"  install:        {entry.Name} ({entry.Id})");
+                context.Output.Detail($"  build channel:  {ReleaseChannels.DisplayName(version.Channel)}");
+                context.Output.Detail($"  update channel: {ReleaseChannels.DisplayName(entry.ReleaseChannel)}");
+                context.Output.Detail($"  commit:         {version.CommitHash}");
+                context.Output.Detail($"  distribution:   {install.Distribution}");
+                context.Output.Detail($"  directory:      {install.InstallDir}");
             });
 
         return Task.FromResult(ExitCode.SUCCESS);

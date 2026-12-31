@@ -40,7 +40,7 @@ public partial class FullSourceInstallationService
 
     internal async Task<FullSourceInstallationStatus> UninstallToStockWithMessagesAsync(Guid installationId, Action<LogMessage> log,
         CancellationToken ct, string expectedInstallRoot, Func<StockBaselineManifest, Task>? installLegacy = null,
-        Action? backUpSaves = null)
+        Func<Task>? beforeRestore = null)
     {
         EnsureSupported();
         using var qos = InstallQualityOfService.Acquire(_log);
@@ -52,11 +52,22 @@ public partial class FullSourceInstallationService
         // A retried external restore can supply the original game even when the pinned ZIP is missing.
         Catalog catalog = EnsureReadyLocked(entry, allowMissingBackup: true)
             ?? throw new InvalidDataException("The installation has no full-source catalog.");
-        backUpSaves?.Invoke();
         if (catalog.Release is not null || catalog.LastResult != InstallTransactionResult.Committed)
         {
-            await UninstallLockedAsync(entry, log, ct);
+            await UninstallLockedAsync(entry, log, ct, beforeRestore);
             catalog = ReadPublished(entry);
+        }
+        else if (beforeRestore is not null)
+        {
+            // Only an interrupted handoff skips UninstallLockedAsync. The restored files or the
+            // recovery ZIP can have changed since the interruption, or again during the download.
+            if (installLegacy is not null)
+            {
+                var (archive, retainedArchive, archiveInGame) = VerifyStockHandoffInputs(entry, catalog, ct);
+                if (archive is not null)
+                    VerifyHandoffBackup(archiveInGame ? archive : archive with { Path = retainedArchive }, ct);
+            }
+            await beforeRestore();
         }
 
         var status = FinishStockHandoffLocked(entry, catalog, log, ct);
@@ -401,23 +412,57 @@ public partial class FullSourceInstallationService
         return true;
     }
 
-    private FullSourceInstallationStatus FinishStockHandoffLocked(Ksp2InstallEntry entry, Catalog catalog,
-        Action<LogMessage> log, CancellationToken ct)
+    private (StockBaselineFile? Archive, string RetainedArchive, bool ArchiveInGame) VerifyStockHandoffInputs(
+        Ksp2InstallEntry entry, Catalog catalog, CancellationToken ct)
     {
         StockBaselineFile? archive = RequireCompletedStockRestoration(entry, catalog);
         string root = Root(entry);
         if (Exists(At(root, StockBaselineManifest.MANIFEST_PATH)))
             throw new InvalidDataException("The game folder contains unexpected full-source backup metadata. All files were preserved.");
-        VerifyTree(root, Manifest(catalog.Stock), ct);
+        try
+        {
+            VerifyTree(root, Manifest(catalog.Stock), ct);
+        }
+        catch (Exception failure) when (failure is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw FullSourcePreparationService.StockMismatch(root, failure.Data[MISMATCH_PATH] as string);
+        }
 
         string retainedArchive = ReleasedStockArchivePath(entry, catalog.Stock);
-        string retiredHead = ReleasedStockHeadPath(entry, catalog.Stock, catalog.BackupOmitted);
         _engine.ValidateControlledPath(retainedArchive);
-        _engine.ValidateControlledPath(retiredHead);
-        Catalog? previousRelease = ReadReleasedStockHead(entry, catalog.Stock, catalog.BackupOmitted);
         bool archiveInGame = archive is not null && Exists(archive.Path);
         if (archive is not null && archiveInGame == Exists(retainedArchive))
-            throw new IOException("Stock handoff found missing or conflicting backup evidence. All files were preserved.");
+            throw Loc.Message("Install.Restore.HandoffBackup").ToException(message =>
+                new IOException(message) { Data = { [RECOVERY_GUIDANCE] = true } });
+        return (archive, retainedArchive, archiveInGame);
+    }
+
+    private void VerifyHandoffBackup(StockBaselineFile archive, CancellationToken ct)
+    {
+        try
+        {
+            RequireBackupPin(archive, ct);
+        }
+        catch (InvalidDataException failure)
+        {
+            throw Loc.Message("Install.Restore.HandoffBackup").ToException(message =>
+                new InvalidDataException(message, failure) { Data = { [RECOVERY_GUIDANCE] = true } });
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            throw Loc.Message("Install.Restore.HandoffBackup").ToException(message =>
+                new IOException(message, failure) { Data = { [RECOVERY_GUIDANCE] = true } });
+        }
+    }
+
+    private FullSourceInstallationStatus FinishStockHandoffLocked(Ksp2InstallEntry entry, Catalog catalog,
+        Action<LogMessage> log, CancellationToken ct)
+    {
+        var (archive, retainedArchive, archiveInGame) = VerifyStockHandoffInputs(entry, catalog, ct);
+        string root = Root(entry);
+        string retiredHead = ReleasedStockHeadPath(entry, catalog.Stock, catalog.BackupOmitted);
+        _engine.ValidateControlledPath(retiredHead);
+        Catalog? previousRelease = ReadReleasedStockHead(entry, catalog.Stock, catalog.BackupOmitted);
 
         var configured = _configuration.Config.Ksp2Installs.Single(candidate => candidate.Id == entry.Id);
         var settings = catalog.StockBootConfigRestore;
@@ -443,7 +488,7 @@ public partial class FullSourceInstallationService
             Boundary("release-stock-backup", () =>
             {
                 RequirePublishedBytes(head, catalog);
-                RequireBackupPin(archive, ct);
+                VerifyHandoffBackup(archive, ct);
                 StockArchive.PublishFile(_fs, archive.Path, retainedArchive, overwrite: false);
             });
         }
@@ -453,7 +498,7 @@ public partial class FullSourceInstallationService
         Boundary("release-stock-catalog", () =>
         {
             if (archive is not null)
-                RequireBackupPin(archive with { Path = retainedArchive }, ct);
+                VerifyHandoffBackup(archive with { Path = retainedArchive }, ct);
             _engine.ValidateControlledPath(head);
             RequirePublishedBytes(head, catalog);
             ct.ThrowIfCancellationRequested();

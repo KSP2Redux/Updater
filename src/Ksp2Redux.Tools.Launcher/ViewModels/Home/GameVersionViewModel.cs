@@ -4,7 +4,7 @@ using Ksp2Redux.Tools.Launcher.Models;
 
 namespace Ksp2Redux.Tools.Launcher.ViewModels.Home;
 
-public class GameVersionViewModel(GameVersion gameVersion) : ViewModelBase, IGroupedComboBoxItem
+public class GameVersionViewModel(GameVersion gameVersion, bool showChannel = true) : ViewModelBase, IGroupedComboBoxItem
 {
     public string Channel = gameVersion.Channel;
     public string VersionString => !string.IsNullOrWhiteSpace(gameVersion.Label)
@@ -14,7 +14,7 @@ public class GameVersionViewModel(GameVersion gameVersion) : ViewModelBase, IGro
             .Append(gameVersion.VersionNumber)
             .Append('.')
             .Append(gameVersion.BuildNumber)
-            .Append(gameVersion.Channel == ReleaseChannels.STABLE
+            .Append(!showChannel || gameVersion.Channel == ReleaseChannels.STABLE
                 ? string.Empty
                 : new StringBuilder()
                     .Append('-')

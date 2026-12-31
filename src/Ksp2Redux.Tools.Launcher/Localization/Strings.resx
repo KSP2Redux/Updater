@@ -130,7 +130,7 @@ https://ksp2redux.org</value>
     <comment>Tooltip of the refresh button next to the version drop-down. F5 is the keyboard shortcut.</comment>
   </data>
   <data name="Sidebar.FeedRefreshWarning" xml:space="preserve">
-    <value>Couldn't refresh versions - showing the last known list.</value>
+    <value>Couldn't refresh versions. You can still launch an installed game.</value>
     <comment>Small warning under the version drop-down when the list of game versions could not be downloaded.</comment>
   </data>
   <data name="Sidebar.InstallButton" xml:space="preserve">
@@ -1310,6 +1310,22 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Message box text, two lines. {0} = the reason, in English. {1} = the path of the settings file.</comment>
   </data>
   <!-- Messages from the install services -->
+  <data name="Cache.PreservationFailed" xml:space="preserve">
+    <value>Couldn’t set aside files from “{0}”. Check the space and permissions for “{1}” and its parent folder. Back up your personal files and keep any Redux-preserved folders. Details: {2}</value>
+    <comment>{0} is the installation or file and {1} is the recovery folder or installation. {2} is the filesystem error.</comment>
+  </data>
+  <data name="Cache.ReadFailed" xml:space="preserve">
+    <value>Couldn’t verify “{0}”. Keep the backup and any UninstallTemp folder. Back up your personal files, then restore a verified copy of uninstall.zip for this installation or verify the original game through Steam or Epic. Details: {1}</value>
+    <comment>{0} is the full backup path and {1} describes the read error.</comment>
+  </data>
+  <data name="Cache.MissingGameFile" xml:space="preserve">
+    <value>The backup is missing “{0}” or the file is empty.</value>
+    <comment>{0} is a required original game file in the backup.</comment>
+  </data>
+  <data name="Cache.EntryReadFailed" xml:space="preserve">
+    <value>Couldn’t read “{0}” ({1}).</value>
+    <comment>{0} is the unreadable entry in the backup and {1} is the read error.</comment>
+  </data>
   <data name="Cache.StockDeleted" xml:space="preserve">
     <value>Original stock files were deleted - expected "{0}" under "{1}", uninstallation is impossible.</value>
     <comment>Error shown when the backup of the unmodified game is missing. {0} = the backup file name. {1} = the game folder. Stock means the unmodified game.</comment>
@@ -1486,6 +1502,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.RollbackFailed" xml:space="preserve">
     <value>Rollback also failed: {0}</value>
     <comment>Line in the install log. {0} = the reason.</comment>
+  </data>
+  <data name="Install.Error.RollbackBlocked" xml:space="preserve">
+    <value>Installation failed ({0}). Automatic rollback could not finish. {1}</value>
+    <comment>{0} is the original error and {1} contains specific recovery steps.</comment>
   </data>
   <data name="Install.Error.RollbackFailed" xml:space="preserve">
     <value>Installation failed ({0}) and the automatic rollback also failed ({1}). The install may be in a broken state - try Uninstall or Revert to Stock from Settings.</value>
@@ -1802,8 +1822,8 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Install log message while checking the original stock game.</comment>
   </data>
   <data name="Install.Preparation.PreparingStock" xml:space="preserve">
-    <value>Release manifest verified. Preparing local game files...</value>
-    <comment>Install log message after reading the release recipe and before preparing the local source files.</comment>
+    <value>Checking which original KSP2 files are needed to rebuild this release...</value>
+    <comment>The full release can reuse matching files. A repair or rebuild may need some, all, or none of the original game files.</comment>
   </data>
   <data name="Install.Preparation.PopulatingStockCache" xml:space="preserve">
     <value>Preparing the stock cache on disk ({0:N0} files to check or copy)...</value>
@@ -1821,13 +1841,49 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Verifying the prepatched stock files on disk...</value>
     <comment>Install log message while verifying the prepatch working copy.</comment>
   </data>
+  <data name="Install.Preparation.CheckingDirectUpdate" xml:space="preserve">
+    <value>Checking the direct update for your installed build...</value>
+    <comment>Shown before checking whether the installed game files can supply a single published update.</comment>
+  </data>
+  <data name="Install.Preparation.DirectUpdate" xml:space="preserve">
+    <value>Using a direct update from your installed game files...</value>
+    <comment>The launcher verified the installed files for a single published update.</comment>
+  </data>
   <data name="Install.Preparation.CombiningUpdates" xml:space="preserve">
-    <value>Combining the updates of {0:N0} builds into one...</value>
-    <comment>Install log message when the installed build is several builds behind, before downloading the update lists of the builds between. {0} = number of builds, always at least two.</comment>
+    <value>Reading {0:N0} updates to combine them into one...</value>
+    <comment>Shown before reading the update lists for the chosen path. {0} = number of updates, always at least two.</comment>
+  </data>
+  <data name="Install.Preparation.CombinedUpdate" xml:space="preserve">
+    <value>Using the combined update from your installed game files...</value>
+    <comment>The launcher combined several updates and verified the installed files they use.</comment>
+  </data>
+  <data name="Install.Preparation.InstalledBuildNotListed" xml:space="preserve">
+    <value>This channel doesn’t list your installed build. Checking the full release instead...</value>
+    <comment>No direct update exists and the current build cannot be found in the selected channel.</comment>
+  </data>
+  <data name="Install.Preparation.OlderBuild" xml:space="preserve">
+    <value>The selected build is older than your installed build. Checking the full release instead...</value>
+    <comment>The available updates go forward and cannot be combined to go back to this older build.</comment>
+  </data>
+  <data name="Install.Preparation.NoUpdatePath" xml:space="preserve">
+    <value>No complete series of updates connects these builds. Checking the full release instead...</value>
+    <comment>The channel has no direct or complete chain of updates between the installed and selected builds.</comment>
+  </data>
+  <data name="Install.Preparation.UpdateMissing" xml:space="preserve">
+    <value>An update file is missing from the server. Checking the full release instead...</value>
+    <comment>Shown once when an update file returns HTTP 404 and no other update path was found.</comment>
+  </data>
+  <data name="Install.Preparation.UpdateExpired" xml:space="preserve">
+    <value>An update file is no longer available. Checking the full release instead...</value>
+    <comment>Shown once when an update file returns HTTP 410 and no other update path was found.</comment>
   </data>
   <data name="Install.Preparation.CannotCombineUpdates" xml:space="preserve">
-    <value>The updates between your build and this one could not be combined. Using the original game files instead. {0}</value>
-    <comment>Install log message when the launcher continues with the slower way that needs the original stock KSP2 files. {0} is the error detail.</comment>
+    <value>The available updates can’t be combined. Checking the full release instead...</value>
+    <comment>An intermediate update description or a combination of update files is invalid or incompatible.</comment>
+  </data>
+  <data name="Install.Preparation.IncompatibleUpdateSource" xml:space="preserve">
+    <value>This update can’t use your installed files. Checking the full release instead...</value>
+    <comment>The available update cannot be based on the installed files. This does not necessarily mean that they are damaged.</comment>
   </data>
   <data name="Install.Preparation.ReleasePacks" xml:space="preserve">
     <value>Downloading only the packs you don’t have...</value>
@@ -1914,6 +1970,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>{0} ({1:N0}/{2:N0} {3})</value>
     <comment>Install progress bar caption. {0} is the phase title, {1} is the number completed, {2} is the total, and {3} is a unit label such as files.</comment>
   </data>
+  <data name="Install.Progress.CheckingUpdates" xml:space="preserve">
+    <value>Checking available updates</value>
+    <comment>Progress bar title while checking the updates published for each build between the installed and selected versions.</comment>
+  </data>
+  <data name="Install.Progress.CombiningUpdates" xml:space="preserve">
+    <value>Combining updates</value>
+    <comment>Progress bar title while combining verified update instructions into a single update.</comment>
+  </data>
   <data name="Install.Progress.CheckingCleanupFiles" xml:space="preserve">
     <value>Checking the temporary files and rollback data before cleanup...</value>
     <comment>Status message in the installer log while preparing, validating, applying, or cleaning up a release.</comment>
@@ -1941,6 +2005,14 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.Progress.CheckingRollbackCandidates" xml:space="preserve">
     <value>Checking rollback candidates</value>
     <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.CheckingRollbackFiles" xml:space="preserve">
+    <value>Checking files for rollback</value>
+    <comment>Progress while checking the existing install before making a temporary copy for recovery if the upgrade fails.</comment>
+  </data>
+  <data name="Install.Progress.CopyingRollbackFiles" xml:space="preserve">
+    <value>Copying files for rollback</value>
+    <comment>Progress while saving a temporary copy of the existing install for recovery if the upgrade fails.</comment>
   </data>
   <data name="Install.Progress.CheckingZipIntegrity" xml:space="preserve">
     <value>Checking zip integrity</value>
@@ -2042,6 +2114,18 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>files</value>
     <comment>Unit label after the completed and total counts in an install progress phase.</comment>
   </data>
+  <data name="Install.Progress.Units.Builds" xml:space="preserve">
+    <value>builds</value>
+    <comment>Unit after a progress count of game builds checked for updates.</comment>
+  </data>
+  <data name="Install.Progress.Units.Updates" xml:space="preserve">
+    <value>updates</value>
+    <comment>Unit after a progress count of updates being combined.</comment>
+  </data>
+  <data name="Install.Progress.Units.Mebibytes" xml:space="preserve">
+    <value>MiB</value>
+    <comment>Unit after the checked size and total size of a large file scan, in mebibytes (1,048,576 bytes).</comment>
+  </data>
   <data name="Install.Progress.Units.Packs" xml:space="preserve">
     <value>packs</value>
     <comment>Unit label after the completed and total counts in an install progress phase.</comment>
@@ -2061,6 +2145,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.Progress.VerifyingStagedGameFiles" xml:space="preserve">
     <value>Verifying the staged game files</value>
     <comment>Title of an install progress phase. Use an activity phrase that can also appear in the phase start and finish messages.</comment>
+  </data>
+  <data name="Install.Progress.VerifyingStockBackup" xml:space="preserve">
+    <value>Verifying the original game backup</value>
+    <comment>Title of an install progress phase while checking the saved ZIP checksum.</comment>
   </data>
   <data name="Install.Progress.VerifyingStockZipEntries" xml:space="preserve">
     <value>Verifying stock ZIP entries</value>
@@ -2151,8 +2239,8 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <comment>Error after installation recovery when the backup of the original game could not be verified.</comment>
   </data>
   <data name="Install.Backup.RestoreRequiresVerified" xml:space="preserve">
-    <value>Original stock restoration requires a healthy verified backup.</value>
-    <comment>Error when restoring the original KSP2 game without a usable verified backup.</comment>
+    <value>The launcher couldn't verify uninstall.zip. Check that the file is accessible and try again. If the backup is damaged or belongs to another installation, move it outside the game folder and retry with a clean copy of KSP2 from the same store.</value>
+    <comment>Recovery guidance when the original game backup cannot be verified. Keep the file name uninstall.zip unchanged.</comment>
   </data>
   <data name="Install.Backup.TooManyBootSettings" xml:space="preserve">
     <value>The original boot.config in the backup has too many settings to restore.</value>
@@ -2193,6 +2281,40 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.Error.GameStartedDuringCheck" xml:space="preserve">
     <value>KSP2 started while the launcher was checking the game files. Close the game and retry. Your installation and recovery files were preserved.</value>
     <comment>Installation is stopped because the game started during the check for open files.</comment>
+  </data>
+  <data name="Install.FirstConversion.Title" xml:space="preserve">
+    <value>Switch this installation to Omni?</value>
+    <comment>First switch to an Omni build in this game folder.</comment>
+  </data>
+  <data name="Install.FirstConversion.Message" xml:space="preserve">
+    <value>Omni will rebuild this copy of KSP2 for {0}.
+
+{1}
+
+{2}
+
+Back up your saves separately. Continue?</value>
+    <comment>{0} is the release, {1} the free space estimate, and {2} how to restore the original game.</comment>
+  </data>
+  <data name="Install.FirstConversion.Space" xml:space="preserve">
+    <value>Estimated free space needed on the game drive is {0}.</value>
+    <comment>{0} includes the game, cache and temporary space when on one volume.</comment>
+  </data>
+  <data name="Install.FirstConversion.SeparateCache" xml:space="preserve">
+    <value>Allow about {0} free on the game drive and {1} on the download cache drive.</value>
+    <comment>The installation and cache are on separate volumes. Both values are formatted sizes.</comment>
+  </data>
+  <data name="Install.FirstConversion.WithBackup" xml:space="preserve">
+    <value>The launcher will keep a backup of the original game. You can use it to restore KSP2 or switch back to an older Stable or Snapshot build.</value>
+    <comment>Shown before the first Omni installation if the profile keeps a stock backup.</comment>
+  </data>
+  <data name="Install.FirstConversion.WithoutBackup" xml:space="preserve">
+    <value>The launcher won't keep a backup in this game folder. To restore KSP2 or return to an older Stable or Snapshot build, you'll need a clean copy of KSP2 from the same store.</value>
+    <comment>Shown before the first Omni installation if the profile will not keep a stock backup.</comment>
+  </data>
+  <data name="Install.FirstConversion.EnableBackup" xml:space="preserve">
+    <value>To keep a backup, choose No and enable “{0}” in Settings.</value>
+    <comment>{0} is the stock backup option in Settings.</comment>
   </data>
   <data name="Install.FirstConversion.RequiresVerifiedStock" xml:space="preserve">
     <value>Initial full-source conversion requires independently verified stock and ownership.</value>
@@ -2261,6 +2383,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Install.Restore.BootSettingsFailed" xml:space="preserve">
     <value>Stock boot settings could not be restored. Retry Uninstall Redux to finish.</value>
     <comment>Error when restoring startup settings for the original KSP2 game. Uninstall Redux is the action name.</comment>
+  </data>
+  <data name="Install.Restore.HandoffBackup" xml:space="preserve">
+    <value>The launcher couldn't verify the backup while finishing the restore. Keep the game folder and recovery files. Check that the original backup is accessible, then retry. If this continues, share the launcher log with support.</value>
+    <comment>Recovery guidance after the original game has been restored but the launcher cannot safely finish moving or checking the backup.</comment>
   </data>
   <data name="Install.Restore.ModifiedFile" xml:space="preserve">
     <value>A file added by Redux has changed. Move it outside the game folder and retry Uninstall Redux. The file was preserved at {0}.</value>

@@ -838,12 +838,17 @@ public class LegacyInstallationBoundaryTest
     public void OrdinaryLegacyCacheStillCreatesAndRestores()
     {
         var fileSystem = new RealFileSystem();
-        string root = fileSystem.Path.Combine(fileSystem.Path.GetTempPath(), "redux-boundary-" + Guid.NewGuid().ToString("N"));
+        string parent = fileSystem.Path.Combine(fileSystem.Path.GetTempPath(), "redux-boundary-" + Guid.NewGuid().ToString("N"));
+        string root = fileSystem.Path.Combine(parent, "Game");
         fileSystem.Directory.CreateDirectory(root);
         try
         {
             string original = fileSystem.Path.Combine(root, "original.txt");
             fileSystem.File.WriteAllText(original, "original bytes");
+            string managed = fileSystem.Path.Combine(root, "KSP2_x64_Data", "Managed");
+            fileSystem.Directory.CreateDirectory(managed);
+            fileSystem.File.WriteAllText(fileSystem.Path.Combine(root, "KSP2_x64.exe"), "original");
+            fileSystem.File.WriteAllText(fileSystem.Path.Combine(managed, "Assembly-CSharp.dll"), "stock assembly");
             string streaming = fileSystem.Path.Combine(root, "KSP2_x64_Data", "StreamingAssets");
             fileSystem.Directory.CreateDirectory(streaming);
             fileSystem.File.WriteAllText(fileSystem.Path.Combine(streaming, "stock.bundle"), "bundle bytes");
@@ -855,12 +860,14 @@ public class LegacyInstallationBoundaryTest
             service.RecursivelyRestoreCache(root);
 
             Assert.That(fileSystem.File.ReadAllText(original), Is.EqualTo("original bytes"));
+            string preserved = fileSystem.Directory.GetDirectories(parent, "Redux-preserved-*").Single();
+            Assert.That(fileSystem.File.ReadAllText(fileSystem.Path.Combine(preserved, "original.txt")), Is.EqualTo("patched bytes"));
             Assert.That(fileSystem.File.ReadAllText(fileSystem.Path.Combine(streaming, "stock.bundle")), Is.EqualTo("bundle bytes"));
             Assert.That(fileSystem.File.Exists(fileSystem.Path.Combine(root, "uninstall.zip")), Is.False);
         }
         finally
         {
-            fileSystem.Directory.Delete(root, true);
+            fileSystem.Directory.Delete(parent, true);
         }
     }
 }

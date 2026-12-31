@@ -1,7 +1,10 @@
 ﻿using Ksp2Redux.Tools.Cli.Infrastructure;
-
+using Ksp2Redux.Tools.Cli.Commands;
+using Ksp2Redux.Tools.Cli.Settings;
+using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Services.Install;
+using Moq;
 using Spectre.Console;
-
 using Spectre.Console.Testing;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Cli;
@@ -26,6 +29,44 @@ public class CliProgressDisplayTest
     {
         Console.SetError(_originalError);
         _error.Dispose();
+    }
+
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    public async Task Launch_VerificationReportsOnlyToProgressBeforeSteam(bool quiet, bool damaged)
+    {
+        var source = new Mock<IFullSourceInstallationService>();
+        var harness = new CliCommandHarness(source.Object);
+        harness.Output = new CliOutput(harness.Results, true, CliCapabilities.Detect(ColorMode.Never, true, false, quiet));
+        var profile = harness.Installs.AddInstall(harness.CreateGame(@"C:\Games\KSP2"), "Test");
+        profile.LaunchThroughSteam = true;
+        source.Setup(s => s.AcquireLaunchLease(It.IsAny<string>(), It.IsAny<CancellationToken>())).Returns(() =>
+        {
+            using var files = new FileWorkProgress("Verifying files on disk", 1);
+            using var file = files.BeginFile();
+            if (damaged)
+                throw new InvalidDataException("Damaged game file");
+            file.Complete(1024);
+            return null;
+        });
+
+        int exit = await new LaunchCommand().RunWithContextAsync(harness.Context, new LaunchSettings { NoBanner = true });
+
+        Assert.That(exit, Is.EqualTo(damaged ? ExitCode.LAUNCH_FAILED : ExitCode.SUCCESS));
+        Assert.That(harness.Json.GetProperty("ok").GetBoolean(), Is.EqualTo(!damaged));
+        if (damaged)
+            Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("Damaged game file").And.Not.Contain("Steam"));
+        string progress = _error.ToString();
+        if (quiet)
+            Assert.That(progress, Is.Empty);
+        else
+        {
+            Assert.That(progress, Does.Contain("Verifying files on disk (0/1 files)"));
+            Assert.That(progress.Contains("1/1 files"), Is.EqualTo(!damaged));
+        }
+        harness.GameProcesses.Verify(g => g.Start(It.IsAny<System.Diagnostics.ProcessStartInfo>()),
+            damaged ? Times.Never() : Times.Once());
     }
 
     [Test]
@@ -91,6 +132,25 @@ public class CliProgressDisplayTest
 
         string[] lines = _error.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         Assert.That(lines, Is.EqualTo(new[] { "Fetching release packs", "Release packs ready (64)" }));
+    }
+
+    [Test]
+    public async Task AnimatedInstallationKeepsAllRecoveryLocationsVisible()
+    {
+        TestConsole console = new();
+        console.Profile.Width = 160;
+        console.Profile.Capabilities.Ansi = true;
+        console.Profile.Capabilities.Interactive = true;
+        console.Profile.Capabilities.ColorSystem = ColorSystem.TrueColor;
+        var output = new CliOutput(new StringWriter(), false, CliCapabilities.Detect(ColorMode.Always, false, false), null, console);
+        await CliProgressDisplay.RunAsync(output, (log, _, steps) =>
+        {
+            log("Files were kept in Redux-preserved-first.");
+            log("Files were kept in Redux-preserved-second.");
+            steps(2, 2);
+            return Task.CompletedTask;
+        });
+        Assert.That(console.Output, Does.Contain("Redux-preserved-first").And.Contain("Redux-preserved-second"));
     }
 
     // The console is supplied rather than detected, because a build agent has no terminal and a

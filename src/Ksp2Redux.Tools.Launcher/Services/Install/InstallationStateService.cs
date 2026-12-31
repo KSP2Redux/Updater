@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Testably.Abstractions;
 
@@ -28,6 +29,12 @@ public interface IInstallationStateService
     /// <param name="installRoot">The installation folder.</param>
     /// <returns>The protection reasons for launch and legacy mutation.</returns>
     InstallationState Inspect(string installRoot);
+
+    /// <summary>Describe recovery options for support without changing the install or reading backup payloads.</summary>
+    /// <param name="entry">The configured profile.</param>
+    /// <param name="install">The detected game, if available.</param>
+    /// <returns>The install type, stock backup status and original folder availability without its path.</returns>
+    (string InstallType, string Backup, string OriginalGameFolder) DescribeRecovery(Ksp2InstallEntry entry, Ksp2Install? install);
 
     /// <summary>
     /// Rejects legacy mutations before they download, revert, purge or write installation content.
@@ -92,12 +99,50 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
     private const int MAX_PATH_SEGMENTS = 128;
 
     /// <inheritdoc />
-    public InstallationState Inspect(string installRoot)
+    public (string InstallType, string Backup, string OriginalGameFolder) DescribeRecovery(Ksp2InstallEntry entry, Ksp2Install? install)
+    {
+        var installDir = fileSystem.Path.GetDirectoryName(entry.ExePath);
+        var source = string.IsNullOrWhiteSpace(entry.StockSourceFolder) ? "not configured"
+            : FullSourcePreparationService.ResolveStockSourceFolder(fileSystem, entry.StockSourceFolder, installDir) is null
+                ? "unavailable" : "available (contents unchecked)";
+        if (install is null || installDir is null || entry.ExePath != install.ExePath)
+            return ("unknown", "unknown", source);
+        return (install.DiagnosticType, DescribeBackup(entry.Id, installDir, install), source);
+    }
+
+    private string DescribeBackup(Guid installationId, string installDir, Ksp2Install install)
+    {
+        try
+        {
+            if (install.HasManagedCatalog)
+                return fullSource is FullSourceInstallationService service ? service.DescribeStockBackup(installationId) : "unknown";
+            string path = fileSystem.Path.Combine(installDir, ARCHIVE_NAME);
+            if (!Exists(path)) return install.Distribution is Distribution.Redux or Distribution.Prepatched ? "missing" : "none";
+            // Legacy snapshots have no independent checksum. Check only the bounded ZIP directory.
+            using var stream = fileSystem.File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            CheckDirectoryBudget(stream);
+            return "present (ZIP directory checked, contents unchecked)";
+        }
+        catch (InvalidDataException)
+        {
+            return install.HasManagedCatalog ? "unknown (invalid catalog or path)" : "invalid (ZIP directory)";
+        }
+        catch (Exception failure) when (IsInspectionFailure(failure))
+        {
+            return "unavailable";
+        }
+    }
+
+    /// <inheritdoc />
+    public InstallationState Inspect(string installRoot) => Inspect(installRoot, forMutation: false);
+
+    private InstallationState Inspect(string installRoot, bool forMutation)
     {
         string? pending = InspectPending(installRoot);
         if (pending is not null)
             return new InstallationState(pending, pending);
 
+        string? archivePath = null;
         try
         {
             if (fullSource?.HasCatalog(installRoot) == true)
@@ -107,59 +152,19 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
             if (Exists(manifestPath))
                 return ProtectedArchive(installRoot);
 
-            string archivePath = fileSystem.Path.Combine(installRoot, ARCHIVE_NAME);
+            archivePath = fileSystem.Path.Combine(installRoot, ARCHIVE_NAME);
             if (!Exists(archivePath))
                 return new InstallationState(null, null);
 
             using Stream input = fileSystem.File.Open(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            CheckDirectoryBudget(input);
-            input.Position = 0;
-            using var archive = zipFileService.NewArchive(input, ZipArchiveMode.Read, true);
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            long inspectedNameChars = 0;
-            foreach (var entry in archive.Entries)
-            {
-                string name = entry.FullName.Replace('\\', '/');
-                string path = name.TrimEnd('/');
-                bool isDirectory = name.EndsWith('/');
-                // Neither manifest content nor its declared payload length is read or trusted.
-                if (string.Equals(path, StockBaselineManifest.MANIFEST_PATH, StringComparison.OrdinalIgnoreCase))
-                    return ProtectedArchive(installRoot);
-                if (name.Length > MAX_ENTRY_NAME_CHARS)
-                    throw new InvalidDataException("An archive entry name exceeds the inspection limit.");
-                string[] segments = path.Split('/');
-                if (segments.Length > MAX_PATH_SEGMENTS)
-                    throw new InvalidDataException("An archive path exceeds the inspection depth limit.");
-                if (!names.Add(path) || path.Length == 0 || fileSystem.Path.IsPathRooted(name) ||
-                    segments.Any(part => part is "" or "." or ".."))
-                    throw new InvalidDataException("The archive contains ambiguous entry names.");
-                if ((isDirectory && files.Contains(path)) || (!isDirectory && directories.Contains(path)))
-                    throw new InvalidDataException("The archive contains conflicting file and directory names.");
-                if (isDirectory)
-                    directories.Add(path);
-                else
-                    files.Add(path);
-                inspectedNameChars += path.Length;
-                int separator = path.LastIndexOf('/');
-                while (separator >= 0)
-                {
-                    string parent = path[..separator];
-                    inspectedNameChars += parent.Length;
-                    if (inspectedNameChars > MAX_DIRECTORY_BYTES)
-                        throw new InvalidDataException("Archive name inspection exceeds its resource limit.");
-                    if (files.Contains(parent))
-                        throw new InvalidDataException("An archive file is also the parent of another entry.");
-                    directories.Add(parent);
-                    separator = parent.LastIndexOf('/');
-                }
-                if (inspectedNameChars > MAX_DIRECTORY_BYTES)
-                    throw new InvalidDataException("Archive name inspection exceeds its resource limit.");
-                // Check local entry headers and supported compression without decompressing payloads.
-                using Stream content = entry.Open();
-            }
-            return new InstallationState(null, null);
+            return ReadLegacyArchivePaths(fileSystem, zipFileService, input) is null
+                ? ProtectedArchive(installRoot) : new InstallationState(null, null);
+        }
+        catch (InvalidDataException ex) when (forMutation && archivePath is not null)
+        {
+            throw LocalizationService.Default.Message("Cache.ReadFailed", archivePath, ex.ToLogMessage())
+                .ToException(message => new IOException(message, ex)
+                    { Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true } });
         }
         catch (Exception ex) when (IsInspectionFailure(ex))
         {
@@ -169,11 +174,66 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
         }
     }
 
+    // Use the same structural checks when appending stock files and admitting a
+    // backup for restore. A managed manifest belongs to the full-source coordinator.
+    internal static (HashSet<string> Files, HashSet<string> Directories)? ReadLegacyArchivePaths(
+        IFileSystem fileSystem, IZipFileService zipFileService, Stream input)
+    {
+        CheckDirectoryBudget(input);
+        input.Position = 0;
+        using var archive = zipFileService.NewArchive(input, ZipArchiveMode.Read, true);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long inspectedNameChars = 0;
+        foreach (var entry in archive.Entries)
+        {
+            string name = entry.FullName.Replace('\\', '/');
+            string path = name.TrimEnd('/');
+            bool isDirectory = name.EndsWith('/');
+            // Neither manifest content nor its declared payload length is read or trusted.
+            if (string.Equals(path, StockBaselineManifest.MANIFEST_PATH, StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (name.Length > MAX_ENTRY_NAME_CHARS)
+                throw new InvalidDataException("An archive entry name exceeds the inspection limit.");
+            string[] segments = path.Split('/');
+            if (segments.Length > MAX_PATH_SEGMENTS)
+                throw new InvalidDataException("An archive path exceeds the inspection depth limit.");
+            if (!names.Add(path) || path.Length == 0 || fileSystem.Path.IsPathRooted(name) ||
+                segments.Any(part => part is "" or "." or ".."))
+                throw new InvalidDataException("The archive contains ambiguous entry names.");
+            if ((isDirectory && files.Contains(path)) || (!isDirectory && directories.Contains(path)))
+                throw new InvalidDataException("The archive contains conflicting file and directory names.");
+            if (isDirectory)
+                directories.Add(path);
+            else
+                files.Add(path);
+            inspectedNameChars += path.Length;
+            int separator = path.LastIndexOf('/');
+            while (separator >= 0)
+            {
+                string parent = path[..separator];
+                inspectedNameChars += parent.Length;
+                if (inspectedNameChars > MAX_DIRECTORY_BYTES)
+                    throw new InvalidDataException("Archive name inspection exceeds its resource limit.");
+                if (files.Contains(parent))
+                    throw new InvalidDataException("An archive file is also the parent of another entry.");
+                directories.Add(parent);
+                separator = parent.LastIndexOf('/');
+            }
+            if (inspectedNameChars > MAX_DIRECTORY_BYTES)
+                throw new InvalidDataException("Archive name inspection exceeds its resource limit.");
+            // Check local entry headers and supported compression without decompressing payloads.
+            using Stream content = entry.Open();
+        }
+        return (files, directories);
+    }
+
     /// <inheritdoc />
     public void EnsureLegacyMutationAllowed(string installRoot)
     {
         fullSource?.EnsureReady(installRoot);
-        if (Inspect(installRoot).LegacyMutationBlockReason is { } reason)
+        if (Inspect(installRoot, forMutation: true).LegacyMutationBlockReason is { } reason)
             throw new IOException(reason);
     }
 

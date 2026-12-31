@@ -380,7 +380,7 @@ public class DownloadTest
             @"KSP2_x64.exe"), Times.Once);
         cacheArchive.Verify(c => c.CreateEntryFromFile(
             @"C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program 2\KSP2_x64_Data\Plugins\Steamworks.NET.txt", 
-            @"KSP2_x64_Data\Plugins\Steamworks.NET.txt"), Times.Once);
+            "KSP2_x64_Data/Plugins/Steamworks.NET.txt"), Times.Once);
         cacheArchive.Verify(c => c.CreateEntryFromFile(
             @"C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program 2\prepatchFileToPatch.file", 
             @"prepatchFileToPatch.file"), Times.Once);
@@ -392,7 +392,7 @@ public class DownloadTest
             @"fileToPatch1.file"), Times.Once);
         cacheArchive.Verify(c => c.CreateEntryFromFile(
             @"C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program 2\Folder\fileToPatch2.file", 
-            @"Folder\fileToPatch2.file"), Times.Once);
+            "Folder/fileToPatch2.file"), Times.Once);
 
         // Assert patch
         Assert.That(TestAppBuilder.FileSystem.File.Exists(@"C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program 2\fileToAdd1.file"),

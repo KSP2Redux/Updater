@@ -16,6 +16,9 @@ public partial class NewsItemViewModel(News news) : ViewModelBase
     public string? Link => News.Link;
     public string Subtitle => $"{News.Date:d}";
 
+    // HtmlRenderer treats the rest of the article as CSS if the closing style tag ends in whitespace.
+    public string ArticleHtml => SpacedStyleEnd().Replace(Content, "</style>");
+
     /// <summary>The post's text without markup, for a short preview under the title.</summary>
     public string Excerpt { get; } = ToExcerpt(news.Content);
 
@@ -26,13 +29,21 @@ public partial class NewsItemViewModel(News news) : ViewModelBase
     // Headings repeat or label the title, so they are left out of the preview.
     internal static string ToExcerpt(string html)
     {
-        var text = Heading().Replace(html, " ");
+        // Remove the whole style element before stripping tags, or the CSS becomes preview text.
+        var text = StyleBlock().Replace(html, " ");
+        text = Heading().Replace(text, " ");
         // A block tag separates words; an inline one (a link, bold) sits inside a sentence.
         text = BlockTag().Replace(text, " ");
         text = Tag().Replace(text, "");
         text = WebUtility.HtmlDecode(text);
         return Whitespace().Replace(text, " ").Trim();
     }
+
+    [GeneratedRegex(@"<style(?:\s[^>]*)?>.*?</style\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex StyleBlock();
+
+    [GeneratedRegex(@"</style\s+>", RegexOptions.IgnoreCase)]
+    private static partial Regex SpacedStyleEnd();
 
     [GeneratedRegex(@"<h[1-6]\b[^>]*>.*?</h[1-6]\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex Heading();

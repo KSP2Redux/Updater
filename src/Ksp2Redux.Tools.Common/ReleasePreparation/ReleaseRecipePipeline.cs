@@ -720,7 +720,7 @@ public partial class ReleaseRecipePipeline
             checkingInputs?.Dispose();
             progress?.Invoke(InstallProgressMessages.SourceFilesVerified.English);
             using (var reconstruction = new FileWorkProgress(InstallProgressMessages.BuildingGameFiles, staged.Files.Count,
-                totalBytes: staged.TotalBytes, unit: new InstallProgressMessage("")))
+                totalBytes: staged.TotalBytes, unit: new InstallProgressMessage(""), showByteProgress: true))
             using (RecipePerformance.Measure("install-recipe-write-target"))
             {
                 var outputListings = _fileSystem is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
@@ -748,7 +748,8 @@ public partial class ReleaseRecipePipeline
                     using var item = reconstruction.BeginFile();
                     string destination = Child(stageRoot, expected.Path, outputListings, newManifestFile: true);
                     ct.ThrowIfCancellationRequested();
-                    using Stream output = _fileSystem.File.Open(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                    using Stream stageFile = _fileSystem.File.Open(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+                    Stream output = item.TrackFile(stageFile, expected.Length);
                     if (selected.ExactCopies?.TryGetValue(expected.Path, out string? sourcePath) == true)
                     {
                         using Stream input = OpenChildRead(sourceRoot, sourcePath, sourceListings, sourceOverlay);
@@ -1001,7 +1002,9 @@ public partial class ReleaseRecipePipeline
             if (contract.HasUnixMetadata && !StockArchive.UnixPermissionsMatch(_fileSystem, path, contract.UnixDirectoryModes[directory]))
                 throw new InvalidDataException("Release tree directory permissions differ from its contract.");
         }
-        using var files = progressPhase is { } phase ? new FileWorkProgress(phase, contract.Files.Count) : null;
+        using var files = progressPhase is { } phase
+            ? new FileWorkProgress(phase, contract.Files.Count, contract.TotalBytes, showByteProgress: hashPaths is null)
+            : null;
         if (progressPhase is not null && _fileSystem is RealFileSystem && contract.Files.Count >= 64)
         {
             VerifyInParallel(contract.Files, ct, VerifyFile);
@@ -1017,12 +1020,12 @@ public partial class ReleaseRecipePipeline
             string path = RecipeInputPath(root, file.Path, sourceOverlay, pathListings);
             using Stream input = _fileSystem.File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (hashPaths is null || hashPaths.Contains(file.Path))
-                Verify(input, file.Length, file.Sha256, ct);
+                Verify(item.TrackFile(input, file.Length), file.Length, file.Sha256, ct);
             else if (input.Length != file.Length)
                 throw new InvalidDataException("Release input length or SHA-256 mismatch.");
             if (file.UnixMode is not null && !StockArchive.UnixPermissionsMatch(_fileSystem, path, file.UnixMode.Value))
                 throw new InvalidDataException("Release tree file permissions differ from its contract.");
-            item.Complete();
+            item.Complete(file.Length);
         }
     }
 

@@ -1,4 +1,5 @@
 using Ksp2Redux.Tools.BundleConversion.Bundles;
+using System.Buffers;
 using System.Collections.Frozen;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
@@ -223,13 +224,34 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             ReleaseRecipePipeline.ValidateFeedArtifact(recipe.Manifest, descriptor, release.Patch.Size);
             bool cached = prepatch is not null && await CanReusePrepatchAsync(prepatch,
                 ReleaseRecipePipeline.GetRecipeInputContract(recipe.Manifest, prepatch), log, ct);
-            CheckLegacyUpgradeSpace(installationId, descriptor, prepatch, recipe.Manifest, restoreGrowth, legacyZipBytes, rollbackBytes, cached, log, ct);
+            var space = EstimateConversionSpace(installationId, descriptor, prepatch, ct, recipe.Manifest, restoreGrowth,
+                legacyZipBytes, rollbackBytes, cached);
+            if (space.CacheBytes > 0)
+                DiskSpaceService.Check(_space, At(CacheRoot(), "stages"), space.CacheBytes, "Install.Disk.Download", log);
+            DiskSpaceService.Check(_space, InstallRoot(Entry(installationId)), space.InstallBytes, "Install.Disk.Install", log);
+            await ConfirmConversionAsync(plan, installationId, descriptor, log, ct, space);
             return recipe;
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    private async Task ConfirmConversionAsync(InstallPlan plan, Guid id, FullSourceReleaseDescriptor descriptor,
+        Action<LogMessage>? log, CancellationToken ct, InstallPlan.OmniConversion? legacySpace = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        bool keepBackup = Entry(id).KeepStockBackup;
+        log?.Invoke(Loc.Message(keepBackup ? "Install.FirstConversion.WithBackup" : "Install.FirstConversion.WithoutBackup"));
+        if (plan.ConfirmConversionAsync is not { } confirm)
+            return;
+        // On fresh stock, ask before a potentially long scan or any private patching.
+        // The exact transaction and cache growth are checked once the storefront is verified.
+        var estimate = legacySpace ?? EstimateConversionSpace(id, descriptor, ReleaseManifestValidator.GetPrepatchBaseline(descriptor), ct);
+        if (!await confirm(estimate) || Entry(id).KeepStockBackup != estimate.KeepStockBackup)
+            throw new OperationCanceledException(ct);
+        ct.ThrowIfCancellationRequested();
     }
 
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanCoreAsync(
@@ -239,10 +261,18 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         RecipeArtifact? legacyRecipe = null, Func<StockBaselineManifest, ManagedInstallBudget>? preflightUpdate = null,
         bool applyImmediately = false)
     {
+        plan.UpdateRoute = null;
         AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
+        // A rolled-back first conversion can leave a catalog with stock files
+        // and no published release. The player still needs the backup choice.
+        if (legacyRecipe is null && installedRelease is null && !plan.IsFullSourceRepair)
+            await ConfirmConversionAsync(plan, installationId, release.Descriptor, reportPreparation, ct);
         if (!hasCatalog)
+        {
+            plan.UpdateRoute = FullSourceUpdateRoute.Stock;
             return await PrepareInitialInstallAsync(release with { LegacyRecipe = legacyRecipe }, installationId, ct,
                 downloadProgress, reportPreparation, prepareBackup, preflight, ownStage, applyImmediately);
+        }
         var budget = preflightUpdate?.Invoke(StockBaselineManifest.FromJson(release.Descriptor.TargetManifest));
         // The catalog we are replacing is independent of the folder supplying recipe inputs.
         // Bind even a fallback through a different stock donor to the preflight generation.
@@ -253,7 +283,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         var prepared = await PrepareTargetAsync(release with { VerifiedInputs = inputs, ApplyImmediately = applyImmediately },
             ct, downloadProgress, installationId,
             plan.IsFullSourceRepair ? null : installedRelease, plan.IsFullSourceRepair,
-            reportPreparation: reportPreparation, ownStage: ownStage, budget: budget);
+            reportPreparation: reportPreparation, ownStage: ownStage, budget: budget, plan: plan);
         if (budget is { VerifiedBackupSource: { } folder, NewBackup: { } stock })
             prepared = prepared with { VerifiedBackupSource = (folder, stock) };
         if (expectedRoot is not null && budget is not null && prepared.StageLease is not null)
@@ -321,7 +351,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         Action<long, long>? downloadProgress,
         Guid? installationId = null, FullSourceReleaseIdentity? installedRelease = null, bool repair = false,
         FullSourceStockPreparation? stockPreparation = null, Action<LogMessage>? reportPreparation = null, bool prepareBackup = false,
-        bool ownStage = false, ManagedInstallBudget? budget = null)
+        bool ownStage = false, ManagedInstallBudget? budget = null, InstallPlan? plan = null)
     {
         await _gate.WaitAsync(ct);
         try
@@ -332,49 +362,78 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             var live = release.ApplyImmediately && ownStage && !repair && _os.IsNativeUnix() &&
                 budget is { Repair: false, Current.HasUnixMetadata: true } && budget.InstallationId == installationId
                 ? budget.Current : null;
-            var update = descriptor.UpdateArtifacts?.FirstOrDefault(candidate =>
-                installedRelease?.MatchesManifestDigest(candidate.SourceDigest) == true);
             long markerBytes = 0;
-            if (installationId is { } id && installedRelease is not null && update is not null)
+            RecipeArtifact? stock = null;
+            // A missing marker can arrive after others in the batch have completed. Carry their
+            // progress into the full release instead of resetting the download counter to zero.
+            void UpdateMarkerProgress(long bytes, long total)
             {
-                var artifact = await InspectArtifactAsync(release, ArtifactUrl(update.R2ArtifactUrl, update.GitHubArtifactUrl),
-                    update.MarkerSize, update.MarkerSha256, update.AssetPrefix, markerBytes, update.DownloadBytes, downloadProgress, ct);
-                markerBytes += update.MarkerSize;
-                ReleaseRecipePipeline.ValidateUpdateFeedArtifact(artifact.Manifest, descriptor.TargetManifest, update);
-                var installed = ReleaseRecipePipeline.GetSourceContract(artifact.Manifest, update.SourceDigest);
-                if (await VerifyInstalledRecipeSourceAsync(id, installed, installedRelease, update.SourceDigest, ct,
-                        release.VerifiedInputs, live) is { } installedSource)
-                    return await PrepareArtifactAsync(release, artifact, installedSource, markerBytes, downloadProgress, ct,
-                        installationId, reportPreparation: reportPreparation, ownStage: ownStage, budget: budget);
+                markerBytes = bytes;
+                downloadProgress?.Invoke(bytes, total);
             }
 
-            string? sourceDigest = descriptor.UpdateSourceDigests?.FirstOrDefault(digest => installedRelease?.MatchesManifestDigest(digest) == true);
-            if (installationId is { } skippingId && installedRelease is not null && update is null && sourceDigest is null &&
-                await FindSkippedUpdatesAsync(release, installedRelease.MatchesManifestDigest, ct) is { Count: > 0 } skipped &&
-                await TryCombineUpdatesAsync(release, skipped, downloadProgress, reportPreparation, ct) is { } combined)
+            if (installationId is { } id && installedRelease is not null)
             {
-                markerBytes += skipped.Sum(step => step.Update.MarkerSize);
-                string combinedSource = skipped[0].Update.SourceDigest;
-                var installed = ReleaseRecipePipeline.GetSourceContract(combined.Manifest, combinedSource);
-                if (await VerifyInstalledRecipeSourceAsync(skippingId, installed, installedRelease, combinedSource, ct,
-                        release.VerifiedInputs, live) is { } installedSource)
-                    return await PrepareArtifactAsync(release, combined, installedSource, markerBytes, downloadProgress, ct,
+                var update = descriptor.UpdateArtifacts?.FirstOrDefault(candidate => installedRelease.MatchesManifestDigest(candidate.SourceDigest));
+                string? inline = descriptor.UpdateSourceDigests?.FirstOrDefault(installedRelease.MatchesManifestDigest);
+                if (update is not null || inline is not null)
+                    reportPreparation?.Invoke(Loc.Message("Install.Preparation.CheckingDirectUpdate"));
+
+                if (update is not null &&
+                    await TryReadDirectUpdateAsync(release, update, UpdateMarkerProgress, reportPreparation, ct) is { } direct)
+                {
+                    markerBytes = update.MarkerSize;
+                    if (await TryUpdateAsync(direct, update.SourceDigest) is { } result)
+                        return result;
+                }
+                if (inline is not null)
+                {
+                    // The full release can include its own direct update. Read this marker only once.
+                    stock = await ReadFullReleaseAsync();
+                    if (await TryUpdateAsync(stock, inline) is { } result)
+                        return result;
+                }
+                else if (update is null &&
+                    await FindSkippedUpdatesAsync(release, installedRelease.MatchesManifestDigest, ct, reportPreparation) is { Count: > 0 } skipped &&
+                    await TryCombineUpdatesAsync(release, skipped, UpdateMarkerProgress, reportPreparation, ct) is { } combined)
+                {
+                    markerBytes = skipped.Sum(step => step.Update.MarkerSize);
+                    if (await TryUpdateAsync(combined, skipped[0].Update.SourceDigest) is { } result)
+                        return result;
+                }
+
+                async Task<FullSourcePreparedTarget?> TryUpdateAsync(RecipeArtifact artifact, string sourceDigest)
+                {
+                    var installed = ReleaseRecipePipeline.GetSourceContract(artifact.Manifest, sourceDigest);
+                    var source = await VerifyInstalledRecipeSourceAsync(id, installed, installedRelease, sourceDigest, ct,
+                        release.VerifiedInputs, live);
+                    if (source is null)
+                    {
+                        reportPreparation?.Invoke(Loc.Message("Install.Preparation.IncompatibleUpdateSource"));
+                        return null;
+                    }
+                    bool combined = artifact.Updates.Count > 0;
+                    if (plan is not null)
+                        plan.UpdateRoute = combined ? FullSourceUpdateRoute.Combined : FullSourceUpdateRoute.Direct;
+                    reportPreparation?.Invoke(Loc.Message(combined ? "Install.Preparation.CombinedUpdate" : "Install.Preparation.DirectUpdate"));
+                    return await PrepareArtifactAsync(release, artifact, source, markerBytes, downloadProgress, ct,
                         installationId, reportPreparation: reportPreparation, ownStage: ownStage, budget: budget);
+                }
             }
 
-            var stock = await InspectArtifactAsync(release, ArtifactUrl(descriptor.R2ArtifactUrl, descriptor.GitHubArtifactUrl),
-                release.Patch.Size, release.Patch.ChecksumSha256, "", markerBytes, descriptor.DownloadBytes, downloadProgress, ct);
-            markerBytes += release.Patch.Size;
-            ReleaseRecipePipeline.ValidateFeedArtifact(stock.Manifest, descriptor, release.Patch.Size);
-            if (installationId is { } inlineId && installedRelease is not null && sourceDigest is not null)
+            async Task<RecipeArtifact> ReadFullReleaseAsync()
             {
-                var contract = ReleaseRecipePipeline.GetSourceContract(stock.Manifest, sourceDigest);
-                if (await VerifyInstalledRecipeSourceAsync(inlineId, contract, installedRelease, sourceDigest, ct,
-                        release.VerifiedInputs, live) is { } installedSource)
-                    return await PrepareArtifactAsync(release, stock, installedSource, markerBytes, downloadProgress, ct,
-                        installationId, reportPreparation: reportPreparation, ownStage: ownStage, budget: budget);
+                var artifact = await InspectArtifactAsync(release, ArtifactUrl(descriptor.R2ArtifactUrl, descriptor.GitHubArtifactUrl),
+                    release.Patch.Size, release.Patch.ChecksumSha256, "", markerBytes, descriptor.DownloadBytes, downloadProgress, ct);
+                markerBytes += release.Patch.Size;
+                ReleaseRecipePipeline.ValidateFeedArtifact(artifact.Manifest, descriptor, release.Patch.Size);
+                return artifact;
             }
 
+            ct.ThrowIfCancellationRequested();
+            if (plan is not null)
+                plan.UpdateRoute = FullSourceUpdateRoute.Stock;
+            stock ??= await ReadFullReleaseAsync();
             reportPreparation?.Invoke(Loc.Message("Install.Preparation.PreparingStock"));
             // A stock donor cannot prove the live generation that apply will replace. A first
             // install can also leave a catalog owning stock after rollback, with no release yet.
@@ -416,7 +475,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 var owned = current?.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
                 var paths = new HashSet<string>(StringComparer.Ordinal);
                 var files = (linuxTarget ?? StockBaselineManifest.FromJson(descriptor.TargetManifest)).Files;
-                await CheckFilesAsync(files, files.Count, ct, async (file, listings, token) =>
+                await CheckFilesAsync(files, files.Count, ct, async (file, listings, _, token) =>
                 {
                     // Compare verified contracts without rereading owned files. Retained unowned
                     // files are absent from the ownership contract and need a live comparison.
@@ -576,7 +635,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         long cacheGrowth = EstimatePackCacheGrowth(mainPacks.Concat(bootOnlyPacks), ct);
         if (budget is null && installed is not null)
             budget = new ManagedInstallBudget(installed.InstallationId, installed.Manifest);
-        bool buildRecovery = CheckPreparationSpace(cacheStages, stages, staged, targetContract, cacheGrowth, recoveryStock, budget, reportPreparation, ct);
+        bool buildRecovery = CheckPreparationSpace(cacheStages, stages, staged, targetContract,
+            cacheGrowth, recoveryStock, budget, reportPreparation, ct);
 
         int packCount = requiredPacks.Length + extraPacks.Length;
         if (packCount != 0)
@@ -1618,6 +1678,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         // Avoid starting several large reads for an incompatible storefront.
         var remaining = manifest.Files.AsEnumerable();
         int count = manifest.Files.Count;
+        long bytes = manifest.TotalBytes;
         if (identifyStorefront && manifest.Files.FirstOrDefault(file => file.Path == Ksp2Install.KSP2_EXE_NAME) is { } executable)
         {
             if (!await MatchesAsync(At(root, executable.Path), executable, ct, externalStock: externalStock, pins: pins))
@@ -1627,22 +1688,25 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             }
             remaining = remaining.Where(file => file.Path != executable.Path);
             count--;
+            bytes -= executable.Length;
         }
         if (!TreeDirectoriesMatch(root, manifest, ct, externalStock, mismatchPath))
             return false;
 
-        return await CheckFilesAsync(remaining, count, ct, (file, listings, token) =>
-            MatchesAsync(At(root, file.Path), file, token, listings, externalStock, pins), mismatchPath);
+        return await CheckFilesAsync(remaining, count, ct, (file, listings, item, token) =>
+            MatchesAsync(At(root, file.Path), file, token, listings, externalStock, pins, item), mismatchPath, bytes);
     }
 
     // A check can stop on the first failure (stock or installed generation) or visit
     // every path to collect the files that Repair can keep. No files change in this pass.
     private async Task<bool> CheckFilesAsync(IEnumerable<StockBaselineFile> candidates, int count, CancellationToken ct,
-        Func<StockBaselineFile, InstallTransactionEngine.StablePathListings?, CancellationToken, Task<bool>> check,
-        Action<string>? mismatchPath = null)
+        Func<StockBaselineFile, InstallTransactionEngine.StablePathListings?, FileWorkProgress.WorkItem, CancellationToken, Task<bool>> check,
+        Action<string>? mismatchPath = null, long totalBytes = 0)
     {
+        // A full scan already knows the byte total. Retention can skip reads, so it only reports files.
         using var files = new FileWorkProgress(
-            new InstallProgressMessage("Verifying local game files", "Install.Progress.VerifyingLocalGameFiles"), count);
+            new InstallProgressMessage("Verifying local game files", "Install.Progress.VerifyingLocalGameFiles"), count,
+            totalBytes, showByteProgress: true);
         if (_fs is RealFileSystem && count >= 64)
         {
             int mismatch = 0;
@@ -1656,12 +1720,13 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 if (Volatile.Read(ref mismatch) != 0)
                     return;
                 using var item = files.BeginFile();
-                if (!await check(file, listings, token))
+                if (!await check(file, listings, item, token))
                 {
                     if (Interlocked.Exchange(ref mismatch, 1) == 0)
                         mismatchPath?.Invoke(file.Path);
+                    return;
                 }
-                item.Complete();
+                item.Complete(file.Length);
             });
             return mismatch == 0;
         }
@@ -1670,12 +1735,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         {
             ct.ThrowIfCancellationRequested();
             using var item = files.BeginFile();
-            if (!await check(file, null, ct))
+            if (!await check(file, null, item, ct))
             {
                 mismatchPath?.Invoke(file.Path);
                 return false;
             }
-            item.Complete();
+            item.Complete(file.Length);
         }
         return true;
     }
@@ -1703,21 +1768,49 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private async Task<bool> MatchesAsync(string path, StockBaselineFile expected, CancellationToken ct,
         InstallTransactionEngine.StablePathListings? listings = null, bool externalStock = false,
-        InstallTransactionEngine.ReadPins? pins = null)
+        InstallTransactionEngine.ReadPins? pins = null, FileWorkProgress.WorkItem item = default)
     {
         ct.ThrowIfCancellationRequested();
         if (pins?.Includes(path) == true)
-            return _paths.VerifyAndHold(pins, path, expected, listings, ct, allowMismatch: true);
+            return _paths.VerifyAndHold(pins, path, expected, listings, ct, allowMismatch: true, item: item);
         if (listings is null)
             _paths.ValidateControlledPath(path);
         else
             _paths.ValidateStableControlledPath(path, listings);
         if (!_fs.File.Exists(path) || _fs.FileInfo.New(path).Length != expected.Length)
             return false;
-        int bufferSize = (int)Math.Clamp(expected.Length, 4096, 1024 * 1024);
+        bool measure = item.ReportsBytes && expected.Length >= 1024 * 1024;
+        int bufferSize = measure ? 1 : (int)Math.Clamp(expected.Length, 4096, 1024 * 1024);
         await using var input = _fs.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize, true);
-        return Convert.ToHexString(await SHA256.HashDataAsync(input, ct)).Equals(expected.Sha256, StringComparison.OrdinalIgnoreCase) &&
+        byte[] hash = measure ? await HashWithProgressAsync(input, item, ct) : await SHA256.HashDataAsync(input, ct);
+        return Convert.ToHexString(hash).Equals(expected.Sha256, StringComparison.OrdinalIgnoreCase) &&
             (expected.UnixMode is null || StockArchive.UnixPermissionsMatch(_fs, path, expected.UnixMode.Value, externalStock));
+    }
+
+    // Reuse the verification read for the progress bar, with a single pooled buffer instead
+    // of a second buffering layer on the file stream. Only the clock publishes samples.
+    internal static async Task<byte[]> HashWithProgressAsync(Stream input, FileWorkProgress.WorkItem item, CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
+        try
+        {
+            long processed = 0;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                int read = await input.ReadAsync(buffer.AsMemory(), ct);
+                if (read == 0)
+                    return hash.GetHashAndReset();
+                hash.AppendData(buffer, 0, read);
+                processed += read;
+                item.ReportBytes(processed);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private async Task CopyFileAsync(string source, string destination, StockBaselineFile expected, CancellationToken ct)

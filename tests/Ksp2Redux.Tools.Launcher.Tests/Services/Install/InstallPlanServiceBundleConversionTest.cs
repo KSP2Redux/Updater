@@ -20,7 +20,7 @@ public class InstallPlanServiceBundleConversionTest
     private const string InstallDir = @"C:\Games\Ksp2";
     private const string PatchPath = @"C:\downloads\corrupt.patch";
 
-    private static (InstallPlanService Service, Mock<ICacheService> CacheService, Mock<IBundleConversionService> Conversion, List<string> Calls, MockFileSystem Fs)
+    private static (InstallPlanService Service, Mock<ICacheRestore> Snapshot, Mock<IBundleConversionService> Conversion, List<string> Calls, MockFileSystem Fs)
         MakeService(IInstallFileLockService? lockService = null, bool patchesApply = false, Ksp2InstallEntry? entry = null)
     {
         var fs = new MockFileSystem(o => o.SimulatingOperatingSystem(SimulationMode.Windows));
@@ -36,7 +36,9 @@ public class InstallPlanServiceBundleConversionTest
 
         var calls = new List<string>();
         var cacheService = new Mock<ICacheService>();
-        cacheService.Setup(c => c.RecursivelyRestoreCache(It.IsAny<string>(), It.IsAny<bool>()))
+        var snapshot = new Mock<ICacheRestore>();
+        cacheService.Setup(c => c.OpenRestore(InstallDir, It.IsAny<CancellationToken>(), It.IsAny<Action<LogMessage>>())).Returns(snapshot.Object);
+        snapshot.Setup(c => c.Restore(It.IsAny<bool>()))
             .Callback(() => calls.Add("restore"));
         var conversion = new Mock<IBundleConversionService>();
         conversion.Setup(c => c.RevertAsync(InstallDir, It.IsAny<Action<LogMessage>>(), It.IsAny<CancellationToken>()))
@@ -72,7 +74,7 @@ public class InstallPlanServiceBundleConversionTest
         var service = new InstallPlanService(fs, cacheService.Object, new MockEnvironmentProvider(),
             assemblyService.Object, new Mock<IModuleDefinitionService>().Object, zipFileService.Object, diskSpace.Object, patchDownloadService.Object, configService.Object,
             Mock.Of<IInstallationStateService>(), conversion.Object, lockService, bootConfig: bootConfig);
-        return (service, cacheService, conversion, calls, fs);
+        return (service, snapshot, conversion, calls, fs);
     }
 
     // A patch that applies and changes nothing, so a plan gets past its patch to the bundle conversion.
@@ -188,7 +190,7 @@ public class InstallPlanServiceBundleConversionTest
         var (service, cache, _, _, fs) = MakeService(entry: entry);
         var bootPath = fs.Path.Combine(InstallDir, "KSP2_x64_Data", "boot.config");
         fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(bootPath)!);
-        cache.Setup(item => item.RecursivelyRestoreCache(InstallDir, !uninstall))
+        cache.Setup(item => item.Restore(!uninstall))
             .Callback(() => fs.File.WriteAllText(bootPath, stock));
         var plan = new InstallPlan();
         if (uninstall)

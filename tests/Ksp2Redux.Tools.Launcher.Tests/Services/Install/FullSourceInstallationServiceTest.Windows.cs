@@ -20,11 +20,11 @@ public partial class FullSourceInstallationServiceTest
             fs.Directory.Delete(root, recursive: true);
     }
 
-    private Fixture NativeFixture()
+    private Fixture NativeFixture(bool legacyGame = false)
     {
         var fs = new RealFileSystem();
         _temporaryWindowsRoot = fs.Path.Combine(fs.Path.GetTempPath(), $"coordinator-{Guid.NewGuid():N}");
-        return Create(fs, _temporaryWindowsRoot);
+        return Create(fs, _temporaryWindowsRoot, legacyGame: legacyGame);
     }
 
     /// <summary>

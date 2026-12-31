@@ -271,16 +271,48 @@ public class Ksp2Patch : IDisposable
         return new Ksp2Patch(fileSystem, zipFileService.OpenRead(path));
     }
 
+    private IEnumerable<PatchOperation> ApplicableOperations()
+    {
+        var ignored = FileInformation.IgnoreFiles(_fileSystem);
+        return _manifest.Operations.Where(op => !ignored.Contains(NormalizeEntryPath(op.FileName)));
+    }
+
+    // The legacy installer protects loose files before any parallel writes or subtree removals.
+    internal IEnumerable<(string Relative, PatchOperation.PatchAction Action, byte[]? Original)> ReplacementPaths(string targetDirectory)
+    {
+        foreach (var operation in ApplicableOperations())
+        {
+            string full = ResolveContainedPath(targetDirectory, NormalizeEntryPath(operation.FileName));
+            string relative = _fileSystem.Path.GetRelativePath(targetDirectory, full);
+            yield return (relative, operation.Action, operation.OriginalHash);
+            if (operation.Action != PatchOperation.PatchAction.Remove)
+                yield return (SwapPath(relative), PatchOperation.PatchAction.Add, null);
+        }
+    }
+
+    private static string SwapPath(string target) => $"{target}.newtemp";
+
     public Task AsyncApply(IEnvironmentProvider environmentProvider, string targetDirectory,
         Action<string>? log = null, Action<string>? error = null) =>
         AsyncApply(environmentProvider, targetDirectory, log, error, logFiles: true);
 
-    public async Task AsyncApply(
+    public Task AsyncApply(
         IEnvironmentProvider environmentProvider,
         string targetDirectory,
         Action<string>? log,
         Action<string>? error,
         bool logFiles
+    ) => AsyncApply(environmentProvider, targetDirectory, log, error, logFiles, null);
+
+    internal async Task AsyncApply(
+        IEnvironmentProvider environmentProvider,
+        string targetDirectory,
+        Action<string>? log,
+        Action<string>? error,
+        bool logFiles,
+        Action<string, byte[]>? written,
+        Action? prepare = null,
+        Action<IReadOnlyList<string>>? removed = null
     )
     {
         if (!_fileSystem.Directory.Exists(targetDirectory))
@@ -297,8 +329,7 @@ public class Ksp2Patch : IDisposable
 
         try
         {
-            var ignored = FileInformation.IgnoreFiles(_fileSystem);
-            var operations = _manifest.Operations.Where(op => !ignored.Contains(NormalizeEntryPath(op.FileName))).ToArray();
+            var operations = ApplicableOperations().ToArray();
             var entries = operations
                 .Where(op => op.Action is PatchOperation.PatchAction.Patch or PatchOperation.PatchAction.Add)
                 .Select(op => op.Action == PatchOperation.PatchAction.Patch ? $"{op.FileName}.bsdiff" : op.FileName)
@@ -318,15 +349,49 @@ public class Ksp2Patch : IDisposable
                 }
             }
 
-            // 2. Patch in parallel
+            // A damaged patch must fail extraction before the launcher displaces any files.
+            prepare?.Invoke();
+
+            // A diff can replace a file with a directory, or the reverse. Finish
+            // removals before starting writes under any of the same names.
+            using var applying = new FileWorkProgress(InstallProgressMessages.ApplyingPatches, operations.Length,
+                new InstallProgressMessage(""));
+            List<string>? completed = removed is null ? null : [];
+            try
+            {
+                foreach (var operation in operations)
+                {
+                    if (operation.Action != PatchOperation.PatchAction.Remove)
+                        continue;
+                    using var item = applying.BeginFile();
+                    string name = NormalizeEntryPath(operation.FileName);
+                    string path = ResolveContainedPath(targetDirectory, name);
+                    detail?.Invoke($"Deleting {name}");
+                    if (_fileSystem.Directory.Exists(path))
+                        _fileSystem.Directory.Delete(path, true);
+                    else if (_fileSystem.File.Exists(path))
+                        _fileSystem.File.Delete(path);
+                    completed?.Add(_fileSystem.Path.GetRelativePath(targetDirectory, path));
+                    item.Complete();
+                }
+            }
+            finally
+            {
+                // Keep ownership of locked files for rollback. Retire completed removals
+                // before a new child can reuse one of their paths.
+                if (completed is { Count: > 0 })
+                    removed!(completed);
+            }
+
+            // Apply the remaining independent writes in parallel.
             int maxConcurrency = Math.Max(environmentProvider.ProcessorCount, 2);
             using var semaphore = new SemaphoreSlim(maxConcurrency);
             var tasks = new List<Task>();
 
-            using var applying = new FileWorkProgress(InstallProgressMessages.ApplyingPatches, operations.Length,
-                new InstallProgressMessage(""));
             foreach (PatchOperation operation in operations)
             {
+                if (operation.Action == PatchOperation.PatchAction.Remove)
+                    continue;
                 await semaphore.WaitAsync();
 
                 tasks.Add(Task.Run(async () =>
@@ -341,7 +406,7 @@ public class Ksp2Patch : IDisposable
                         // attempt at this same plan got partway through before failing elsewhere, this
                         // file may already be sitting in its correct final state. Retrying the whole
                         // plan shouldn't mean redownloading/reapplying files that are already done.
-                        if (operation.Action is PatchOperation.PatchAction.Patch or PatchOperation.PatchAction.Add &&
+                        if (operation.Action == PatchOperation.PatchAction.Add &&
                             operation.FinalHash is not null && _fileSystem.File.Exists(targetPath))
                         {
                             await using FileSystemStream existingFile = _fileSystem.File.OpenRead(targetPath);
@@ -355,7 +420,6 @@ public class Ksp2Patch : IDisposable
 
                         if (operation.Action == PatchOperation.PatchAction.Patch)
                         {
-                            detail?.Invoke($"Applying binary patch to {trueName}");
                             IDirectoryInfo? parent = _fileSystem.FileInfo.New(targetPath).Directory;
                             _fileSystem.Directory.CreateDirectory(parent!.FullName);
                             if (!_fileSystem.File.Exists(targetPath))
@@ -368,7 +432,7 @@ public class Ksp2Patch : IDisposable
                             // before ever touching the real target file, instead of truncating the
                             // target up front - a crash or disk-full mid-write must never leave the
                             // live game file half-written.
-                            string swapPath = $"{targetPath}.newtemp";
+                            string? swapPath = null;
                             try
                             {
                                 FileSystemStream? opened = null;
@@ -380,13 +444,24 @@ public class Ksp2Patch : IDisposable
                                 // below replaces it, which Windows refuses while a handle is open.
                                 await using (FileSystemStream originalFile = opened!)
                                 {
-                                    if (!await ValidateFileHashAsync(originalFile, operation.OriginalHash!))
+                                    // Check for a completed retry and verify the input in one pass.
+                                    byte[] hash = await SHA256.HashDataAsync(originalFile);
+                                    if (hash.AsSpan().SequenceEqual(operation.FinalHash))
+                                    {
+                                        detail?.Invoke($"{trueName} already matches the expected result, skipping.");
+                                        item.Complete();
+                                        return;
+                                    }
+                                    if (!hash.AsSpan().SequenceEqual(operation.OriginalHash))
                                     {
                                         throw new InvalidDataException(
                                             $"File {originalFile.Name} does not match expected hash {FormatHash(operation.OriginalHash!)}. Cannot apply patch! Check that the Redux patch you are applying is for the version of the game (Steam, portable zip, or Epic) you are patching."
                                         );
                                     }
 
+                                    originalFile.Position = 0;
+                                    detail?.Invoke($"Applying binary patch to {trueName}");
+                                    swapPath = SwapPath(targetPath);
                                     await using (FileSystemStream swapFile = _fileSystem.File.Open(
                                                      swapPath, FileMode.Create, FileAccess.ReadWrite))
                                     {
@@ -420,21 +495,8 @@ public class Ksp2Patch : IDisposable
                             }
                             finally
                             {
-                                try { if (_fileSystem.File.Exists(swapPath)) _fileSystem.File.Delete(swapPath); }
+                                try { if (swapPath != null && _fileSystem.File.Exists(swapPath)) _fileSystem.File.Delete(swapPath); }
                                 catch { /* best-effort cleanup */ }
-                            }
-                        }
-                        else if (operation.Action == PatchOperation.PatchAction.Remove)
-                        {
-                            detail?.Invoke($"Deleting {trueName}");
-
-                            if (_fileSystem.Directory.Exists(targetPath))
-                            {
-                                _fileSystem.Directory.Delete(targetPath, true);
-                            }
-                            else if (_fileSystem.File.Exists(targetPath))
-                            {
-                                _fileSystem.File.Delete(targetPath);
                             }
                         }
                         else // Add
@@ -448,7 +510,7 @@ public class Ksp2Patch : IDisposable
                             // extracted file already sits complete in tempPatchDir, but that may be on
                             // a different volume, so copy it in next to the target first to make the
                             // final swap a same-volume rename rather than a cross-volume copy.
-                            string swapPath = $"{targetPath}.newtemp";
+                            string swapPath = SwapPath(targetPath);
                             try
                             {
                                 string patchPath = _fileSystem.Path.Combine(tempPatchDir, trueName);
@@ -476,6 +538,9 @@ public class Ksp2Patch : IDisposable
                                 catch { /* best-effort cleanup */ }
                             }
                         }
+                        // Report only verified swaps, including those completed before another
+                        // parallel operation failed. A file skipped on retry was not written.
+                        written?.Invoke(_fileSystem.Path.GetRelativePath(targetDirectory, targetPath), operation.FinalHash!);
                         item.Complete();
                     }
                     finally

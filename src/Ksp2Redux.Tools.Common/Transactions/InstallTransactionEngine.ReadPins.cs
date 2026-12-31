@@ -116,7 +116,7 @@ public partial class InstallTransactionEngine
     }
 
     internal bool VerifyAndHold(ReadPins pins, string path, StockBaselineFile file, StablePathListings? listings,
-        CancellationToken ct, bool allowMismatch = false, bool directPublication = false)
+        CancellationToken ct, bool allowMismatch = false, bool directPublication = false, FileWorkProgress.WorkItem item = default)
     {
         if (directPublication)
             DiskPath(path);
@@ -146,7 +146,7 @@ public partial class InstallTransactionEngine
             try
             {
                 if (!verified || !IsNativeWindows || !CanReadWindowsRange(handle, file.Length))
-                    VerifyStream(input, null, file, ct);
+                    VerifyStream(item.TrackFile(input, file.Length), null, file, ct);
             }
             catch (InvalidDataException) when (allowMismatch)
             {

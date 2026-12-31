@@ -4,7 +4,9 @@ using System.Security.Cryptography;
 using System.Text;
 using BsDiff;
 using Ksp2Redux.Tools.Common.Patching;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Wrappers;
+using Ksp2Redux.Tools.Launcher.Services.Install;
 using Moq;
 using Testably.Abstractions.Testing;
 
@@ -52,6 +54,27 @@ public class Ksp2PatchBinaryPatchTest
         archive.Setup(a => a.GetEntry($"{FileName}.bsdiff")).Returns(diffEntry.Object);
 
         return (new Ksp2Patch(fs, archive.Object), fs);
+    }
+
+    [Test]
+    public async Task AsyncApply_VerifiesAnIndexedBinaryInputOnceAndSkipsTheCompletedRetry()
+    {
+        var (patch, fs) = MakePatch();
+        string path = fs.Path.Combine(InstallDir, FileName);
+        fs.File.WriteAllBytes(path, Original);
+        var recovery = new CacheService.LegacyPatchRecovery(fs, InstallDir, _ => { }, null);
+        recovery.RecordWrite(FileName, SHA256.HashData(Original));
+        recovery.Prepare(patch, Mock.Of<IZipFileService>());
+        Assert.That(fs.Statistics.FileStream[path].Methods.Any(call => call.Name is "Read" or "ReadAsync"), Is.False);
+
+        await patch.AsyncApply(new MockEnvironmentProvider(), InstallDir);
+        Assert.That(fs.Statistics.File.Methods.Count(call => call.Name == nameof(IFile.OpenRead)), Is.EqualTo(1));
+        Assert.That(fs.File.ReadAllBytes(path), Is.EqualTo(Patched));
+
+        fs.File.WriteAllText(path + ".newtemp", "unrelated");
+        await patch.AsyncApply(new MockEnvironmentProvider(), InstallDir);
+        Assert.That(fs.File.ReadAllText(path + ".newtemp"), Is.EqualTo("unrelated"));
+        Assert.That(fs.File.ReadAllBytes(path), Is.EqualTo(Patched));
     }
 
     [Test]

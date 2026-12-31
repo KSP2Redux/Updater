@@ -27,7 +27,7 @@ public partial class FullSourceInstallationServiceTest
 
     [Test, Platform("Win")]
     public Task NativeStockHandoff_ReleasesStockAndAllowsFreshInstallAsync() =>
-        VerifyStockHandoffAndReinstallAsync(NativeFixture(), useFullSourceCli: false);
+        VerifyStockHandoffAndReinstallAsync(NativeFixture(legacyGame: true), useFullSourceCli: false);
 
     private static async Task VerifyStockHandoffAndReinstallAsync(Fixture fixture, bool useFullSourceCli)
     {
@@ -1268,6 +1268,65 @@ public partial class FullSourceInstallationServiceTest
         Preserved(fixture);
     }
 
+    [TestCase(false, false, false)]
+    [TestCase(true, false, false)]
+    [TestCase(false, true, false)]
+    [TestCase(true, true, false)]
+    [TestCase(false, false, true)]
+    [TestCase(true, true, true)]
+    public async Task StockHandoff_RetryChecksRestoredBytesBeforeAndAfterDownloading(bool moved, bool damageArchive,
+        bool duringDownload)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        var interrupted = fixture.Service((operation, after) =>
+        {
+            if (operation == "release-stock-backup" && after == moved)
+                throw new IOException("Interrupted while releasing the original backup.");
+        });
+        await Assert.ThrowsAsync<IOException>(() =>
+            interrupted.UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install));
+        var fs = fixture.Fs;
+        string archive = moved ? fs.Directory.EnumerateFiles(fixture.Root, "*-released-stock.zip", SearchOption.AllDirectories).Single()
+            : fixture.Archive;
+        string path = damageArchive ? archive : fixture.Entry.ExePath;
+        byte[] changed = fs.File.ReadAllBytes(path);
+        changed[^1] ^= 1;
+        if (!duringDownload)
+            fs.File.WriteAllBytes(path, changed);
+
+        bool downloaded = false;
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Service().UninstallToStockWithMessagesAsync(
+            fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install,
+            _ => throw new AssertionException("Patching started with damaged recovery data."), () =>
+            {
+                downloaded = true;
+                if (duringDownload)
+                    fs.File.WriteAllBytes(path, changed);
+                return Task.CompletedTask;
+            }));
+        Assert.That(downloaded, Is.EqualTo(duringDownload));
+        Assert.That(FullSourceInstallationService.HasRecoveryGuidance(error!), Is.True);
+        Assert.That(fs.File.ReadAllBytes(path), Is.EqualTo(changed));
+        Assert.That(fs.File.Exists(fixture.Head), Is.True);
+
+        changed[^1] ^= 1;
+        fs.File.WriteAllBytes(path, changed);
+        var retry = new List<string>();
+        await fixture.Service().UninstallToStockWithMessagesAsync(fixture.Entry.Id, _ => { }, CancellationToken.None,
+            fixture.Install, _ =>
+            {
+                retry.Add("patch");
+                return Task.CompletedTask;
+            }, () =>
+            {
+                retry.Add("download");
+                return Task.CompletedTask;
+            });
+        Assert.That(retry, Is.EqualTo(new[] { "download", "patch" }));
+        Assert.That(fs.File.Exists(fixture.Head), Is.False);
+    }
+
     [Test]
     public async Task Recover_InterruptedAfterMovingBackup_BlocksLegacyAndResumesFromVerifiedStock()
     {
@@ -1297,6 +1356,8 @@ public partial class FullSourceInstallationServiceTest
 
         var restarted = fixture.Service();
         var state = new InstallationStateService(fixture.Fs, new ZipFileService(fixture.Fs), restarted);
+        Assert.That(restarted.DescribeStockBackup(fixture.Entry.Id), Is.EqualTo("pending recovery"),
+            "The archive moved before the interruption. Reporting it missing would send the user looking for a replacement.");
         Assert.Throws<IOException>(() => state.EnsureLegacyMutationAllowed(fixture.Install));
         using (state.AcquireLaunchLease(fixture.Install)) { }
         Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
@@ -1383,6 +1444,49 @@ public partial class FullSourceInstallationServiceTest
             Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, releaseFile)), Is.False);
         }
         Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, userFile)), Is.EqualTo(USER_BYTES));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task BackupProgress_OnlyFinishesWhenTheChecksumMatches(bool damaged)
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        if (damaged)
+        {
+            byte[] bytes = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+            bytes[^1] ^= 1;
+            fixture.Fs.File.WriteAllBytes(fixture.Archive, bytes);
+        }
+
+        var samples = new List<InstallPhaseProgress>();
+        using var clock = new InstallProgressClock(_ => { }, samples.Add, new InstallProgressClockTest.ManualTime());
+        using var context = clock.Enter();
+        var status = fixture.Service().Reconcile(fixture.Entry.Id);
+        Assert.That(status!.ArchiveFailure is not null, Is.EqualTo(damaged));
+        var checks = samples.Where(sample => sample.Caption.StartsWith("Verifying the original game backup", StringComparison.Ordinal));
+        Assert.That(checks.Any(sample => sample.Completed == 0), Is.True);
+        Assert.That(checks.Any(sample => sample.Completed == sample.Total), Is.EqualTo(!damaged));
+    }
+
+    [Test]
+    public async Task Diagnostics_DistinguishAnInactiveArchiveFromTheCurrentStockBackup()
+    {
+        Fixture fixture = Create();
+        await Apply(fixture);
+        await fixture.Service().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+        string archive = fixture.Fs.Directory.EnumerateFiles(fixture.Root, "*-released-stock.zip", SearchOption.AllDirectories).Single();
+        fixture.Entry.KeepStockBackup = false;
+        await Apply(fixture);
+
+        var service = fixture.Service();
+        var before = LiveUseSnapshot(fixture);
+        Assert.That(service.DescribeStockBackup(fixture.Entry.Id),
+            Is.EqualTo("not kept for this install (separate archive found, contents unchecked)"));
+        Assert.That(LiveUseSnapshot(fixture), Is.EquivalentTo(before));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        fixture.Fs.File.Move(archive, archive + ".parked");
+        Assert.That(service.DescribeStockBackup(fixture.Entry.Id), Is.EqualTo("not kept"));
     }
 
     [Test]

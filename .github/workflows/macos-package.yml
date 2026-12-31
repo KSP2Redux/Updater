@@ -1,6 +1,6 @@
 # Packs and checks the macOS download, so nobody needs a Mac to publish a preview. The release workflow only builds for a
 # new version on main, so previews start this one by hand and attach its artifact to their pre-release:
-#   gh workflow run macos-package.yml --ref main -f version=0.6.5.4
+#   gh workflow run macos-package.yml --ref main -f version=0.6.5.4-preview.9
 # GitHub sometimes has no free macOS runner and cancels the job after 15 minutes. Rerun the failed jobs when that happens.
 name: macOS package
 
@@ -8,7 +8,7 @@ on:
     workflow_dispatch:
         inputs:
             version:
-                description: "Version to build as, such as 0.6.5.4. Leave empty to use Directory.Build.props."
+                description: "Version to build as, such as 0.6.5.4-preview.9. Leave empty to use Directory.Build.props."
                 type: string
     pull_request:
         paths:
@@ -56,8 +56,8 @@ jobs:
                 env:
                     VERSION: ${{ inputs.version }}
                 run: |
-                    if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
-                        echo "::error::The version must be four numbers, such as 0.6.5.4."
+                    if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){3}(-preview\.[1-9][0-9]*)?$ ]]; then
+                        echo "::error::Use four numbers and an optional preview suffix, such as 0.6.5.4-preview.9."
                         exit 1
                     fi
                     perl -pi -e 's|<Version>[^<]+</Version>|<Version>$ENV{VERSION}</Version>|' Directory.Build.props
@@ -86,7 +86,8 @@ jobs:
 
                     app="$image/KSP2 Redux.app"
                     plutil -lint "$app/Contents/Info.plist"
-                    expect "App version" "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" "$version"
+                    expect "App version" "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" "${version%%-*}"
+                    expect "Bundle version" "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" "${version%%-*}"
                     test -x "$app/Contents/MacOS/Ksp2Redux.Tools.Launcher"
                     codesign --verify --deep "$app"
                     codesign --verify redux-cli-macos-arm64

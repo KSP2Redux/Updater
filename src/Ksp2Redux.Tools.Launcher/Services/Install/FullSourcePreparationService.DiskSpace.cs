@@ -1,9 +1,13 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Testably.Abstractions;
 
@@ -50,10 +54,11 @@ public partial class FullSourcePreparationService
         ? new StockArchive(_fs, _zip, compressEntries: true).EstimateCreationSpace(stock)
         : _archive.EstimateCreationSpace(stock);
 
-    // Before legacy restore we cannot know which stock contract will verify. Check the minimum
-    // viable route now, then check the exact transaction after stock admission.
-    private void CheckLegacyUpgradeSpace(Guid id, FullSourceReleaseDescriptor descriptor, StockBaselineManifest? prepatch,
-        ReleaseRecipeManifest recipe, long restoreGrowth, long legacyZipBytes, long rollbackBytes, bool cached, Action<LogMessage> log, CancellationToken ct)
+    // Legacy restore checks the minimum viable route before changing any files. A fresh install
+    // can show a cold-cache estimate using only the release descriptor, before fetching its recipe.
+    private InstallPlan.OmniConversion EstimateConversionSpace(Guid id, FullSourceReleaseDescriptor descriptor,
+        StockBaselineManifest? prepatch, CancellationToken ct, ReleaseRecipeManifest? recipe = null,
+        long restoreGrowth = 0, long legacyZipBytes = 0, long rollbackBytes = 0, bool cached = false)
     {
         var entry = Entry(id);
         string install = InstallRoot(entry);
@@ -62,28 +67,93 @@ public partial class FullSourcePreparationService
         CreateDirectory(stages);
         var baselines = descriptor.Baselines.Select(source => StockBaselineManifest.FromJson(source.Manifest)).ToArray();
         var target = StockBaselineManifest.FromJson(descriptor.TargetManifest);
-        long archive = entry.KeepStockBackup && !HasReleasedBackup(storage) ? baselines.Min(EstimateArchiveSpace) : 0;
+        // A profile can move while its old archive stays beside the previous game.
+        // Count a backup until we can match its root and stock contract.
+        long archive = entry.KeepStockBackup
+            ? EstimateBackupGrowth(install, storage, baselines, legacyZipBytes > 0, ct) : 0;
         long transaction = baselines.Min(source => EstimateTransaction(install, storage, source, target, source));
         long packs = prepatch is null ? baselines.Min(RequiredPackBytes) : RequiredPackBytes(prepatch);
         long working = prepatch is null || cached ? 0
             : prepatch.HasUnixMetadata ? prepatch.TotalBytes : PrepatchWorkingBytes(descriptor, prepatch, baselines);
         bool shared = SameVolume(stages, install);
         bool stageOnGameDrive = !shared && StageDirectory(stages, id) != stages;
+        long cacheBytes = 0;
         if (!shared)
         {
             long cachedStage = stageOnGameDrive ? 0 : target.TotalBytes;
-            DiskSpaceService.Check(_space, stages, checked(working + cachedStage + packs + PREPARATION_RESERVE_BYTES),
-                "Install.Disk.Download", log);
+            cacheBytes = checked(working + cachedStage + packs + PREPARATION_RESERVE_BYTES);
         }
         // Extraction can reclaim the overlay immediately, but the ZIP remains until extraction succeeds.
         long peak = shared ? checked(working + EstimateSharedPeak(stages, install, target.TotalBytes, archive, packs, transaction))
             : EstimateGamePeak(target.TotalBytes, archive, transaction, stageOnGameDrive);
         long afterRestore = checked(restoreGrowth - legacyZipBytes + peak);
         long required = checked(rollbackBytes + Math.Max(0, Math.Max(restoreGrowth, afterRestore)));
-        DiskSpaceService.Check(_space, install, required, "Install.Disk.Install", log);
+        return new InstallPlan.OmniConversion(required, cacheBytes, entry.KeepStockBackup);
 
-        long RequiredPackBytes(StockBaselineManifest source) => EstimatePackCacheGrowth(
-            ReleaseRecipePipeline.GetRequiredPackIndices(recipe, source).Select(index => recipe.Packs[index]), ct);
+        long RequiredPackBytes(StockBaselineManifest source) => recipe is null ? descriptor.DownloadBytes
+            : EstimatePackCacheGrowth(ReleaseRecipePipeline.GetRequiredPackIndices(recipe, source).Select(index => recipe.Packs[index]), ct);
+    }
+
+    private long EstimateBackupGrowth(string install, string storage, StockBaselineManifest[] baselines, bool legacy, CancellationToken ct)
+    {
+        bool unix = _os.IsNativeUnix();
+        var portable = unix && baselines.Any(source => !source.HasUnixMetadata)
+            ? RetainedPortableBaselines(install, storage, ct) : null;
+        var missing = baselines.Where(source => portable != null && !source.HasUnixMetadata
+            ? !portable.Contains(Digest(source.ToJson())) : !HasMatchingBackup(install, storage, source)).ToArray();
+        if (missing.Length == 0)
+            return 0;
+        long maximum = missing.Max(EstimateArchiveSpace);
+        if (!legacy || missing.Length == baselines.Length)
+            return maximum;
+
+        // A multi-store recipe may list several original games. An exact
+        // match on the backed-up executable can rule out the other stores
+        // before the overlay is removed. Ambiguous cases keep the allowance.
+        using var backup = _fs.File.OpenRead(At(install, "uninstall.zip"));
+        using var zip = _zip.NewArchive(backup, ZipArchiveMode.Read, false);
+        var exe = zip.Entries.FirstOrDefault(file =>
+            file.FullName.Equals(Ksp2Install.KSP2_EXE_NAME, StringComparison.OrdinalIgnoreCase));
+        if (exe is null || !baselines.Any(source => source.Files.Any(file =>
+                file.Path == Ksp2Install.KSP2_EXE_NAME && file.Length == exe.Length)))
+            return maximum;
+        using var input = exe.Open();
+        string hash = Convert.ToHexString(SHA256.HashData(input));
+        bool Matches(StockBaselineManifest source) => source.Files.Any(file =>
+            file.Path == Ksp2Install.KSP2_EXE_NAME && file.Length == exe.Length && file.Sha256 == hash);
+        return baselines.Any(Matches) && !missing.Any(Matches) ? 0 : maximum;
+    }
+
+    // A portable release omits the permissions recorded in a local Unix backup.
+    // Match the complete archive name first, then compare its portable contract.
+    // HasReusableBackup checks actual restored modes again before staging.
+    private HashSet<string> RetainedPortableBaselines(string install, string storage, CancellationToken ct)
+    {
+        var retained = new HashSet<string>(StringComparer.Ordinal);
+        if (!_fs.Directory.Exists(storage))
+            return retained;
+        _paths.ValidateControlledPath(storage);
+        foreach (string path in _fs.Directory.EnumerateFiles(storage, "*-released-stock.zip"))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (_archive.ReadEmbeddedManifest(path, ct) is not { } bytes)
+                    continue;
+                string name = FullSourceInstallationService.ReleasedStockArchiveName(install, bytes, windows: false);
+                if (_fs.Path.GetFileName(path) != name)
+                    continue;
+                var stored = StockBaselineManifest.FromJson(bytes);
+                if (stored.HasUnixMetadata && stored.ToJson().AsSpan().SequenceEqual(bytes))
+                    retained.Add(Digest(stored.WithoutUnixPermissions().ToJson()));
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                JsonException or ArgumentException or KeyNotFoundException or FormatException or InvalidOperationException or OverflowException)
+            {
+                // An unreadable or unrelated archive cannot lower the required free space.
+            }
+        }
+        return retained;
     }
 
     private bool SameVolume(string stages, string install) => _fs is RealFileSystem && _os.IsNativeUnix()
@@ -118,7 +188,8 @@ public partial class FullSourcePreparationService
     private static long EstimateGamePeak(long staged, long archive, long transaction, bool stageOnGameDrive) =>
         checked(staged + Math.Max(archive + transaction, stageOnGameDrive ? PREPARATION_RESERVE_BYTES : 0));
 
-    private bool CheckPreparationSpace(string cacheStages, string stages, StockBaselineManifest staged, StockBaselineManifest target,
+    private bool CheckPreparationSpace(
+        string cacheStages, string stages, StockBaselineManifest staged, StockBaselineManifest target,
         long cacheGrowth, FullSourceStockPreparation? stock, ManagedInstallBudget? installed,
         Action<LogMessage>? log, CancellationToken ct)
     {
@@ -159,26 +230,26 @@ public partial class FullSourcePreparationService
         {
             long peak = EstimateSharedPeak(stages, install, staged.TotalBytes, archive, cacheGrowth, transaction);
             DiskSpaceService.Check(_space, stages, peak, "Install.Disk.Install", log);
+            return createArchive;
         }
-        else
-        {
-            DiskSpaceService.Check(_space, cacheStages, preparation, "Install.Disk.Download", log);
-            DiskSpaceService.Check(_space, install, EstimateGamePeak(staged.TotalBytes, archive, transaction, stages != cacheStages),
-                "Install.Disk.Install", log);
-        }
+        long gamePeak = EstimateGamePeak(staged.TotalBytes, archive, transaction, stages != cacheStages);
+        DiskSpaceService.Check(_space, cacheStages, preparation, "Install.Disk.Download", log);
+        DiskSpaceService.Check(_space, install, gamePeak, "Install.Disk.Install", log);
         return createArchive;
     }
 
-    private bool HasReleasedBackup(string storage) =>
-        _fs.Directory.Exists(storage) && _fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Any();
-
     private bool HasReusableBackup(string install, string storage, FullSourceStockPreparation stock, CancellationToken ct)
     {
-        if (!HasReleasedBackup(storage))
+        if (!_fs.Directory.Exists(storage) || !_fs.Directory.EnumerateFiles(storage, "*-released-stock.zip").Any())
             return false;
         var contract = _os.IsNativeUnix()
             ? FullSourceInstallationService.ObserveLinuxStockPermissions(_fs, _paths, stock.Stock, stock.SourceRoot, ct)
             : stock.Stock;
+        return HasMatchingBackup(install, storage, contract);
+    }
+
+    private bool HasMatchingBackup(string install, string storage, StockBaselineManifest contract)
+    {
         string file = FullSourceInstallationService.ReleasedStockArchiveName(install, contract.ToJson(), _os.IsWindows());
         return _fs.File.Exists(At(storage, file));
     }

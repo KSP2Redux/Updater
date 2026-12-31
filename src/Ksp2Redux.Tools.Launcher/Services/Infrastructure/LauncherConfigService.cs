@@ -74,8 +74,9 @@ public class LauncherConfigService : ILauncherConfigService
         {
             Config = config;
             Config.StoragePath = configFilePath;
+            bool didMigrate = RepairNullEntries();
             _log.Info($"Launcher config loaded. Installs={Config.Ksp2Installs.Count}, Feeds={Config.Feeds.Count}, ActiveInstall={Config.ActiveKsp2InstallId}");
-            bool didMigrate = MigrateLegacySingleInstall();
+            didMigrate |= MigrateLegacySingleInstall();
             if (operatingSystem.IsLinux())
                 didMigrate |= MigrateLinuxSteamAliases(storageDir);
             didMigrate |= MigratePublicFeeds();
@@ -88,12 +89,32 @@ public class LauncherConfigService : ILauncherConfigService
         }
     }
 
-    private void BackUpUnreadableConfig(IFileSystem fileSystem, string configFilePath)
+    private bool RepairNullEntries()
+    {
+        // JSON null bypasses the property initializers. An explicitly empty feed list is valid.
+        bool repaired = Config.Ksp2Installs is null || Config.Feeds is null;
+        Config.Ksp2Installs ??= [];
+        Config.Feeds ??= new LauncherConfig().Feeds;
+        repaired |= Config.Ksp2Installs.RemoveAll(entry => entry is null) != 0;
+        repaired |= Config.Feeds.RemoveAll(feed => feed is null) != 0;
+        if (!repaired)
+            return false;
+
+        if (Config.Ksp2Installs.Count == 0)
+            Config.ActiveKsp2InstallId = null;
+        _log.Warn("Recovered null install or feed entries in the launcher config.");
+        BackUpUnreadableConfig(_fileSystem, Config.StoragePath, overwrite: false);
+        return true;
+    }
+
+    private void BackUpUnreadableConfig(IFileSystem fileSystem, string configFilePath, bool overwrite = true)
     {
         var backup = $"{configFilePath}.bak";
         try
         {
-            fileSystem.File.Copy(configFilePath, backup, overwrite: true);
+            if (!overwrite && fileSystem.File.Exists(backup))
+                return;
+            fileSystem.File.Copy(configFilePath, backup, overwrite);
             _log.Warn($"Kept a copy of the unreadable launcher config at {backup}");
         }
         catch (Exception ex)

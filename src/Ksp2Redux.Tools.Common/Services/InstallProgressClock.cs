@@ -50,6 +50,8 @@ public sealed class InstallProgressClock : IDisposable
     /// <summary>Gets the clock for the current install work, if any.</summary>
     public static InstallProgressClock? Current => Active.Value;
 
+    internal bool HasProgressDisplay => _progress is not null;
+
     /// <summary>Make this clock visible to callers and concurrent workers in this execution context.</summary>
     /// <returns>A scope restoring the previous clock.</returns>
     public IDisposable Enter()

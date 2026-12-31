@@ -680,26 +680,32 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         return await UninstallLockedAsync(entry, message => log(message.English), ct);
     }
 
-    private async Task<FullSourceInstallationStatus> UninstallLockedAsync(Ksp2InstallEntry entry, Action<LogMessage> log, CancellationToken ct)
+    private async Task<FullSourceInstallationStatus> UninstallLockedAsync(Ksp2InstallEntry entry, Action<LogMessage> log,
+        CancellationToken ct, Func<Task>? beforeRestore = null)
     {
         EnsureMutationAllowed(entry);
-        FullSourceInstallationStatus status = ReconcileLocked(entry)
+        FullSourceInstallationStatus status = ReconcileLocked(entry, ct)
             ?? throw new InvalidDataException("The installation has no full-source catalog.");
         Catalog catalog = ReadCatalog(entry)!;
         bool hasBackup = Exists(_fs.Path.Combine(Root(entry), "uninstall.zip"));
         if (hasBackup && status.ArchiveFailure is { } archiveFailure)
-            throw Loc.Message("Install.Backup.RestoreRequiresVerified").ToException(message => new IOException(message, archiveFailure));
+            throw Loc.Message("Install.Backup.RestoreRequiresVerified").ToException(message =>
+                new IOException(message, archiveFailure) { Data = { [RECOVERY_GUIDANCE] = true } });
+        if (hasBackup && catalog.Archive is null)
+            throw Loc.Message("Install.Backup.RestoreRequiresVerified").ToException(message =>
+                new InvalidDataException(message) { Data = { [RECOVERY_GUIDANCE] = true } });
         StockBaselineManifest current = Manifest(catalog.Ownership);
         StockBaselineManifest stock = Manifest(catalog.Stock);
         StockBaselineManifest? restored = catalog.Release is not null || !hasBackup
             ? TryVerifyRestoredStock(catalog, current, stock, ct)
             : null;
-        string? externalStock = null;
+        string? externalStock = restored is null && !hasBackup ? RequireStockFolder(entry, catalog, ct) : null;
+        // Reuse the source verification under this lease. A failed download must leave Omni installed.
+        if (beforeRestore is not null)
+            await beforeRestore();
         string[]? existingStockPaths = null;
         if (restored is null)
         {
-            if (!hasBackup)
-                externalStock = RequireStockFolder(entry, catalog, ct);
             // A missing older ZIP still belongs to the installed release. A failed restore
             // from a separate folder has its own archive-free rollback and private copy.
             if (CanRetirePayloads && (status.ArchiveFailure is null ||
@@ -713,8 +719,6 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             existingStockPaths = VerifyCollisions(catalog, current, stock, ct, restoringStock: true);
         }
         EnsureMutationAllowed(entry);
-        if (hasBackup && catalog.Archive is null)
-            throw new InvalidDataException("The live backup has no matching stock archive record.");
         var stockSettings = hasBackup ? ReadStockBootConfig(catalog.Archive!, stock, log, ct) : [];
         Operation operation = Begin(entry, catalog, restored ?? current, stock, null, log, repair: restored is not null,
             stockArchiveSource: restored is null && hasBackup && CanRetirePayloads,
@@ -901,7 +905,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 throw new IOException("An active transaction has no pending catalog authority. Evidence retained.");
             catalog = FinishBackupRemoval(entry, catalog);
             ProjectIdentity(entry, catalog);
-            return Status(catalog, ArchiveHealth(catalog));
+            return Status(catalog, ArchiveHealth(catalog, ct));
         }
         EnsureMutationAllowed(entry);
         Operation operation = ReadOperation(entry, catalog);
@@ -1102,7 +1106,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         });
     }
 
-    private Exception? ArchiveHealth(Catalog catalog)
+    private Exception? ArchiveHealth(Catalog catalog, CancellationToken ct = default)
     {
         if (catalog.Archive is not { } archive)
         {
@@ -1115,8 +1119,9 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         try
         {
             _engine.ValidateControlledPath(archive.Path);
-            StockBaselineFile actual = ObserveFile(archive.Path, archive.Path, CancellationToken.None);
-            if (actual.Length != archive.Length || actual.Sha256 != archive.Sha256)
+            bool matched = BackupMatches(archive with { UnixMode = null }, ct);
+            _lastArchiveChecks[catalog.InstallationId] = (archive, matched);
+            if (!matched)
                 throw new InvalidDataException("The immutable original stock archive bytes changed.");
             return null;
         }
@@ -1339,21 +1344,21 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             }
         }
         VisitManifestFiles(manifest, phase ?? new InstallProgressMessage("Verifying files on disk", "Install.Progress.VerifyDiskFiles"),
-            ct, VerifyFile);
+            ct, VerifyFile, showByteProgress: true);
 
-        void VerifyFile(int index, InstallTransactionEngine.StablePathListings? listings)
+        void VerifyFile(int index, InstallTransactionEngine.StablePathListings? listings, FileWorkProgress.WorkItem item)
         {
             StockBaselineFile file = manifest.Files[index];
             string path = At(root, file.Path);
             if (publicationPins?.Includes(path) == true)
             {
-                _engine.VerifyAndHold(publicationPins, path, file, listings, ct, directPublication: true);
+                _engine.VerifyAndHold(publicationPins, path, file, listings, ct, directPublication: true, item: item);
                 return;
             }
             StockBaselineFile actual;
             try
             {
-                actual = ObserveFile(path, file.Path, ct, file.UnixMode, listings);
+                actual = ObserveFile(path, file.Path, ct, file.UnixMode, listings, item);
             }
             catch (IOException cause) when (managedInstall && cause is (FileNotFoundException or DirectoryNotFoundException))
             {
@@ -1578,7 +1583,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private StockBaselineFile ObserveFile(string path, string relative, CancellationToken ct, int? expectedUnixMode = null,
-        InstallTransactionEngine.StablePathListings? listings = null)
+        InstallTransactionEngine.StablePathListings? listings = null, FileWorkProgress.WorkItem item = default)
     {
         if (listings is null)
             _engine.ValidateControlledPath(path);
@@ -1598,6 +1603,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 if (length > 130L * 1024 * 1024 * 1024)
                     throw new InvalidDataException("Observed bytes exceed the operation budget.");
                 hash.AppendData(buffer, 0, read);
+                item.ReportBytes(length);
             }
         }
         finally
@@ -1609,10 +1615,11 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     }
 
     private void VisitManifestFiles(StockBaselineManifest manifest, InstallProgressMessage phase, CancellationToken ct,
-        Action<int, InstallTransactionEngine.StablePathListings?> visit)
+        Action<int, InstallTransactionEngine.StablePathListings?, FileWorkProgress.WorkItem> visit, bool showByteProgress = false)
     {
         var listings = _fs is RealFileSystem ? new InstallTransactionEngine.StablePathListings() : null;
-        using var files = new FileWorkProgress(phase, manifest.Files.Count);
+        using var files = new FileWorkProgress(phase, manifest.Files.Count, showByteProgress ? manifest.TotalBytes : 0,
+            showByteProgress: showByteProgress);
         if (listings is null || manifest.Files.Count < 64)
         {
             for (int index = 0; index < manifest.Files.Count; index++)
@@ -1634,8 +1641,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         {
             ct.ThrowIfCancellationRequested();
             using var item = files.BeginFile();
-            visit(index, listings);
-            item.Complete();
+            visit(index, listings, item);
+            item.Complete(manifest.Files[index].Length);
         }
     }
 
@@ -1654,7 +1661,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
         var observed = new StockBaselineFile?[owned.Files.Count];
         VisitManifestFiles(owned, new InstallProgressMessage("Checking the existing installation", "Install.Progress.VerifyExistingInstallation"),
-            ct, (index, listings) =>
+            ct, (index, listings, _) =>
             {
                 StockBaselineFile file = owned.Files[index];
                 string path = At(root, file.Path);
