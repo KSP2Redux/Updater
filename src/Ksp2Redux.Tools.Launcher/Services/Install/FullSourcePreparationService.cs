@@ -263,12 +263,13 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     {
         plan.UpdateRoute = null;
         AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
+        // A rolled-back first conversion can leave a catalog with stock files
+        // and no published release. The player still needs the backup choice.
+        if (legacyRecipe is null && installedRelease is null && !plan.IsFullSourceRepair)
+            await ConfirmConversionAsync(plan, installationId, release.Descriptor, reportPreparation, ct);
         if (!hasCatalog)
         {
             plan.UpdateRoute = FullSourceUpdateRoute.Stock;
-            // A legacy install was already confirmed before removing the old overlay and its ZIP.
-            if (legacyRecipe is null)
-                await ConfirmConversionAsync(plan, installationId, release.Descriptor, reportPreparation, ct);
             return await PrepareInitialInstallAsync(release with { LegacyRecipe = legacyRecipe }, installationId, ct,
                 downloadProgress, reportPreparation, prepareBackup, preflight, ownStage, applyImmediately);
         }

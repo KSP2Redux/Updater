@@ -26,6 +26,43 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task FirstOmniInstallStillAsksAfterAnInterruptedConversionWasRolledBack(bool keep)
+    {
+        var fixture = Create();
+        var plan = await SelectedPlan(fixture);
+        var (initial, stock) = await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id,
+            false, null, CancellationToken.None, (_, _) => { }, _ => { });
+        using (initial.StageLease)
+        {
+            var interrupted = fixture.Coordinator((operation, after) =>
+            {
+                if (operation == "operation-ready:publish" && after)
+                    throw new IOException("Interrupted before applying the new files.");
+            });
+            await Assert.ThrowsAsync<IOException>(() => interrupted.ApplyAsync(fixture.Entry.Id, initial,
+                stock, false, _ => { }, CancellationToken.None));
+        }
+        var status = fixture.Coordinator().Reconcile(fixture.Entry.Id)!;
+        Assert.That(status.Release, Is.Null);
+        fixture.Entry.KeepStockBackup = keep;
+        var retry = await SelectedPlan(fixture);
+        int prompts = 0;
+        retry.ConfirmConversionAsync = estimate =>
+        {
+            Assert.That(estimate.KeepStockBackup, Is.EqualTo(keep));
+            prompts++;
+            return Task.FromResult(false);
+        };
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        await Assert.CatchAsync<OperationCanceledException>(() => service.ApplyToFolder(retry, fixture.Install,
+            _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+        Assert.That(prompts, Is.EqualTo(1));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+    }
+
     private static FeedInfo AddUnavailableFeed(Fixture fixture)
     {
         var unrelated = new FeedInfo { Repository = "https://github.com/fixture/unavailable", Filename = "stable.json" };
