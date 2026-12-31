@@ -165,7 +165,8 @@ public partial class CacheService
                 return;
             RejectLink(fs.FileInfo.New(archive));
             var names = new HashSet<string>(PathComparer(fs, root));
-            using (var zip = archives.OpenRead(archive))
+            using (var stream = fs.File.OpenRead(archive))
+            using (var zip = archives.NewArchive(stream, ZipArchiveMode.Read, false))
             {
                 foreach (var entry in zip.Entries)
                     names.Add(entry.FullName.Replace('/', fs.Path.DirectorySeparatorChar));

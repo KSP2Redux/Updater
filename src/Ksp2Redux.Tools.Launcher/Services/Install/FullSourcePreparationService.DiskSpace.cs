@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
@@ -67,8 +69,8 @@ public partial class FullSourcePreparationService
         // A profile can move while its old archive stays beside the previous game.
         // Count a backup until we can match its root and stock contract. Unix file
         // permissions are part of that contract and are only known after the scan.
-        long archive = entry.KeepStockBackup ? baselines.Max(source =>
-            !_os.IsNativeUnix() && HasMatchingBackup(install, storage, source) ? 0 : EstimateArchiveSpace(source)) : 0;
+        long archive = entry.KeepStockBackup
+            ? EstimateBackupGrowth(install, storage, baselines, legacyZipBytes > 0) : 0;
         long transaction = baselines.Min(source => EstimateTransaction(install, storage, source, target, source));
         long packs = prepatch is null ? baselines.Min(RequiredPackBytes) : RequiredPackBytes(prepatch);
         long working = prepatch is null || cached ? 0
@@ -90,6 +92,32 @@ public partial class FullSourcePreparationService
 
         long RequiredPackBytes(StockBaselineManifest source) => recipe is null ? descriptor.DownloadBytes
             : EstimatePackCacheGrowth(ReleaseRecipePipeline.GetRequiredPackIndices(recipe, source).Select(index => recipe.Packs[index]), ct);
+    }
+
+    private long EstimateBackupGrowth(string install, string storage, StockBaselineManifest[] baselines, bool legacy)
+    {
+        var missing = baselines.Where(source => _os.IsNativeUnix() || !HasMatchingBackup(install, storage, source)).ToArray();
+        if (missing.Length == 0)
+            return 0;
+        long maximum = missing.Max(EstimateArchiveSpace);
+        if (!legacy || missing.Length == baselines.Length)
+            return maximum;
+
+        // A multi-store recipe may list several original games. An exact
+        // match on the backed-up executable can rule out the other stores
+        // before the overlay is removed. Ambiguous cases keep the allowance.
+        using var backup = _fs.File.OpenRead(At(install, "uninstall.zip"));
+        using var zip = _zip.NewArchive(backup, ZipArchiveMode.Read, false);
+        var exe = zip.Entries.FirstOrDefault(file =>
+            file.FullName.Equals(Ksp2Install.KSP2_EXE_NAME, StringComparison.OrdinalIgnoreCase));
+        if (exe is null || !baselines.Any(source => source.Files.Any(file =>
+                file.Path == Ksp2Install.KSP2_EXE_NAME && file.Length == exe.Length)))
+            return maximum;
+        using var input = exe.Open();
+        string hash = Convert.ToHexString(SHA256.HashData(input));
+        bool Matches(StockBaselineManifest source) => source.Files.Any(file =>
+            file.Path == Ksp2Install.KSP2_EXE_NAME && file.Length == exe.Length && file.Sha256 == hash);
+        return baselines.Any(Matches) && !missing.Any(Matches) ? 0 : maximum;
     }
 
     private bool SameVolume(string stages, string install) => _fs is RealFileSystem && _os.IsNativeUnix()
