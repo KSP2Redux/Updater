@@ -367,14 +367,12 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         {
             var entries = archive.Entries;
             List<StockBaselineFile>? extracted = LegacyRestoreScope.Current is null ? null : new(entries.Count);
-            VerifyEntries(directory, archivePath, entries, extracted, ct);
+            if (files is not null)
+                recovery = new LegacyFileRecovery(fileSystem, directory, entries.Select(entry => entry.FullName), log);
+            VerifyEntries(directory, archivePath, entries, extracted, recovery, ct);
             string[] mods = ModFoldersToPreserve(fileSystem, directory, entries);
             ct.ThrowIfCancellationRequested();
-            if (files is not null)
-            {
-                recovery = new LegacyFileRecovery(fileSystem, directory, entries, log);
-                recovery.ReserveIfNeeded(files);
-            }
+            recovery?.ReserveIfNeeded(files!);
             if (interrupted)
                 PrepareInterruptedRestore(fileSystem, directory, entries);
             return new CheckedRestore(archive, recovery, (zip, repatch, keepConfig) =>
@@ -391,11 +389,11 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
     // Complete the CRC pass before moving even the conversion journal. A scoped
     // upgrade also uses these reads to identify files it may remove on rollback.
     private void VerifyEntries(string directory, string archivePath, IReadOnlyList<IZipArchiveEntry> entries,
-        List<StockBaselineFile>? extracted, CancellationToken ct)
+        List<StockBaselineFile>? extracted, LegacyFileRecovery? recovery, CancellationToken ct)
     {
         var phase = new InstallProgressMessage("Verifying the original game backup", "Install.Progress.VerifyingStockBackup");
         using var verification = new FileWorkProgress(phase, entries.Count, entries.Sum(entry => entry.Length), showByteProgress: true);
-        using var hash = extracted is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
         try
         {
@@ -403,6 +401,8 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             {
                 ct.ThrowIfCancellationRequested();
                 ValidateArchiveDestination(directory, entry.FullName);
+                string name = entry.FullName.Replace(fileSystem.Path.DirectorySeparatorChar, '/');
+                bool fingerprint = extracted is not null || !LegacyFileRecovery.IsGamePath(fileSystem, name);
                 using var item = verification.BeginFile();
                 long read = 0;
                 try
@@ -412,7 +412,8 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                     while ((count = stream.Read(buffer, 0, buffer.Length)) != 0)
                     {
                         ct.ThrowIfCancellationRequested();
-                        hash?.AppendData(buffer, 0, count);
+                        if (fingerprint)
+                            hash.AppendData(buffer, 0, count);
                         read += count;
                         item.ReportBytes(read);
                     }
@@ -426,8 +427,10 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                         .ToException(message => new InvalidDataException(message, error)
                             { Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true } });
                 }
-                extracted?.Add(new StockBaselineFile(entry.FullName.Replace(fileSystem.Path.DirectorySeparatorChar, '/'),
-                    read, Convert.ToHexString(hash!.GetHashAndReset())));
+                if (extracted is not null)
+                    extracted.Add(new StockBaselineFile(name, read, Convert.ToHexString(hash.GetHashAndReset())));
+                else if (fingerprint)
+                    recovery!.RecordOriginal(name, hash.GetHashAndReset());
                 item.Complete(read);
             }
         }
@@ -493,7 +496,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                     }
                     else if (fileSystem.File.Exists(full))
                     {
-                        if (recovery?.TryKeep(fileSystem.FileInfo.New(full), relative) == true)
+                        if (recovery?.HandleFile(fileSystem.FileInfo.New(full), relative) == FileAction.Preserve)
                             continue;
                         upgrade?.Require(full, directory: false);
                         fileSystem.File.Delete(full);
@@ -683,19 +686,25 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         var upgrade = LegacyRestoreScope.Current;
         if (prefix.Length != 0)
             upgrade?.Require(dir, directory: true);
+        bool removeFolder = true;
         foreach (var file in info.GetFiles())
         {
             RejectLink(file);
             if (file.Name == "uninstall.zip" && prefix == "") continue;
-            if (recovery?.TryKeep(file, fs.Path.Combine(prefix, file.Name)) == true)
-                continue;
+            switch (recovery?.HandleFile(file, fs.Path.Combine(prefix, file.Name)))
+            {
+                case FileAction.Leave:
+                    removeFolder = false;
+                    continue;
+                case FileAction.Preserve:
+                    continue;
+            }
             upgrade?.Require(file.FullName, directory: false);
             // Windows refuses to delete a read-only file.
             file.IsReadOnly = false;
             file.Delete();
         }
 
-        bool removeFolder = true;
         foreach (var directory in info.GetDirectories())
         {
             string child = fs.Path.Combine(prefix, directory.Name);

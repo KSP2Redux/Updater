@@ -468,6 +468,18 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         var i = 0;
         bool mutationStarted = false;
         bool restoredLegacySnapshot = false;
+        bool rebuilding = installPlan.Steps.Any(step => step is PrepatchStep or RevertToStockStep);
+        List<string>? retainedFiles = null;
+
+        void ProtectLooseFiles(Ksp2Patch patch)
+        {
+            // Capture the live tree once before the first patch, even on a fresh
+            // install after uninstall. Later patches can build on files we just added.
+            if (!rebuilding) return;
+            retainedFiles ??= CacheService.LooseFiles(fileSystem, install);
+            CacheService.ProtectPatchConflicts(fileSystem, install, retainedFiles, patch, preserved);
+        }
+
         foreach (var step in installPlan.Steps)
         {
             installationStateService.EnsureLegacyMutationAllowed(install);
@@ -590,6 +602,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     {
                         installationStateService.EnsureLegacyMutationAllowed(install);
                         using var patch = Ksp2Patch.FromFile(fileSystem, zipFileService, patchFile);
+                        ProtectLooseFiles(patch);
                         await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false);
                     }
                     finally
@@ -616,6 +629,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     log(Loc.Message("Install.ApplyingReduxPatch"));
                     using (var patch = Ksp2Patch.FromFile(fileSystem, zipFileService, patchPath))
                     {
+                        ProtectLooseFiles(patch);
                         await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false);
                     }
                     if (apply.DeleteAfter && fileSystem.File.Exists(patchPath))

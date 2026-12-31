@@ -50,6 +50,23 @@ public class CacheServiceTest
     }
 
     [Test]
+    public void HarmlessLooseFilesDoNotNeedWriteAccessToTheParent()
+    {
+        var (service, fs, zip) = MakeService();
+        string note = fs.Path.Combine(InstallDir, "player-notes.txt");
+        string backup = fs.Path.Combine(InstallDir, "uninstall.zip");
+        fs.File.WriteAllText(note, "player notes");
+        fs.File.WriteAllText(backup, "snapshot");
+        zip.Setup(z => z.OpenRead(backup)).Returns(Mock.Of<IZipArchive>(a => a.Entries == Array.Empty<IZipArchiveEntry>()));
+
+        using (fs.Intercept.Creating(FileSystemTypes.Directory, _ => throw new UnauthorizedAccessException("read-only parent"), "Redux-preserved-*"))
+            service.RecursivelyRestoreCache(InstallDir, true);
+
+        Assert.That(fs.File.ReadAllText(note), Is.EqualTo("player notes"));
+        zip.Verify(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), InstallDir, true), Times.Once);
+    }
+
+    [Test]
     public void RecoveryFolderIsReservedBeforeAnyGameFileCanBeRemoved()
     {
         var (service, fs, zip) = MakeService();

@@ -1,5 +1,8 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Ksp2Redux.Tools.Cli.Infrastructure;
+using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Localization;
@@ -120,16 +123,21 @@ public class LegacyRestoreSafetyTest
     [TestCase("revert")]
     [TestCase("uninstall")]
     [TestCase("rollback")]
-    public async Task LooseFilesRemainRecoverableOutsideTheGame(string operation)
+    public async Task PersonalFilesStayInPlaceAndStaleGameFilesStayRecoverable(string operation)
     {
         string[] loose =
         [
             "player-notes.txt", "Screenshots/Old/Screenshot-1.txt", "KSP2_x64_Data/Managed/LongLived.old.txt",
-            "KSP2_x64_Data/Managed/OldPlugin.dll", "Redux/Other/personal.bin", "KSP2_x64_Data/StreamingAssets/ReduxSDK/extra.txt"
+            "Old Tools/My Tool.exe", "My files/backup.bin", "screenshots/Flight.png", "KSP2_x64_Data/Managed/notes.md"
+        ];
+        string[] stale =
+        [
+            "KSP2_x64_Data/Managed/OldPlugin.dll", "Redux/Other/personal.bin", "KSP2_x64_Data/StreamingAssets/ReduxSDK/extra.txt",
+            "OldLoader.dll", "KSP2_x64_Data/Plugins/OldLoader.dll", "D3D12/D3D12Core.dll", "Redux/Addressables/old.bundle"
         ];
         string[] mods = ["Mods/user.cfg", "BepInEx/plugins/tool.dll", "scripts/live.lua", "GameData/Mods/a.cfg", "KSP2_x64_Data/Mods/b.cfg"];
         string[] settings = ["Redux/Config/old.json", "Redux/config.json", "feature_defaults.cfg", "disabled_plugins.cfg"];
-        foreach (var path in loose.Concat(mods).Concat(settings))
+        foreach (var path in loose.Concat(stale).Concat(mods).Concat(settings))
             Put(path, path);
         Put("KSP2_x64_Data/StreamingAssets/stock.bundle", "stock");
         Put(Ksp2Install.PrepatchMarker, "generated");
@@ -158,13 +166,13 @@ public class LegacyRestoreSafetyTest
         string recovery = folders.Single();
         Assert.That(_messages.Count(message => message.Contains(recovery, StringComparison.Ordinal)), Is.EqualTo(1));
         Assert.That(_messages.Last(), Does.Contain(recovery));
-        foreach (string path in loose)
+        foreach (string path in stale)
         {
             Assert.That(_fs.File.Exists(At(path)), Is.False, path);
             Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(recovery, path)), Is.EqualTo(path));
         }
-        Assert.That(_fs.Directory.GetFiles(recovery, "*", SearchOption.AllDirectories), Has.Length.EqualTo(loose.Length));
-        foreach (string path in mods)
+        Assert.That(_fs.Directory.GetFiles(recovery, "*", SearchOption.AllDirectories), Has.Length.EqualTo(stale.Length));
+        foreach (string path in loose.Concat(mods))
             Assert.That(_fs.File.ReadAllText(At(path)), Is.EqualTo(path));
         foreach (string path in settings)
         {
@@ -183,7 +191,7 @@ public class LegacyRestoreSafetyTest
     {
         var plan = new InstallPlan();
         plan.RevertToStock();
-        const string path = "Notes/my data.txt";
+        const string path = "KSP2_x64_Data/Managed/OldPlugin.dll";
         _onRevert = () => Put(path, $"revision {_reverts}");
 
         await Apply(plan);
@@ -200,7 +208,7 @@ public class LegacyRestoreSafetyTest
     {
         var plan = new InstallPlan();
         plan.Uninstall();
-        Put("notes.txt", "personal file");
+        Put("OldLoader.dll", "personal file");
         var before = Snapshot();
         _onRevert = () => throw new OperationCanceledException();
 
@@ -224,7 +232,8 @@ public class LegacyRestoreSafetyTest
             plan.RevertToStock();
             await Apply(plan);
             var saved = _fs.Directory.EnumerateFiles(_parent, "notes.txt", SearchOption.AllDirectories).Single();
-            Assert.That(saved, Does.Contain("Redux-preserved-"));
+            Assert.That(saved, Is.EqualTo(At("My Folder/notes.txt")));
+            Assert.That(_fs.Directory.GetDirectories(_parent, "Redux-preserved-*"), Is.Empty);
             Assert.That(_fs.FileInfo.New(saved).IsReadOnly, Is.True);
             Assert.That(_fs.File.ReadAllText(saved), Is.EqualTo("do not edit"));
         }
@@ -233,6 +242,103 @@ public class LegacyRestoreSafetyTest
             foreach (string path in _fs.Directory.EnumerateFiles(_parent, "notes.txt", SearchOption.AllDirectories))
                 _fs.FileInfo.New(path).IsReadOnly = false;
         }
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task ReinstallKeepsLooseFilesExceptWhereThePatchNeedsThePath(bool withBackup)
+    {
+        if (!withBackup)
+            _fs.File.Delete(_archive);
+        string[] conflicts =
+        [
+            "notes.txt", "notes.txt.newtemp", "My Folder/personal.txt", "newFolder", "old stuff/keep.dat"
+        ];
+        foreach (string file in conflicts)
+            Put(file, "player " + file);
+        Put("notes.txt.other", "not a collision");
+        Put("other folder/a.txt", "leave this here");
+        string path = _fs.Path.Combine(_parent, "reinstall.patch");
+        using (var stream = _fs.File.Create(path))
+        using (var patch = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            var operations = new List<PatchOperation>();
+            foreach (string target in new[] { "notes.txt", "My Folder", "newFolder/game.dat" })
+            {
+                using var data = patch.CreateEntry(target).Open();
+                data.Write("new game"u8);
+                operations.Add(new PatchOperation
+                {
+                    FileName = target, Action = PatchOperation.PatchAction.Add, FinalHash = SHA256.HashData("new game"u8)
+                });
+            }
+            operations.Add(new PatchOperation { FileName = "old stuff", Action = PatchOperation.PatchAction.Remove });
+            using var manifest = patch.CreateEntry("manifest.json").Open();
+            JsonSerializer.Serialize(manifest, new PatchManifest { Operations = operations });
+        }
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(path);
+        plan.RevertToStock();
+        await Apply(plan);
+
+        Assert.That(_fs.File.ReadAllText(At("notes.txt")), Is.EqualTo("new game"));
+        Assert.That(_fs.File.ReadAllText(At("newFolder/game.dat")), Is.EqualTo("new game"));
+        Assert.That(_fs.File.ReadAllText(At("My Folder")), Is.EqualTo("new game"));
+        Assert.That(_fs.File.ReadAllText(At("notes.txt.other")), Is.EqualTo("not a collision"));
+        Assert.That(_fs.File.ReadAllText(At("other folder/a.txt")), Is.EqualTo("leave this here"));
+        string folder = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        foreach (string file in conflicts)
+            Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(folder, file)), Is.EqualTo("player " + file));
+        Assert.That(_messages.Last(), Does.Contain(folder));
+    }
+
+    [Test]
+    public async Task AnUnchangedFileAlreadyInTheBackupDoesNotCreateARecoveryFolder()
+    {
+        Put("Photos/flight.bin", "personal");
+        using (var zip = new ZipArchive(_fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update))
+        {
+            using var output = zip.CreateEntry("Photos/flight.bin").Open();
+            output.Write("personal"u8);
+        }
+        var plan = new InstallPlan();
+        plan.RevertToStock();
+        await Apply(plan);
+        Assert.That(_fs.File.ReadAllText(At("Photos/flight.bin")), Is.EqualTo("personal"));
+        Assert.That(_fs.Directory.GetDirectories(_parent, "Redux-preserved-*"), Is.Empty);
+
+        Put("Photos/flight.bin", "modified");
+        await Apply(plan);
+        string folder = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(folder, "Photos/flight.bin")), Is.EqualTo("modified"));
+    }
+
+    [Test]
+    public async Task BackupPathCollisionsPreserveNewerFilesAndDoNotBlockRestoringTheGame()
+    {
+        using (var zip = new ZipArchive(_fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update))
+        {
+            foreach (string name in new[] { "Notes.txt", "Folder/File.txt", "Document" })
+            {
+                using var output = zip.CreateEntry(name).Open();
+                output.Write("original"u8);
+            }
+        }
+        Put("Notes.txt", "newer");
+        Put("Folder", "new file");
+        Put("Document/File.txt", "new document");
+        Put("Folder-old/safe.dat", "unchanged");
+        var plan = new InstallPlan();
+        plan.Uninstall();
+        await Apply(plan);
+
+        Assert.That(_fs.File.ReadAllText(At("Folder/File.txt")), Is.EqualTo("original"));
+        Assert.That(_fs.File.ReadAllText(At("Document")), Is.EqualTo("original"));
+        Assert.That(_fs.File.ReadAllText(At("Folder-old/safe.dat")), Is.EqualTo("unchanged"));
+        string folder = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(folder, "Folder")), Is.EqualTo("new file"));
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(folder, "Document/File.txt")), Is.EqualTo("new document"));
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(folder, "Notes.txt")), Is.EqualTo("newer"));
     }
 
     [Test]

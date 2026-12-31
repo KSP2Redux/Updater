@@ -1,5 +1,6 @@
 using System.IO.Abstractions;
-using Ksp2Redux.Tools.Common.Wrappers;
+using System.Security.Cryptography;
+using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 
@@ -7,47 +8,160 @@ namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
 public partial class CacheService
 {
-    // A legacy ZIP only inventories the original installation. It cannot tell which
-    // later additions came from patches. Keep them out of the restored game, including
-    // DLLs that would otherwise be loaded on its next launch.
+    private enum FileAction { Restore, Leave, Preserve }
+
+    internal static List<string> LooseFiles(IFileSystem fs, string root)
+    {
+        List<string> files = [];
+        ValidateRestoreTree(fs, root, files: files);
+        files.RemoveAll(path => LegacyFileRecovery.IsGamePath(fs, path.Replace(fs.Path.DirectorySeparatorChar, '/')) ||
+            IsPlayerSetting(fs, root, path));
+        return files;
+    }
+
+    // The ZIP knows the original installation, but only a patch knows its own new
+    // destinations. Check those just before applying each patch, including prepatches.
+    internal static void ProtectPatchConflicts(IFileSystem fs, string root, List<string> retained,
+        Ksp2Patch patch, Action<LogMessage> log)
+    {
+        if (retained.Count == 0) return;
+        using var recovery = new LegacyFileRecovery(fs, root, patch.WritePaths(root), log);
+        recovery.ProtectConflicts(retained);
+    }
+
     private sealed class LegacyFileRecovery : IDisposable
     {
         private readonly IFileSystem _fs;
         private readonly string _root;
         private readonly Action<LogMessage>? _log;
-        private readonly HashSet<string> _original;
+        private readonly HashSet<string> _targets;
+        private readonly HashSet<string> _directories;
+        private readonly Dictionary<string, byte[]> _originalHashes;
         private readonly StringComparison _comparison;
         private string? _folder;
         private bool _moved;
 
-        internal LegacyFileRecovery(IFileSystem fs, string root, IReadOnlyList<IZipArchiveEntry> entries, Action<LogMessage>? log)
+        internal LegacyFileRecovery(IFileSystem fs, string root, IEnumerable<string> targets, Action<LogMessage>? log)
         {
             _fs = fs;
             _root = fs.Path.TrimEndingDirectorySeparator(fs.Path.GetFullPath(root));
             _log = log;
             var comparer = PathComparer(fs, root);
             _comparison = comparer == StringComparer.OrdinalIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            _original = entries.Select(entry => entry.FullName.Replace(fs.Path.DirectorySeparatorChar, '/')).ToHashSet(comparer);
-            _original.Add("uninstall.zip");
-            _original.Add(Ksp2Install.PrepatchMarker);
+            _targets = new HashSet<string>(comparer);
+            _directories = new HashSet<string>(comparer);
+            _originalHashes = new Dictionary<string, byte[]>(comparer);
+            foreach (string target in targets)
+            {
+                string name = target.Replace(fs.Path.DirectorySeparatorChar, '/');
+                if (!name.EndsWith('/'))
+                    _targets.Add(name);
+                for (int slash = name.LastIndexOf('/'); slash > 0; slash = name.LastIndexOf('/'))
+                {
+                    name = name[..slash];
+                    if (!_directories.Add(name)) break;
+                }
+            }
         }
 
-        private bool ShouldKeep(string relative)
+        // A file can block a required directory, or sit underneath a path the
+        // installer is about to replace as a whole. Only compare complete components.
+        private bool Conflicts(string name)
+        {
+            if (_directories.Contains(name)) return true;
+            while (true)
+            {
+                if (_targets.Contains(name)) return true;
+                int slash = name.LastIndexOf('/');
+                if (slash < 0) return false;
+                name = name[..slash];
+            }
+        }
+
+        internal void RecordOriginal(string name, byte[] hash) => _originalHashes[name] = hash;
+
+        private FileAction Classify(string relative)
         {
             string name = relative.Replace(_fs.Path.DirectorySeparatorChar, '/');
             // These have their own parking and removal rules. Explicit uninstall
             // still removes Redux settings unless the caller requested otherwise.
-            return !_original.Contains(name) && !IsPlayerSetting(_fs, _root, name) &&
-                !name.StartsWith(CONFIG + "/", _comparison) &&
-                !name.StartsWith(BUNDLE_CONVERSION + "/", _comparison) &&
-                !name.StartsWith(UNINSTALL_TEMP + "/", _comparison);
+            if (name.Equals("uninstall.zip", _comparison) || name.Equals(Ksp2Install.PrepatchMarker, _comparison) ||
+                IsPlayerSetting(_fs, _root, name) || name.StartsWith(CONFIG + "/", _comparison) ||
+                name.StartsWith(BUNDLE_CONVERSION + "/", _comparison) || name.StartsWith(UNINSTALL_TEMP + "/", _comparison))
+                return FileAction.Restore;
+
+            // Extra assemblies and old asset catalogs can still be loaded after a
+            // reinstall. Their location alone is insufficient proof of ownership.
+            if (IsGamePath(_fs, name))
+                return _targets.Contains(name) ? FileAction.Restore : FileAction.Preserve;
+            // Old snapshots may contain personal files too. Only an identical
+            // replacement can safely stand in for the player's current copy.
+            if (_originalHashes.TryGetValue(name, out var original))
+            {
+                using var input = _fs.File.OpenRead(_fs.Path.Combine(_root, relative));
+                if (SHA256.HashData(input).AsSpan().SequenceEqual(original))
+                    return FileAction.Restore;
+            }
+            return Conflicts(name) ? FileAction.Preserve : FileAction.Leave;
+        }
+
+        internal static bool IsGamePath(IFileSystem fs, string name)
+        {
+            const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
+            if (name.StartsWith("KSP2_x64_Data/Managed/", ignoreCase))
+                return fs.Path.GetExtension(name).ToLowerInvariant() is ".dll" or ".exe" or ".config" or ".pdb" or ".mdb" or ".xml";
+            int slash = name.IndexOf('/');
+            string root = slash < 0 ? name : name[..slash];
+            return Ksp2GameUninstallService.IsKnownGameEntry(root) ||
+                root.Equals("D3D12", ignoreCase) ||
+                root.Equals("Kerbal Space Program 2_BurstDebugInformation_DoNotShip", ignoreCase) ||
+                (slash < 0 && (name.EndsWith(".dll", ignoreCase) || name.EndsWith(".asi", ignoreCase) ||
+                    name.EndsWith(".so", ignoreCase) || name.EndsWith(".dylib", ignoreCase)));
         }
 
         // Find out whether the parent is writable before undoing any bundle edits.
         internal void ReserveIfNeeded(List<string> files)
         {
-            if (files.Exists(ShouldKeep))
+            if (files.Exists(path => Classify(path) == FileAction.Preserve))
                 Reserve();
+        }
+
+        internal void ProtectConflicts(List<string> retained)
+        {
+            var emptyParents = new HashSet<string>(_targets.Comparer);
+            retained.RemoveAll(relative =>
+            {
+                string name = relative.Replace(_fs.Path.DirectorySeparatorChar, '/');
+                if (!Conflicts(name)) return false;
+
+                string path = _root;
+                RejectLink(_fs.DirectoryInfo.New(path));
+                foreach (var part in relative.Split(_fs.Path.DirectorySeparatorChar))
+                {
+                    path = _fs.Path.Combine(path, part);
+                    if (_fs.Directory.Exists(path))
+                        RejectLink(_fs.DirectoryInfo.New(path));
+                }
+                if (_fs.File.Exists(path))
+                    Preserve(_fs.FileInfo.New(path), relative);
+
+                // A file target may have been a directory full of personal files.
+                // Remove only the now-empty directories blocking the patch.
+                for (int slash = name.LastIndexOf('/'); slash > 0; slash = name.LastIndexOf('/'))
+                {
+                    name = name[..slash];
+                    if (!Conflicts(name) || _directories.Contains(name)) break;
+                    emptyParents.Add(name);
+                }
+                return true;
+            });
+            foreach (string parent in emptyParents.OrderByDescending(path => path.Length))
+            {
+                var directory = _fs.DirectoryInfo.New(_fs.Path.Combine(_root, parent));
+                if (!directory.Exists) continue;
+                RejectLink(directory);
+                directory.Delete();
+            }
         }
 
         private string Reserve()
@@ -69,13 +183,18 @@ public partial class CacheService
             }
         }
 
-        internal bool TryKeep(IFileInfo file, string relative)
+        internal FileAction HandleFile(IFileInfo file, string relative)
         {
-            if (!ShouldKeep(relative))
-                return false;
-
             // Reconsider each file at deletion time, including arrivals during a
             // long bundle revert. Only live directory entries supply path components.
+            FileAction action = Classify(relative);
+            if (action == FileAction.Preserve)
+                Preserve(file, relative);
+            return action;
+        }
+
+        private void Preserve(IFileInfo file, string relative)
+        {
             string folder = Reserve();
             try
             {
@@ -99,7 +218,6 @@ public partial class CacheService
                 _moved = true;
                 _log?.Invoke(LocalizationService.Default.Message("Install.LegacyFilesPreserved", folder));
             }
-            return true;
         }
 
         private IOException CannotPreserve(string path, Exception error) =>

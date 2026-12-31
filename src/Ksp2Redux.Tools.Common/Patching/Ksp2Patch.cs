@@ -271,6 +271,27 @@ public class Ksp2Patch : IDisposable
         return new Ksp2Patch(fileSystem, zipFileService.OpenRead(path));
     }
 
+    private IEnumerable<PatchOperation> ApplicableOperations()
+    {
+        var ignored = FileInformation.IgnoreFiles(_fileSystem);
+        return _manifest.Operations.Where(op => !ignored.Contains(NormalizeEntryPath(op.FileName)));
+    }
+
+    // The legacy installer protects loose files before any parallel writes or subtree removals.
+    internal IEnumerable<string> WritePaths(string targetDirectory)
+    {
+        foreach (var operation in ApplicableOperations())
+        {
+            string full = ResolveContainedPath(targetDirectory, NormalizeEntryPath(operation.FileName));
+            string relative = _fileSystem.Path.GetRelativePath(targetDirectory, full);
+            yield return relative;
+            if (operation.Action != PatchOperation.PatchAction.Remove)
+                yield return SwapPath(relative);
+        }
+    }
+
+    private static string SwapPath(string target) => $"{target}.newtemp";
+
     public Task AsyncApply(IEnvironmentProvider environmentProvider, string targetDirectory,
         Action<string>? log = null, Action<string>? error = null) =>
         AsyncApply(environmentProvider, targetDirectory, log, error, logFiles: true);
@@ -297,8 +318,7 @@ public class Ksp2Patch : IDisposable
 
         try
         {
-            var ignored = FileInformation.IgnoreFiles(_fileSystem);
-            var operations = _manifest.Operations.Where(op => !ignored.Contains(NormalizeEntryPath(op.FileName))).ToArray();
+            var operations = ApplicableOperations().ToArray();
             var entries = operations
                 .Where(op => op.Action is PatchOperation.PatchAction.Patch or PatchOperation.PatchAction.Add)
                 .Select(op => op.Action == PatchOperation.PatchAction.Patch ? $"{op.FileName}.bsdiff" : op.FileName)
@@ -368,7 +388,7 @@ public class Ksp2Patch : IDisposable
                             // before ever touching the real target file, instead of truncating the
                             // target up front - a crash or disk-full mid-write must never leave the
                             // live game file half-written.
-                            string swapPath = $"{targetPath}.newtemp";
+                            string swapPath = SwapPath(targetPath);
                             try
                             {
                                 FileSystemStream? opened = null;
@@ -448,7 +468,7 @@ public class Ksp2Patch : IDisposable
                             // extracted file already sits complete in tempPatchDir, but that may be on
                             // a different volume, so copy it in next to the target first to make the
                             // final swap a same-volume rename rather than a cross-volume copy.
-                            string swapPath = $"{targetPath}.newtemp";
+                            string swapPath = SwapPath(targetPath);
                             try
                             {
                                 string patchPath = _fileSystem.Path.Combine(tempPatchDir, trueName);
