@@ -361,6 +361,27 @@ public class CacheServiceTest
         }
     }
 
+    [Test]
+    public void InterruptedRestoreRemainsAvailableWhenStagingIsLocked([Values] bool deleted)
+    {
+        var (service, fs, zip) = MakeService();
+        TestHelpers.InterruptLegacyRestore(fs, zip, InstallDir, deletedConfig: deleted);
+        string exe = fs.Path.Combine(InstallDir, "KSP2_x64.exe");
+        using (fs.Intercept.Deleting(FileSystemTypes.Directory, _ => throw new IOException("Locked"), "UninstallTemp"))
+        {
+            Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(InstallDir, keepConfig: true));
+            Assert.Throws<IOException>(() => service.RecursivelyRestoreCache(InstallDir, isForRepatch: true));
+        }
+
+        Assert.That(CacheService.InterruptedRestoreRoot(fs, exe), Is.EqualTo(InstallDir));
+        service.RecursivelyRestoreCache(InstallDir, keepConfig: true);
+        Assert.That(fs.File.Exists(exe), Is.True);
+        string setting = fs.Path.Combine(InstallDir, "Redux", "Config", "settings.json");
+        Assert.That(fs.File.Exists(setting), Is.EqualTo(!deleted));
+        if (!deleted)
+            Assert.That(fs.File.ReadAllText(setting), Is.EqualTo("current"));
+    }
+
     [TestCase("Missing")]
     [TestCase("UninstallTemp")]
     public void InterruptedRestorePreservesTheMarkerIfAParentCannotBeRemoved(string parent)

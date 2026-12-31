@@ -598,14 +598,21 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             }
             finally
             {
-                // Recover before the install plan retries, even when ZIP extraction itself failed.
-                if (parkingStarted && fileSystem.Directory.Exists(temp))
-                    RestoreSavedDirectories();
-                // A late file lock can outlast both attempts. Keep the explicit
-                // recovery route after returning the parked settings to the player.
-                if (!restored && recovery != null && !fileSystem.Path.Exists(temp) &&
-                    !fileSystem.Path.Exists(fileSystem.Path.Combine(directory, Ksp2Install.KSP2_EXE_NAME)))
-                    CreateStagingDirectory(fileSystem.Path.Combine(missing, Ksp2Install.KSP2_EXE_NAME));
+                try
+                {
+                    // Recover before the install plan retries, even when ZIP extraction itself failed.
+                    if (parkingStarted && fileSystem.Directory.Exists(temp))
+                        RestoreSavedDirectories();
+                }
+                finally
+                {
+                    // A locked staging root can remain empty after we return the settings.
+                    // Keep recovery available even if the lock outlasts both attempts.
+                    if (!restored && recovery != null &&
+                        !fileSystem.Path.Exists(fileSystem.Path.Combine(directory, Ksp2Install.KSP2_EXE_NAME)) &&
+                        (!fileSystem.Path.Exists(temp) || !fileSystem.Directory.EnumerateFileSystemEntries(temp).Any()))
+                        CreateStagingDirectory(fileSystem.Path.Combine(missing, Ksp2Install.KSP2_EXE_NAME));
+                }
             }
         }
 
@@ -733,7 +740,12 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                     upgrade?.RecordModLocation(dir, live);
                 }
             }
-            DeleteRestoreDirectory(fileSystem, temp);
+            // Files can arrive beside the parked settings during bundle reversion.
+            // Preserve unexpected leftovers just like conflicts at the live paths.
+            if (recovery != null)
+                recovery.ClearRestoreConflict(temp);
+            else
+                DeleteRestoreDirectory(fileSystem, temp);
         }
     }
 

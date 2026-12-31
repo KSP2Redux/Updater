@@ -1214,6 +1214,29 @@ public class LegacyRestoreSafetyTest
         Assert.That(_fs.File.Exists(_archive), Is.False);
     }
 
+    [TestCase(true, "UninstallTemp/Missing/notes.txt")]
+    [TestCase(false, "UninstallTemp/notes.txt")]
+    public async Task InterruptedRestorePreservesFilesAddedBesideConfigDuringBundleReversion(bool parked, string note)
+    {
+        _fs.File.Delete(_entry.ExePath);
+        if (parked)
+            Put("UninstallTemp/Redux/Config/player.cfg", "settings");
+        else
+            _fs.Directory.CreateDirectory(At("UninstallTemp/Missing/Redux/Config"));
+        _fs.Directory.CreateDirectory(At("UninstallTemp/Missing/Redux/BundleConversion"));
+        _onRevert = () => Put(note, "keep this");
+        var retry = new InstallPlan();
+        retry.Uninstall(interruptedInstallationId: _entry.Id);
+        await Apply(retry);
+
+        var saved = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(saved, note)), Is.EqualTo("keep this"));
+        Assert.That(_messages, Has.Some.Contains(saved));
+        Assert.That(_fs.File.ReadAllText(_entry.ExePath), Is.EqualTo("original game"));
+        if (parked)
+            Assert.That(_fs.File.ReadAllText(At("Redux/Config/player.cfg")), Is.EqualTo("settings"));
+    }
+
     [Test]
     public async Task InterruptedRestoreNeverSweepsUpANewFileBesideItsMarker()
     {
