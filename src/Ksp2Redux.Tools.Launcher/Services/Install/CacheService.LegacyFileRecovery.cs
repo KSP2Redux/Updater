@@ -1,9 +1,12 @@
 using System.Collections.Concurrent;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Ksp2Redux.Tools.Common.Patching;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
 
@@ -13,33 +16,135 @@ public partial class CacheService
 
     // A legacy plan can apply several patches, each with parallel writes. The ZIP
     // describes stock, not which loose paths this attempt wrote or displaced.
-    internal sealed class LegacyPatchRecovery(IFileSystem fs, string root, Action<LogMessage> log)
+    internal sealed class LegacyPatchRecovery(IFileSystem fs, string root, Action<LogMessage> log, ILogService? diagnostics)
     {
+        // Keep the hashes outside the game and its stock ZIP. The index only
+        // identifies bytes at paths independently observed in the live tree.
+        private sealed record PatchIndex(long ArchiveLength, long LastWriteTicks, Dictionary<string, byte[]> Files);
+
         private readonly Dictionary<string, string> _saved = new(PathComparer(fs, root));
         private readonly ConcurrentDictionary<string, byte[]> _written = new(PathComparer(fs, root));
-        private List<string>? _retained;
+        private readonly HashSet<string> _removed = new(PathComparer(fs, root));
+        private string? _index;
 
         internal IReadOnlyDictionary<string, byte[]>? Outputs => _written.IsEmpty ? null : _written;
 
         internal void RecordWrite(string relative, byte[] hash) => _written[relative] = hash;
 
+        internal void Load(string? storage)
+        {
+            if (string.IsNullOrEmpty(storage) || LegacyRestoreScope.Current != null)
+                return;
+            string key = fs.Path.TrimEndingDirectorySeparator(fs.Path.GetFullPath(root));
+            if (PathComparer(fs, root) == StringComparer.OrdinalIgnoreCase)
+                key = key.ToUpperInvariant();
+            string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+            _index = fs.Path.Combine(storage, $"legacy-patch-{id}.json");
+            var archive = fs.FileInfo.New(fs.Path.Combine(root, "uninstall.zip"));
+            if (!archive.Exists || !fs.File.Exists(_index))
+                return;
+            try
+            {
+                var index = fs.FileInfo.New(_index);
+                RejectLink(index);
+                if (index.Length > 16 * 1024 * 1024)
+                    return;
+                using var input = index.OpenRead();
+                var saved = JsonSerializer.Deserialize<PatchIndex>(input);
+                if (saved?.Files == null || saved.ArchiveLength != archive.Length ||
+                    saved.LastWriteTicks != archive.LastWriteTimeUtc.Ticks)
+                    return;
+                foreach (var (name, hash) in saved.Files)
+                {
+                    if (hash is { Length: 32 })
+                        _written[name] = hash;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            {
+                diagnostics?.Warn($"Ignoring unreadable legacy patch information: {error.Message}");
+            }
+        }
+
+        internal void Save()
+        {
+            // Do not claim a future file at a path removed by a later delta.
+            if (_removed.Count != 0)
+            {
+                foreach (string name in _written.Keys)
+                {
+                    for (string? path = name; !string.IsNullOrEmpty(path); path = fs.Path.GetDirectoryName(path))
+                    {
+                        if (!_removed.Contains(path))
+                            continue;
+                        _written.TryRemove(name, out _);
+                        break;
+                    }
+                }
+                _removed.Clear();
+            }
+            if (_index == null)
+                return;
+            var archive = fs.FileInfo.New(fs.Path.Combine(root, "uninstall.zip"));
+            // An imported local patch may have no stock ZIP. Keep its in-memory
+            // writes for subsequent steps, even though there is no index to save.
+            if (!archive.Exists)
+                return;
+            if (_written.IsEmpty)
+            {
+                Clear();
+                return;
+            }
+            string temp = $"{_index}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                var data = new PatchIndex(archive.Length, archive.LastWriteTimeUtc.Ticks, new(_written));
+                using (var output = fs.FileStream.New(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    JsonSerializer.Serialize(output, data);
+                    output.Flush(true);
+                }
+                fs.File.Move(temp, _index, overwrite: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                diagnostics?.Warn($"Could not save legacy patch information: {error.Message}");
+                try { fs.File.Delete(temp); }
+                catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException)
+                {
+                    diagnostics?.Warn($"Could not clean up legacy patch information: {cleanup.Message}");
+                }
+            }
+        }
+
+        internal void Clear()
+        {
+            _written.Clear();
+            _removed.Clear();
+            if (_index == null)
+                return;
+            try
+            {
+                if (fs.File.Exists(_index))
+                    fs.File.Delete(_index);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                diagnostics?.Warn($"Could not retire legacy patch information: {error.Message}");
+            }
+        }
+
         internal void Prepare(Ksp2Patch patch)
         {
-            if (_retained is { Count: 0 }) return;
-            var inputs = new Dictionary<string, byte[]>(PathComparer(fs, root));
-            string[] replacements = patch.ReplacementPaths(root, inputs).ToArray();
-            if (replacements.Length == 0) return;
-            if (_retained is null)
+            using var recovery = new LegacyFileRecovery(fs, root, [], log, Outputs);
+            // Resolve the whole manifest before moving any files. A later delta can
+            // encounter new files, even in a folder the first patch never touched.
+            foreach (var (relative, action, original) in patch.ReplacementPaths(root).ToArray())
             {
-                _retained = [];
-                ValidateRestoreTree(fs, root, files: _retained);
-                _retained.RemoveAll(path => LegacyFileRecovery.IsStockPayload(path.Replace(fs.Path.DirectorySeparatorChar, '/')) ||
-                    IsPlayerSetting(fs, root, path));
+                recovery.ProtectConflict(relative, action, original, _saved);
+                if (action == PatchOperation.PatchAction.Remove)
+                    _removed.Add(relative);
             }
-
-            if (_retained.Count == 0) return;
-            using var recovery = new LegacyFileRecovery(fs, root, replacements, log);
-            recovery.ProtectConflicts(_retained, inputs, _saved);
         }
 
         internal void RestoreLooseInputs()
@@ -74,6 +179,7 @@ public partial class CacheService
         private readonly HashSet<string> _directories;
         private readonly Dictionary<string, byte[]> _originalHashes;
         private readonly IReadOnlyDictionary<string, byte[]>? _patchOutputs;
+        private readonly HashSet<string> _outputFolders;
         private readonly StringComparison _comparison;
         private string? _folder;
         private bool _moved;
@@ -86,6 +192,16 @@ public partial class CacheService
             _log = log;
             _patchOutputs = patchOutputs;
             var comparer = PathComparer(fs, root);
+            _outputFolders = new HashSet<string>(comparer);
+            if (patchOutputs != null)
+            {
+                foreach (string path in patchOutputs.Keys)
+                {
+                    int slash = path.LastIndexOf(fs.Path.DirectorySeparatorChar);
+                    while (slash > 0 && _outputFolders.Add(path[..slash]))
+                        slash = path.LastIndexOf(fs.Path.DirectorySeparatorChar, slash - 1);
+                }
+            }
             _comparison = comparer == StringComparer.OrdinalIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             _targets = new HashSet<string>(comparer);
             _directories = new HashSet<string>(comparer);
@@ -129,14 +245,10 @@ public partial class CacheService
                 name.StartsWith(BUNDLE_CONVERSION + "/", _comparison) || name.StartsWith(UNINSTALL_TEMP + "/", _comparison))
                 return FileAction.Restore;
 
-            // The output of a failed patch is not a loose player file. Only drop
-            // bytes we wrote ourselves, never a file edited after the swap.
-            if (_patchOutputs is not null && _patchOutputs.TryGetValue(relative, out var written))
-            {
-                using var input = _fs.File.OpenRead(_fs.Path.Combine(_root, relative));
-                if (SHA256.HashData(input).AsSpan().SequenceEqual(written))
-                    return FileAction.Restore;
-            }
+            if (_targets.Contains(name) && !_originalHashes.ContainsKey(name))
+                return FileAction.Restore;
+            if (MatchesOutput(relative))
+                return FileAction.Restore;
 
             // Old snapshots include personal files even inside runtime folders.
             // Check those before applying the broader rule for stale additions.
@@ -145,7 +257,6 @@ public partial class CacheService
                 using var input = _fs.File.OpenRead(_fs.Path.Combine(_root, relative));
                 return SHA256.HashData(input).AsSpan().SequenceEqual(original) ? FileAction.Restore : FileAction.Preserve;
             }
-            if (_targets.Contains(name)) return FileAction.Restore;
             if (IsRuntimeLocation(_fs, name)) return FileAction.Preserve;
             return Conflicts(name) ? FileAction.Preserve : FileAction.Leave;
         }
@@ -191,58 +302,109 @@ public partial class CacheService
                 Reserve();
         }
 
-        internal void ProtectConflicts(List<string> retained, Dictionary<string, byte[]> inputs,
+        private bool MatchesOutput(string relative)
+        {
+            if (_patchOutputs == null || !_patchOutputs.TryGetValue(relative, out var written))
+                return false;
+            using var input = _fs.File.OpenRead(_fs.Path.Combine(_root, relative));
+            return SHA256.HashData(input).AsSpan().SequenceEqual(written);
+        }
+
+        // A patch can explicitly name a file inside a mod folder. The ordinary
+        // restore deliberately skips these trees. Visit only known output folders
+        // and only retire unchanged patch files, leaving every other entry alone.
+        internal void RetireModOutputs(string directory, string prefix)
+        {
+            if (!_outputFolders.Contains(prefix))
+                return;
+            var folder = _fs.DirectoryInfo.New(directory);
+            RejectLink(folder);
+            foreach (var item in folder.GetFileSystemInfos())
+            {
+                string relative = _fs.Path.Combine(prefix, item.Name);
+                if (item is IDirectoryInfo)
+                {
+                    RetireModOutputs(item.FullName, relative);
+                    continue;
+                }
+                if (_patchOutputs?.ContainsKey(relative) != true)
+                    continue;
+                RejectLink(item);
+                if (MatchesOutput(relative))
+                    item.Delete();
+            }
+        }
+
+        internal void ProtectConflict(string relative, PatchOperation.PatchAction action, byte[]? original,
             Dictionary<string, string> saved)
         {
-            var emptyParents = new HashSet<string>(_targets.Comparer);
-            retained.RemoveAll(relative =>
+            bool remove = action == PatchOperation.PatchAction.Remove;
+            bool binary = action == PatchOperation.PatchAction.Patch;
+            string path = _root;
+            RejectLink(_fs.DirectoryInfo.New(path));
+            foreach (string part in relative.Split(_fs.Path.DirectorySeparatorChar))
             {
-                string name = relative.Replace(_fs.Path.DirectorySeparatorChar, '/');
-                bool binary = inputs.TryGetValue(relative, out var expected);
-                if (!binary && !Conflicts(name)) return false;
-
-                string path = _root;
+                path = _fs.Path.Combine(path, part);
+                if (!_fs.Directory.Exists(path))
+                {
+                    if (!_fs.File.Exists(path))
+                        return;
+                    string file = _fs.Path.GetRelativePath(_root, path);
+                    // Removing a nonexistent child must never displace a parent file.
+                    if (!remove || file == relative)
+                        ProtectFile(_fs.FileInfo.New(path), file, binary);
+                    return;
+                }
                 RejectLink(_fs.DirectoryInfo.New(path));
-                foreach (var part in relative.Split(_fs.Path.DirectorySeparatorChar))
+                if (IsWinePrefix(_fs, path, _fs.Path.GetRelativePath(_root, path)))
+                    throw UnsafeInterruptedRestore();
+            }
+
+            if (!binary)
+                ProtectDirectory(_fs.DirectoryInfo.New(path));
+
+            void ProtectDirectory(IDirectoryInfo directory)
+            {
+                foreach (var item in directory.GetFileSystemInfos())
                 {
-                    path = _fs.Path.Combine(path, part);
-                    if (_fs.Directory.Exists(path))
-                        RejectLink(_fs.DirectoryInfo.New(path));
+                    RejectLink(item);
+                    if (item is IDirectoryInfo child)
+                        ProtectDirectory(child);
+                    else if (item is IFileInfo file)
+                        ProtectFile(file, _fs.Path.GetRelativePath(_root, file.FullName), false);
                 }
-                if (_fs.File.Exists(path))
+                // A Remove operation owns the remaining tree, including outputs from
+                // earlier patches. Only an incoming file needs a vacant destination.
+                if (!remove)
+                    directory.Delete();
+            }
+
+            void ProtectFile(IFileInfo file, string name, bool input)
+            {
+                RejectLink(file);
+                string portable = name.Replace(_fs.Path.DirectorySeparatorChar, '/');
+                if (MatchesOutput(name) || IsStockPayload(portable) || IsPlayerSetting(_fs, _root, portable))
                 {
-                    // A binary patch needs its input in place. Save a copy if the
-                    // ordinary loose input is the one this patch expects to change.
-                    bool loose = !IsRuntimeLocation(_fs, name);
-                    if (binary)
-                    {
-                        if (!loose) return true;
-                        var file = _fs.FileInfo.New(path);
-                        RejectLink(file);
-                        using var input = file.OpenRead();
-                        if (!SHA256.HashData(input).AsSpan().SequenceEqual(expected))
-                            return false;
-                    }
-                    string backup = Preserve(_fs.FileInfo.New(path), relative, copy: binary);
-                    if (loose) saved.Add(relative, backup);
+                    if (!remove && !input && name != relative)
+                        file.Delete();
+                    return;
                 }
 
-                // A file target may have been a directory full of personal files.
-                // Remove only the now-empty directories blocking the patch.
-                for (int slash = name.LastIndexOf('/'); slash > 0; slash = name.LastIndexOf('/'))
+                bool loose = !IsRuntimeLocation(_fs, portable) ||
+                    ModFolders.Any(folder => portable.StartsWith(folder + "/", _comparison));
+                if (input)
                 {
-                    name = name[..slash];
-                    if (!Conflicts(name) || _directories.Contains(name)) break;
-                    emptyParents.Add(name);
+                    // A diff must read the original in place. A mismatched input will
+                    // be rejected by the patcher, so leave it untouched.
+                    if (!loose)
+                        return;
+                    using var stream = file.OpenRead();
+                    if (!SHA256.HashData(stream).AsSpan().SequenceEqual(original))
+                        return;
                 }
-                return true;
-            });
-            foreach (string parent in emptyParents.OrderByDescending(path => path.Length))
-            {
-                var directory = _fs.DirectoryInfo.New(_fs.Path.Combine(_root, parent));
-                if (!directory.Exists) continue;
-                RejectLink(directory);
-                directory.Delete();
+                string backup = Preserve(file, name, copy: input);
+                if (loose)
+                    saved[name] = backup;
             }
         }
 

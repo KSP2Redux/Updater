@@ -119,6 +119,192 @@ public class LegacyRestoreSafetyTest
         return path;
     }
 
+    private string PatchFile(string name, string? contents)
+    {
+        string path = _fs.Path.Combine(_parent, $"{Guid.NewGuid():N}.patch");
+        using var stream = _fs.File.Create(path);
+        using var patch = new ZipArchive(stream, ZipArchiveMode.Create);
+        var operation = new PatchOperation { FileName = name, Action = PatchOperation.PatchAction.Remove };
+        if (contents != null)
+        {
+            byte[] bytes = System.Text.Encoding.UTF8.GetBytes(contents);
+            using var payload = patch.CreateEntry(name).Open();
+            payload.Write(bytes);
+            operation = operation with { Action = PatchOperation.PatchAction.Add, FinalHash = SHA256.HashData(bytes) };
+        }
+        using var manifest = patch.CreateEntry("manifest.json").Open();
+        JsonSerializer.Serialize(manifest, new PatchManifest { Operations = [operation] });
+        return path;
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RemovingDirectoryAfterRollupPreservesPersonalFilesAndClearsEarlierPatchOutput(bool earlierOutput)
+    {
+        string folder = earlierOutput ? "Extras" : ".git";
+        string note = folder + (earlierOutput ? "/notes.txt" : "/HEAD");
+        Put(note, "personal");
+        _fs.Directory.CreateDirectory(At(folder + "/objects/info"));
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(PatchFile(folder, null));
+        if (earlierOutput)
+            plan.ApplyPatchFile(PatchFile(folder + "/helper.dat", "rollup"));
+
+        await Apply(plan);
+
+        Assert.That(_fs.Directory.Exists(At(folder)), Is.False);
+        string copy = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(copy, note)), Is.EqualTo("personal"));
+        Assert.That(_fs.Directory.GetFiles(copy, "*", SearchOption.AllDirectories), Has.Length.EqualTo(1));
+    }
+
+    [TestCase("Mods/Player/config.ini", "Mods/Player")]
+    [TestCase("GameData/Mods/Player/config.ini", "GameData")]
+    [TestCase("scripts/Player.lua", "scripts/Player.lua")]
+    [TestCase("BepInEx/plugins/player.dll", "BepInEx")]
+    public async Task ExplicitPatchConflictWithModFolderPreservesThePlayerFile(string file, string target)
+    {
+        Put(file, "personal");
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(PatchFile(target, file == target ? "replacement" : null));
+
+        await Apply(plan);
+
+        string copy = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(copy, file)), Is.EqualTo("personal"));
+    }
+
+    [Test]
+    public async Task FileCreatedBetweenPatchesIsProtectedBeforeTheSecondWrite()
+    {
+        const string name = "notes.txt";
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(PatchFile(name, "payload"));
+        plan.ApplyPatchFile(PatchFile(name, "first"));
+
+        await _service.ApplyToFolder(plan, _root, _ => { }, (_, _) => { }, (step, _) =>
+        {
+            if (step == 1)
+                Put(name, "new notes");
+        }, CancellationToken.None);
+
+        Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("payload"));
+        string copy = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(copy, name)), Is.EqualTo("new notes"));
+    }
+
+    [TestCase("steam_appid.txt", true)]
+    [TestCase("old-helper.exe", false)]
+    [TestCase("KSP2_x64_Data/Managed/tool.deps.json", false)]
+    [TestCase("Redux/Addressables/a.bundle", true)]
+    public async Task LaterRestoreRetiresUnchangedPatchOutputsAcrossPlans(string name, bool uninstall)
+    {
+        var first = new InstallPlan();
+        first.ApplyPatchFile(PatchFile(name, "first"));
+        await Apply(first);
+        var delta = new InstallPlan();
+        delta.ApplyPatchFile(PatchFile("other.dat", "second"));
+        await Apply(delta);
+        Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("first"));
+        Assert.That(_fs.File.ReadAllText(At("other.dat")), Is.EqualTo("second"));
+
+        var next = new InstallPlan();
+        if (uninstall)
+            next.Uninstall();
+        else
+            next.RevertToStock();
+        await Apply(next);
+
+        Assert.That(_fs.File.Exists(At(name)), Is.False, name);
+        Assert.That(_fs.File.Exists(At("other.dat")), Is.False);
+        Assert.That(_fs.Directory.GetDirectories(_parent, "Redux-preserved-*"), Is.Empty);
+    }
+
+    [TestCase("player.dat")]
+    [TestCase("Redux/Addressables/file.bundle")]
+    public async Task LaterRestoreKeepsPlayerEditsToPatchOutputs(string name)
+    {
+        var first = new InstallPlan();
+        first.ApplyPatchFile(PatchFile(name, "payload"));
+        await Apply(first);
+        Put(name, "player edit");
+        var next = new InstallPlan();
+        next.Uninstall();
+        await Apply(next);
+
+        var file = _fs.Directory.GetFiles(_parent, _fs.Path.GetFileName(name), SearchOption.AllDirectories).Single();
+        Assert.That(_fs.File.ReadAllText(file), Is.EqualTo("player edit"));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task MissingOrDamagedPatchHistoryNeverAuthorizesRemovingLooseFiles(bool damaged)
+    {
+        const string name = "third-party.dat";
+        var first = new InstallPlan();
+        first.ApplyPatchFile(PatchFile(name, "contents"));
+        await Apply(first);
+        if (damaged)
+        {
+            var index = _fs.Directory.GetFiles(_fs.Path.Combine(_parent, "storage"), "legacy-patch-*.json").Single();
+            _fs.File.WriteAllText(index, "{");
+        }
+        else
+        {
+            using var zip = new ZipArchive(_fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update);
+            zip.CreateEntry("from-different-backup.txt");
+        }
+
+        var next = new InstallPlan();
+        next.Uninstall();
+        await Apply(next);
+
+        Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("contents"));
+        Assert.That(_fs.File.ReadAllText(_entry.ExePath), Is.EqualTo("original game"));
+    }
+
+    [TestCase("scripts/flight.lua")]
+    [TestCase("Mods/old/plugin.cfg")]
+    [TestCase("KSP2_x64_Data/Mods/user/flight.lua")]
+    [TestCase("BepInEx/settings.cfg")]
+    [TestCase("notes.txt")]
+    public async Task CancellationBetweenPatchesRestoresPersonalFilesAtTheirOriginalLocation(string name)
+    {
+        Put(name, "personal");
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(EmptyPatch());
+        plan.ApplyPatchFile(PatchFile(name, "payload"));
+        using var cancel = new CancellationTokenSource();
+        await Assert.CatchAsync<OperationCanceledException>(() => _service.ApplyToFolder(plan, _root,
+            _ => { }, (_, _) => { }, (step, _) =>
+            {
+                if (step == 1)
+                    cancel.Cancel();
+            }, cancel.Token));
+
+        Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("personal"));
+        Assert.That(_fs.File.ReadAllText(_entry.ExePath), Is.EqualTo("original game"));
+    }
+
+    [Test]
+    public async Task RemovingAPatchFolderForgetsItsFormerOutputs()
+    {
+        const string name = "extras/flight.txt";
+        var first = new InstallPlan();
+        first.ApplyPatchFile(PatchFile(name, "common text"));
+        await Apply(first);
+        var delta = new InstallPlan();
+        delta.ApplyPatchFile(PatchFile("extras", null));
+        await Apply(delta);
+        Assert.That(_fs.Directory.Exists(At("extras")), Is.False);
+        Put(name, "common text");
+
+        var next = new InstallPlan();
+        next.Uninstall();
+        await Apply(next);
+        Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("common text"));
+    }
+
     [TestCase("repatch")]
     [TestCase("revert")]
     [TestCase("uninstall")]

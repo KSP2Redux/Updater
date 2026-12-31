@@ -468,12 +468,14 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         var i = 0;
         bool mutationStarted = false;
         bool restoredLegacySnapshot = false;
-        var recovery = new CacheService.LegacyPatchRecovery(fileSystem, install, preserved);
+        var recovery = new CacheService.LegacyPatchRecovery(fileSystem, install, preserved, diagnostics);
+        recovery.Load(launcherConfigService.GetLocalStorageDirectory());
 
         async Task ApplyPatchAsync(Ksp2Patch patch)
         {
             recovery.Prepare(patch);
             await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false, recovery.RecordWrite);
+            recovery.Save();
         }
 
         foreach (var step in installPlan.Steps)
@@ -490,7 +492,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                         throw new CacheRestoreException(install, "uninstall.zip");
                     if (uninstall.InterruptedInstallationId is { } id)
                         RequireInterruptedRestoreTarget(id, install);
-                    using var snapshot = cacheService.OpenRestore(install, ct, preserved, uninstall.InterruptedInstallationId.HasValue);
+                    using var snapshot = cacheService.OpenRestore(install, ct, preserved, uninstall.InterruptedInstallationId.HasValue,
+                        recovery.Outputs);
                     // The bundle folder is not in the snapshot, and the restore deletes the journal, so undo
                     // the bundle conversion first. A bundle it could not put back would stay converted for good
                     // once the journal is gone, so a failed revert stops here with the Redux install intact.
@@ -499,13 +502,14 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                         RequireInterruptedRestoreTarget(selectedId, install);
                     mutationStarted = true;
                     snapshot.Restore(keepConfig: uninstall.KeepConfig);
+                    recovery.Clear();
                     restoredLegacySnapshot = true;
                     break;
                 }
                 case RevertToStockStep:
                 {
                     using var snapshot = fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip"))
-                        ? cacheService.OpenRestore(install, ct, preserved) : null;
+                        ? cacheService.OpenRestore(install, ct, preserved, patchOutputs: recovery.Outputs) : null;
                     // When patching follows, the conversion after it brings the bundles up to the new shader
                     // manifest, and the journal survives the repatch, so only a plain revert undoes it here.
                     if (!installPlan.Patches)
@@ -518,6 +522,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                         log(Loc.Message("Install.RevertingForRepatch"));
                         mutationStarted = true;
                         snapshot.Restore(isForRepatch: true);
+                        recovery.Clear();
                         restoredLegacySnapshot = true;
                     }
                     else
@@ -842,6 +847,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             using var snapshot = cacheService.OpenRestore(install, CancellationToken.None, preserved, patchOutputs: recovery.Outputs);
             rollbackFailure = await TryRevertBundleConversionAsync(install, log);
             snapshot.Restore(isForRepatch: true);
+            recovery.Clear();
             recovery.RestoreLooseInputs();
             if (launcherConfigService.Config.Ksp2Installs.FirstOrDefault(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install) is { } entry)
                 bootConfig?.ForgetRestoredStockSettings(entry);

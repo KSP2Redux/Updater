@@ -709,7 +709,11 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         LegacyFileRecovery? recovery = null)
     {
         if (ignored is not null && IsIgnored(fs, dir, prefix, ignored))
+        {
+            if (recovery != null && IsModFolder(fs, dir, prefix.Replace(fs.Path.DirectorySeparatorChar, '/')))
+                recovery.RetireModOutputs(dir, prefix);
             return false;
+        }
 
         var info = fs.DirectoryInfo.New(dir);
         RejectLink(info);
