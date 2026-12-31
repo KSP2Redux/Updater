@@ -134,6 +134,25 @@ public class CliProgressDisplayTest
         Assert.That(lines, Is.EqualTo(new[] { "Fetching release packs", "Release packs ready (64)" }));
     }
 
+    [Test]
+    public async Task AnimatedInstallationKeepsAllRecoveryLocationsVisible()
+    {
+        TestConsole console = new();
+        console.Profile.Width = 160;
+        console.Profile.Capabilities.Ansi = true;
+        console.Profile.Capabilities.Interactive = true;
+        console.Profile.Capabilities.ColorSystem = ColorSystem.TrueColor;
+        var output = new CliOutput(new StringWriter(), false, CliCapabilities.Detect(ColorMode.Always, false, false), null, console);
+        await CliProgressDisplay.RunAsync(output, (log, _, steps) =>
+        {
+            log("Files were kept in Redux-preserved-first.");
+            log("Files were kept in Redux-preserved-second.");
+            steps(2, 2);
+            return Task.CompletedTask;
+        });
+        Assert.That(console.Output, Does.Contain("Redux-preserved-first").And.Contain("Redux-preserved-second"));
+    }
+
     // The console is supplied rather than detected, because a build agent has no terminal and a
     // live display resolves to drawing nothing there.
     [Test]
