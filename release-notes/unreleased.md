@@ -1,5 +1,10 @@
 # Unreleased launcher changes
 
+* Leaves unrelated personal files in place during a full legacy reinstall. Moves conflicting files and obsolete game components into a separate folder beside the game and reports its location.
+* Tracks files installed by legacy patches so a rollback or later uninstall removes unchanged patch files and protects player edits.
+* Checks the original game backup before undoing bundle conversions. A damaged or incomplete backup now stops the restore with recovery instructions.
+* Recovers damaged profiles that contain null install or feed lists without resetting other settings.
+* Offers one mirror switch per refresh and avoids guessing the installed release channel while offline.
 * Shows the preview number and source revision in Settings, About, the startup log and copied diagnostics.
 * Checks that the original game can be restored before downloading a Stable or Snapshot patch to replace an Omni build.
 * Asks before the first switch to Omni. The prompt explains the backup choice, how to switch back and how much space you need on each drive.

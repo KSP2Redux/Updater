@@ -319,7 +319,8 @@ public class LegacyRestoreSafetyTest
         string[] stale =
         [
             "KSP2_x64_Data/Managed/OldPlugin.dll", "Redux/Other/personal.bin", "KSP2_x64_Data/StreamingAssets/ReduxSDK/extra.txt",
-            "OldLoader.dll", "KSP2_x64_Data/Plugins/OldLoader.dll", "D3D12/D3D12Core.dll", "Redux/Addressables/old.bundle"
+            "OldLoader.dll", "KSP2_x64_Data/Plugins/OldLoader.dll", "D3D12/D3D12Core.dll", "Redux/Addressables/old.bundle",
+            "pm_cache/old.cache"
         ];
         string[] mods = ["Mods/user.cfg", "BepInEx/plugins/tool.dll", "scripts/live.lua", "GameData/Mods/a.cfg", "KSP2_x64_Data/Mods/b.cfg"];
         string[] settings = ["Redux/Config/old.json", "Redux/config.json", "feature_defaults.cfg", "disabled_plugins.cfg"];
