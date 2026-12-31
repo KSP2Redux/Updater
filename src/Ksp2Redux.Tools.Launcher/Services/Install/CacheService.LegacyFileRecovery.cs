@@ -14,7 +14,7 @@ public partial class CacheService
     {
         List<string> files = [];
         ValidateRestoreTree(fs, root, files: files);
-        files.RemoveAll(path => LegacyFileRecovery.IsGamePath(fs, path.Replace(fs.Path.DirectorySeparatorChar, '/')) ||
+        files.RemoveAll(path => LegacyFileRecovery.IsStockPayload(path.Replace(fs.Path.DirectorySeparatorChar, '/')) ||
             IsPlayerSetting(fs, root, path));
         return files;
     }
@@ -90,22 +90,38 @@ public partial class CacheService
                 name.StartsWith(BUNDLE_CONVERSION + "/", _comparison) || name.StartsWith(UNINSTALL_TEMP + "/", _comparison))
                 return FileAction.Restore;
 
-            // Extra assemblies and old asset catalogs can still be loaded after a
-            // reinstall. Their location alone is insufficient proof of ownership.
-            if (IsGamePath(_fs, name))
-                return _targets.Contains(name) ? FileAction.Restore : FileAction.Preserve;
-            // Old snapshots may contain personal files too. Only an identical
-            // replacement can safely stand in for the player's current copy.
+            // Old snapshots include personal files even inside runtime folders.
+            // Check those before applying the broader rule for stale additions.
             if (_originalHashes.TryGetValue(name, out var original))
             {
                 using var input = _fs.File.OpenRead(_fs.Path.Combine(_root, relative));
-                if (SHA256.HashData(input).AsSpan().SequenceEqual(original))
-                    return FileAction.Restore;
+                return SHA256.HashData(input).AsSpan().SequenceEqual(original) ? FileAction.Restore : FileAction.Preserve;
             }
+            if (_targets.Contains(name)) return FileAction.Restore;
+            if (IsRuntimeLocation(_fs, name)) return FileAction.Preserve;
             return Conflicts(name) ? FileAction.Preserve : FileAction.Leave;
         }
 
-        internal static bool IsGamePath(IFileSystem fs, string name)
+        // Legacy ZIPs have no ownership manifest. Only exempt recognized stock
+        // payloads from conflict checks, never a whole directory or all of Redux.
+        internal static bool IsStockPayload(string name)
+        {
+            int slash = name.LastIndexOf('/');
+            if (slash < 0)
+                return name is Ksp2Install.KSP2_EXE_NAME or "UnityPlayer.dll" or "UnityCrashHandler64.exe";
+            string file = name[(slash + 1)..];
+            return name[..slash] switch
+            {
+                "KSP2_x64_Data" => file is "app.info" or "boot.config" or "globalgamemanagers" or
+                    "globalgamemanagers.assets" or "level0" or "resources.assets" or "resources.assets.resS" or
+                    "sharedassets0.assets" or "sharedassets0.assets.resS" or "RuntimeInitializeOnLoads.json" or "ScriptingAssemblies.json",
+                "KSP2_x64_Data/Resources" => file is "unity default resources" or "unity_builtin_extra",
+                "KSP2_x64_Data/Managed" => file is "Assembly-CSharp.dll" or "Assembly-CSharp-firstpass.dll",
+                _ => false
+            };
+        }
+
+        private static bool IsRuntimeLocation(IFileSystem fs, string name)
         {
             const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
             if (name.StartsWith("KSP2_x64_Data/Managed/", ignoreCase))

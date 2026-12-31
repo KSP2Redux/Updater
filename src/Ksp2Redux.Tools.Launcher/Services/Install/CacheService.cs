@@ -402,7 +402,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 ct.ThrowIfCancellationRequested();
                 ValidateArchiveDestination(directory, entry.FullName);
                 string name = entry.FullName.Replace(fileSystem.Path.DirectorySeparatorChar, '/');
-                bool fingerprint = extracted is not null || !LegacyFileRecovery.IsGamePath(fileSystem, name);
+                bool fingerprint = extracted is not null || !LegacyFileRecovery.IsStockPayload(name);
                 using var item = verification.BeginFile();
                 long read = 0;
                 try

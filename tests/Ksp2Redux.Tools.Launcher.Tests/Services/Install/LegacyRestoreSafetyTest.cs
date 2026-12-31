@@ -248,11 +248,18 @@ public class LegacyRestoreSafetyTest
     [TestCase(false)]
     public async Task ReinstallKeepsLooseFilesExceptWhereThePatchNeedsThePath(bool withBackup)
     {
+        const string nested = "Redux/Other/player-notes.txt";
         if (!withBackup)
             _fs.File.Delete(_archive);
+        else
+        {
+            using var zip = new ZipArchive(_fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update);
+            using var writer = new StreamWriter(zip.CreateEntry(nested).Open());
+            writer.Write("player " + nested);
+        }
         string[] conflicts =
         [
-            "notes.txt", "notes.txt.newtemp", "My Folder/personal.txt", "newFolder", "old stuff/keep.dat"
+            "notes.txt", "notes.txt.newtemp", "My Folder/personal.txt", "newFolder", "old stuff/keep.dat", nested
         ];
         foreach (string file in conflicts)
             Put(file, "player " + file);
@@ -263,7 +270,7 @@ public class LegacyRestoreSafetyTest
         using (var patch = new ZipArchive(stream, ZipArchiveMode.Create))
         {
             var operations = new List<PatchOperation>();
-            foreach (string target in new[] { "notes.txt", "My Folder", "newFolder/game.dat" })
+            foreach (string target in new[] { "notes.txt", "My Folder", "newFolder/game.dat", nested })
             {
                 using var data = patch.CreateEntry(target).Open();
                 data.Write("new game"u8);
@@ -283,6 +290,7 @@ public class LegacyRestoreSafetyTest
 
         Assert.That(_fs.File.ReadAllText(At("notes.txt")), Is.EqualTo("new game"));
         Assert.That(_fs.File.ReadAllText(At("newFolder/game.dat")), Is.EqualTo("new game"));
+        Assert.That(_fs.File.ReadAllText(At(nested)), Is.EqualTo("new game"));
         Assert.That(_fs.File.ReadAllText(At("My Folder")), Is.EqualTo("new game"));
         Assert.That(_fs.File.ReadAllText(At("notes.txt.other")), Is.EqualTo("not a collision"));
         Assert.That(_fs.File.ReadAllText(At("other folder/a.txt")), Is.EqualTo("leave this here"));
@@ -292,25 +300,30 @@ public class LegacyRestoreSafetyTest
         Assert.That(_messages.Last(), Does.Contain(folder));
     }
 
-    [Test]
-    public async Task AnUnchangedFileAlreadyInTheBackupDoesNotCreateARecoveryFolder()
+    [TestCase("Photos/flight.bin")]
+    [TestCase("KSP2_x64_Data/Personal/test-flight.png")]
+    [TestCase("Redux/Other/player-notes.txt")]
+    [TestCase("KSP2_x64_Data/Managed/LocallyBuiltMod.dll")]
+    [TestCase("KSP2_x64_Data/Plugins/x86_64/PersonalPlugin.dll")]
+    public async Task AnUnchangedFileAlreadyInTheBackupDoesNotCreateARecoveryFolder(string relative)
     {
-        Put("Photos/flight.bin", "personal");
+        Put(relative, "personal");
         using (var zip = new ZipArchive(_fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update))
         {
-            using var output = zip.CreateEntry("Photos/flight.bin").Open();
+            using var output = zip.CreateEntry(relative).Open();
             output.Write("personal"u8);
         }
         var plan = new InstallPlan();
         plan.RevertToStock();
         await Apply(plan);
-        Assert.That(_fs.File.ReadAllText(At("Photos/flight.bin")), Is.EqualTo("personal"));
+        Assert.That(_fs.File.ReadAllText(At(relative)), Is.EqualTo("personal"));
         Assert.That(_fs.Directory.GetDirectories(_parent, "Redux-preserved-*"), Is.Empty);
 
-        Put("Photos/flight.bin", "modified");
+        Put(relative, "modified");
         await Apply(plan);
+        Assert.That(_fs.File.ReadAllText(At(relative)), Is.EqualTo("personal"));
         string folder = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
-        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(folder, "Photos/flight.bin")), Is.EqualTo("modified"));
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(folder, relative)), Is.EqualTo("modified"));
     }
 
     [Test]
