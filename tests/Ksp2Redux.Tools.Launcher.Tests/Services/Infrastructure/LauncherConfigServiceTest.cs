@@ -173,6 +173,60 @@ public class LauncherConfigServiceTest
         file.Verify(f => f.WriteAllText(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
     }
 
+    [TestCase("null", "[]", false)]
+    [TestCase("[]", "null", true)]
+    [TestCase("null", "null", true)]
+    public void NullLists_RetainLegacyInstallAndOtherSettings(string installs, string feeds, bool expectDefaultFeeds)
+    {
+        var fs = new MockFileSystem();
+        var environment = new Mock<IEnvironmentProvider>();
+        environment.Setup(ep => ep.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)).Returns(fs.Path.GetFullPath("appdata"));
+        LauncherConfigService Open() => new(fs, environment.Object, Mock.Of<IMessageBoxService>(), Mock.Of<ILogService>());
+        string path = Open().Config.StoragePath;
+        string original = $$"""
+            {"Ksp2Installs":{{installs}}, "Feeds":{{feeds}}, "Ksp2InstallPath":"/game/KSP2_x64.exe",
+             "ReleaseChannel":"stable", "LaunchArguments":"-windowed", "Language":"de"}
+            """;
+        fs.File.WriteAllText(path, original);
+
+        var recovered = Open().Config;
+        var entry = recovered.Ksp2Installs.Single();
+        Assert.That(entry.ExePath, Is.EqualTo("/game/KSP2_x64.exe"));
+        Assert.That(entry.ReleaseChannel, Is.EqualTo("stable"));
+        Assert.That(entry.LaunchArguments, Is.EqualTo("-windowed"));
+        Assert.That(recovered.ActiveKsp2InstallId, Is.EqualTo(entry.Id));
+        Assert.That(recovered.Language, Is.EqualTo("de"));
+        Assert.That(recovered.Feeds.Select(f => f.Filename), Is.EquivalentTo(expectDefaultFeeds
+            ? new[] { "manifest-beta.json", "manifest-stable.json" } : Array.Empty<string>()));
+        Assert.That(fs.File.ReadAllText(path + ".bak"), Is.EqualTo(original));
+        string migrated = fs.File.ReadAllText(path);
+        Assert.That(Open().Config.Ksp2Installs.Single().Id, Is.EqualTo(entry.Id));
+        Assert.That(fs.File.ReadAllText(path), Is.EqualTo(migrated));
+        Assert.That(fs.File.ReadAllText(path + ".bak"), Is.EqualTo(original));
+    }
+
+    [Test]
+    public void NullEntries_KeepValidProfilesCustomSourcesAndExistingBackup()
+    {
+        var fs = new MockFileSystem();
+        var environment = new Mock<IEnvironmentProvider>();
+        environment.Setup(ep => ep.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)).Returns(fs.Path.GetFullPath("appdata"));
+        LauncherConfigService Open() => new(fs, environment.Object, Mock.Of<IMessageBoxService>(), Mock.Of<ILogService>());
+        string path = Open().Config.StoragePath;
+        var active = Guid.NewGuid();
+        fs.File.WriteAllText(path + ".bak", "earlier backup");
+        fs.File.WriteAllText(path, $$"""
+            {"Ksp2Installs":[null, {"ExePath":"/first/KSP2_x64.exe"}, {"Id":"{{active}}","ExePath":"/second/KSP2_x64.exe"}],
+             "ActiveKsp2InstallId":"{{active}}", "Feeds":[{"Repository":"custom","Filename":"custom.json"},null]}
+            """);
+
+        var recovered = Open().Config;
+        Assert.That(recovered.ActiveKsp2InstallId, Is.EqualTo(active));
+        Assert.That(recovered.Ksp2Installs.Select(i => i.ExePath), Is.EqualTo(new[] { "/first/KSP2_x64.exe", "/second/KSP2_x64.exe" }));
+        Assert.That(recovered.Feeds.Single().Filename, Is.EqualTo("custom.json"));
+        Assert.That(fs.File.ReadAllText(path + ".bak"), Is.EqualTo("earlier backup"));
+    }
+
     [Test]
     public void PublicChannel_MigratesOldProfilesWithoutReplacingCustomOrAuthenticatedSources()
     {
