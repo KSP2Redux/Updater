@@ -25,7 +25,7 @@ public partial class CacheService
         Ksp2Patch patch, Action<LogMessage> log)
     {
         if (retained.Count == 0) return;
-        using var recovery = new LegacyFileRecovery(fs, root, patch.WritePaths(root), log);
+        using var recovery = new LegacyFileRecovery(fs, root, patch.ReplacementPaths(root), log);
         recovery.ProtectConflicts(retained);
     }
 

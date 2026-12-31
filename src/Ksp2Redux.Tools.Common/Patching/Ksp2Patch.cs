@@ -278,13 +278,16 @@ public class Ksp2Patch : IDisposable
     }
 
     // The legacy installer protects loose files before any parallel writes or subtree removals.
-    internal IEnumerable<string> WritePaths(string targetDirectory)
+    internal IEnumerable<string> ReplacementPaths(string targetDirectory)
     {
         foreach (var operation in ApplicableOperations())
         {
             string full = ResolveContainedPath(targetDirectory, NormalizeEntryPath(operation.FileName));
             string relative = _fileSystem.Path.GetRelativePath(targetDirectory, full);
-            yield return relative;
+            // Binary diffs require the existing file. AsyncApply checks its original
+            // hash before writing, so a mismatching personal file remains untouched.
+            if (operation.Action != PatchOperation.PatchAction.Patch)
+                yield return relative;
             if (operation.Action != PatchOperation.PatchAction.Remove)
                 yield return SwapPath(relative);
         }
