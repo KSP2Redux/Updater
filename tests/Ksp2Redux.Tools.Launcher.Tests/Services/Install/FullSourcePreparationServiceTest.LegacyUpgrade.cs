@@ -22,7 +22,8 @@ public partial class FullSourcePreparationServiceTest
     [TestCase(false), TestCase(true), Platform("Win")]
     public async Task InitialInstall_ReportsAllUnownedPathsBeforeRequestingReleasePacks(bool restoreSnapshot)
     {
-        const string harmony = "KSP2_x64_Data/Managed/0Harmony.dll";
+        const string extraDirectory = "KSP2_x64_Data/Extras";
+        const string harmony = extraDirectory + "/0Harmony.dll";
         const string plugin = "KSP2_x64_Data/Plugins/extra.dll";
         var fs = new RealFileSystem();
         string root = fs.Path.Combine(fs.Path.GetTempPath(), $"redux-collision-{Guid.NewGuid():N}");
@@ -33,7 +34,7 @@ public partial class FullSourcePreparationServiceTest
             Put(fs, fixture.Install, harmony, "published bytes"u8.ToArray());
             Put(fs, fixture.Install, plugin, "older bytes"u8.ToArray());
             if (!restoreSnapshot)
-                fixture.Entry.FullSourceUnownedDirectories.Add("KSP2_x64_Data/Managed");
+                fixture.Entry.FullSourceUnownedDirectories.Add(extraDirectory);
             if (restoreSnapshot)
             {
                 // The legacy ZIP stores files only. Preserve the fixture's required empty directory.
@@ -57,7 +58,7 @@ public partial class FullSourcePreparationServiceTest
                 Assert.That(failure.Message, Does.Contain(fixture.Install).And.Contain("stock KSP2")
                     .And.Contain("refused to overwrite").And.Contain("manually delete"));
                 if (restoreSnapshot)
-                    Assert.That(failure.Message, Does.Contain("'KSP2_x64_Data/Managed'"));
+                    Assert.That(failure.Message, Does.Contain($"'{extraDirectory}'"));
                 Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()),
                     Is.EqualTo(restoreSnapshot ? new[] { "release.json" } : Array.Empty<string>()));
                 Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
@@ -76,7 +77,7 @@ public partial class FullSourcePreparationServiceTest
             fs.File.Delete(At(fs, fixture.Install, harmony));
             fs.File.Delete(At(fs, fixture.Install, plugin));
             if (restoreSnapshot)
-                fs.Directory.Delete(At(fs, fixture.Install, "KSP2_x64_Data/Managed"));
+            fs.Directory.Delete(At(fs, fixture.Install, extraDirectory));
             await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(plan, fixture.Install,
                 _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
             AssertTree(fs, fixture.Install, fixture.Target);
