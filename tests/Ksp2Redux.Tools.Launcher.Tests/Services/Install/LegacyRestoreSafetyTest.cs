@@ -481,6 +481,134 @@ public class LegacyRestoreSafetyTest
         Assert.That(Snapshot(), Is.EqualTo(before));
     }
 
+    [TestCase("pm_summary.log")]
+    [TestCase("Screenshots/flight.png")]
+    [TestCase("GameData/personal/notes.txt")]
+    public async Task InterruptedRepatchCanResumeWithRetainedFiles(string loose)
+    {
+        Put(loose, "my flight");
+        _fs.File.Delete(_entry.ExePath);
+        // The repatch has parked the settings, recorded a missing folder and
+        // removed the executable. The original ZIP has not yet been extracted.
+        Put("UninstallTemp/Redux/Config/player.json", "parked settings");
+        _fs.Directory.CreateDirectory(At("UninstallTemp/Missing/Redux/BundleConversion"));
+        Assert.That(CacheService.InterruptedRestoreRoot(_fs, _entry.ExePath), Is.EqualTo(_root));
+        var plan = new InstallPlan();
+        plan.Uninstall(keepConfig: true, interruptedInstallationId: _entry.Id);
+
+        await Apply(plan);
+
+        Assert.That(_fs.File.ReadAllText(_entry.ExePath), Is.EqualTo("original game"));
+        Assert.That(_fs.File.ReadAllText(At(loose)), Is.EqualTo("my flight"));
+        Assert.That(_fs.File.ReadAllText(At("Redux/Config/player.json")), Is.EqualTo("parked settings"));
+        Assert.That(_fs.Directory.Exists(At("UninstallTemp")), Is.False);
+        Assert.That(_fs.File.Exists(_archive), Is.False);
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task FailedPatchChainRestoresLooseInputsAndRemovesOnlyItsOwnOutputs(bool hadCopy, bool delta)
+    {
+        const string added = "steam_appid.txt";
+        const string patched = "compatibility.bin";
+        const string removed = "data/obsolete.txt";
+        if (hadCopy)
+            Put(added, "player copy");
+        Put(patched, "right input xyz");
+        Put(removed, "original input");
+        Put("photos/flight.txt", "unrelated");
+
+        string source = _fs.Path.Combine(_parent, "before");
+        string target = _fs.Path.Combine(_parent, "after");
+        _fs.Directory.CreateDirectory(_fs.Path.Combine(source, "data"));
+        _fs.Directory.CreateDirectory(target);
+        _fs.File.WriteAllText(_fs.Path.Combine(source, patched), "right input xyz");
+        _fs.File.WriteAllText(_fs.Path.Combine(source, removed), "original input");
+        _fs.File.WriteAllText(_fs.Path.Combine(target, patched), "right output abc");
+        _fs.File.WriteAllText(_fs.Path.Combine(target, added), "patch supplied");
+        string path = _fs.Path.Combine(_parent, "first.patch");
+        Ksp2Patch.FromDiff(_fs, path, source, target, checkRemovals: true).Dispose();
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(_fs.Path.Combine(_parent, "missing.patch"));
+        plan.ApplyPatchFile(path);
+        if (!delta)
+            plan.RevertToStock();
+        bool patchedOnce = false;
+        _onOpen = () =>
+        {
+            if (_reads != (delta ? 1 : 2)) return;
+            patchedOnce = _fs.File.ReadAllText(At(added)) == "patch supplied" &&
+                _fs.File.ReadAllText(At(patched)) == "right output abc" && !_fs.File.Exists(At(removed));
+        };
+
+        var failure = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(plan));
+
+        Assert.That(failure!.RolledBack, Is.True);
+        Assert.That(failure.Message, Does.Contain("missing.patch"));
+        Assert.That(patchedOnce, Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(_fs.File.Exists(At(added)), Is.EqualTo(hadCopy));
+            if (hadCopy)
+                Assert.That(_fs.File.ReadAllText(At(added)), Is.EqualTo("player copy"));
+            Assert.That(_fs.File.ReadAllText(At(patched)), Is.EqualTo("right input xyz"));
+            Assert.That(_fs.File.Exists(At(removed)) && _fs.File.ReadAllText(At(removed)) == "original input", Is.True);
+            Assert.That(_fs.File.ReadAllText(At("photos/flight.txt")), Is.EqualTo("unrelated"));
+        });
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RollbackOnlyRemovesCompletedSwapsThatStillMatchThePatch(bool edited)
+    {
+        const string name = "steam_appid.txt";
+        Put(name, "original");
+        string path = _fs.Path.Combine(_parent, "partial.patch");
+        using (var stream = _fs.File.Create(path))
+        using (var patch = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            using (var data = patch.CreateEntry(name).Open())
+                data.Write("patch output"u8);
+            using var manifest = patch.CreateEntry("manifest.json").Open();
+            JsonSerializer.Serialize(manifest, new PatchManifest
+            {
+                Operations =
+                [
+                    new PatchOperation
+                    {
+                        FileName = name, Action = PatchOperation.PatchAction.Add,
+                        FinalHash = SHA256.HashData("patch output"u8)
+                    },
+                    new PatchOperation
+                    {
+                        FileName = "missing.bin", Action = PatchOperation.PatchAction.Add,
+                        FinalHash = SHA256.HashData("missing"u8)
+                    }
+                ]
+            });
+        }
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(path);
+        _onRevert = () =>
+        {
+            Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("patch output"));
+            if (edited)
+                Put(name, "newer player edit");
+        };
+
+        var failure = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(plan));
+
+        Assert.That(failure!.RolledBack, Is.True);
+        Assert.That(_reverts, Is.EqualTo(1));
+        Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo(edited ? "newer player edit" : "original"));
+        Assert.That(_fs.File.Exists(At("missing.bin")), Is.False);
+        string copy = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(copy, name)), Is.EqualTo("original"));
+        Assert.That(_messages.Last(), Does.Contain(copy));
+    }
+
     [Test]
     public async Task SuccessfulUninstallUsesOneCheckedArchiveAndRevertsBeforeExtraction()
     {

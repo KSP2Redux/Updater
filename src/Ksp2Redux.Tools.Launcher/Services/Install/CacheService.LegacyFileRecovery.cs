@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Abstractions;
 using System.Security.Cryptography;
 using Ksp2Redux.Tools.Common.Patching;
@@ -10,23 +11,58 @@ public partial class CacheService
 {
     private enum FileAction { Restore, Leave, Preserve }
 
-    internal static List<string> LooseFiles(IFileSystem fs, string root)
+    // A legacy plan can apply several patches, each with parallel writes. The ZIP
+    // describes stock, not which loose paths this attempt wrote or displaced.
+    internal sealed class LegacyPatchRecovery(IFileSystem fs, string root, Action<LogMessage> log)
     {
-        List<string> files = [];
-        ValidateRestoreTree(fs, root, files: files);
-        files.RemoveAll(path => LegacyFileRecovery.IsStockPayload(path.Replace(fs.Path.DirectorySeparatorChar, '/')) ||
-            IsPlayerSetting(fs, root, path));
-        return files;
-    }
+        private readonly Dictionary<string, string> _saved = new(PathComparer(fs, root));
+        private readonly ConcurrentDictionary<string, byte[]> _written = new(PathComparer(fs, root));
+        private List<string>? _retained;
 
-    // The ZIP knows the original installation, but only a patch knows its own new
-    // destinations. Check those just before applying each patch, including prepatches.
-    internal static void ProtectPatchConflicts(IFileSystem fs, string root, List<string> retained,
-        Ksp2Patch patch, Action<LogMessage> log)
-    {
-        if (retained.Count == 0) return;
-        using var recovery = new LegacyFileRecovery(fs, root, patch.ReplacementPaths(root), log);
-        recovery.ProtectConflicts(retained);
+        internal IReadOnlyDictionary<string, byte[]>? Outputs => _written.IsEmpty ? null : _written;
+
+        internal void RecordWrite(string relative, byte[] hash) => _written[relative] = hash;
+
+        internal void Prepare(Ksp2Patch patch)
+        {
+            if (_retained is { Count: 0 }) return;
+            var inputs = new Dictionary<string, byte[]>(PathComparer(fs, root));
+            string[] replacements = patch.ReplacementPaths(root, inputs).ToArray();
+            if (replacements.Length == 0) return;
+            if (_retained is null)
+            {
+                _retained = [];
+                ValidateRestoreTree(fs, root, files: _retained);
+                _retained.RemoveAll(path => LegacyFileRecovery.IsStockPayload(path.Replace(fs.Path.DirectorySeparatorChar, '/')) ||
+                    IsPlayerSetting(fs, root, path));
+            }
+
+            if (_retained.Count == 0) return;
+            using var recovery = new LegacyFileRecovery(fs, root, replacements, log);
+            recovery.ProtectConflicts(_retained, inputs, _saved);
+        }
+
+        internal void RestoreLooseInputs()
+        {
+            foreach (var (relative, saved) in _saved)
+            {
+                // The stock ZIP and any newer player edits take precedence. Leave the
+                // preserved copy available in either case, at the location we reported.
+                string target = fs.Path.Combine(root, relative);
+                if (fs.Path.Exists(target)) continue;
+                string directory = root;
+                RejectLink(fs.DirectoryInfo.New(directory));
+                foreach (string part in relative.Split(fs.Path.DirectorySeparatorChar)[..^1])
+                {
+                    directory = fs.Path.Combine(directory, part);
+                    if (fs.File.Exists(directory)) break;
+                    RejectLink(fs.Directory.CreateDirectory(directory));
+                }
+                if (!fs.Directory.Exists(fs.Path.GetDirectoryName(target)!)) continue;
+                RejectLink(fs.FileInfo.New(saved));
+                fs.File.Copy(saved, target, overwrite: false);
+            }
+        }
     }
 
     private sealed class LegacyFileRecovery : IDisposable
@@ -37,15 +73,18 @@ public partial class CacheService
         private readonly HashSet<string> _targets;
         private readonly HashSet<string> _directories;
         private readonly Dictionary<string, byte[]> _originalHashes;
+        private readonly IReadOnlyDictionary<string, byte[]>? _patchOutputs;
         private readonly StringComparison _comparison;
         private string? _folder;
         private bool _moved;
 
-        internal LegacyFileRecovery(IFileSystem fs, string root, IEnumerable<string> targets, Action<LogMessage>? log)
+        internal LegacyFileRecovery(IFileSystem fs, string root, IEnumerable<string> targets, Action<LogMessage>? log,
+            IReadOnlyDictionary<string, byte[]>? patchOutputs = null)
         {
             _fs = fs;
             _root = fs.Path.TrimEndingDirectorySeparator(fs.Path.GetFullPath(root));
             _log = log;
+            _patchOutputs = patchOutputs;
             var comparer = PathComparer(fs, root);
             _comparison = comparer == StringComparer.OrdinalIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             _targets = new HashSet<string>(comparer);
@@ -89,6 +128,15 @@ public partial class CacheService
                 IsPlayerSetting(_fs, _root, name) || name.StartsWith(CONFIG + "/", _comparison) ||
                 name.StartsWith(BUNDLE_CONVERSION + "/", _comparison) || name.StartsWith(UNINSTALL_TEMP + "/", _comparison))
                 return FileAction.Restore;
+
+            // The output of a failed patch is not a loose player file. Only drop
+            // bytes we wrote ourselves, never a file edited after the swap.
+            if (_patchOutputs is not null && _patchOutputs.TryGetValue(relative, out var written))
+            {
+                using var input = _fs.File.OpenRead(_fs.Path.Combine(_root, relative));
+                if (SHA256.HashData(input).AsSpan().SequenceEqual(written))
+                    return FileAction.Restore;
+            }
 
             // Old snapshots include personal files even inside runtime folders.
             // Check those before applying the broader rule for stale additions.
@@ -143,13 +191,15 @@ public partial class CacheService
                 Reserve();
         }
 
-        internal void ProtectConflicts(List<string> retained)
+        internal void ProtectConflicts(List<string> retained, Dictionary<string, byte[]> inputs,
+            Dictionary<string, string> saved)
         {
             var emptyParents = new HashSet<string>(_targets.Comparer);
             retained.RemoveAll(relative =>
             {
                 string name = relative.Replace(_fs.Path.DirectorySeparatorChar, '/');
-                if (!Conflicts(name)) return false;
+                bool binary = inputs.TryGetValue(relative, out var expected);
+                if (!binary && !Conflicts(name)) return false;
 
                 string path = _root;
                 RejectLink(_fs.DirectoryInfo.New(path));
@@ -160,7 +210,22 @@ public partial class CacheService
                         RejectLink(_fs.DirectoryInfo.New(path));
                 }
                 if (_fs.File.Exists(path))
-                    Preserve(_fs.FileInfo.New(path), relative);
+                {
+                    // A binary patch needs its input in place. Save a copy if the
+                    // ordinary loose input is the one this patch expects to change.
+                    bool loose = !IsRuntimeLocation(_fs, name);
+                    if (binary)
+                    {
+                        if (!loose) return true;
+                        var file = _fs.FileInfo.New(path);
+                        RejectLink(file);
+                        using var input = file.OpenRead();
+                        if (!SHA256.HashData(input).AsSpan().SequenceEqual(expected))
+                            return false;
+                    }
+                    string backup = Preserve(_fs.FileInfo.New(path), relative, copy: binary);
+                    if (loose) saved.Add(relative, backup);
+                }
 
                 // A file target may have been a directory full of personal files.
                 // Remove only the now-empty directories blocking the patch.
@@ -210,21 +275,25 @@ public partial class CacheService
             return action;
         }
 
-        private void Preserve(IFileInfo file, string relative)
+        private string Preserve(IFileInfo file, string relative, bool copy = false)
         {
             string folder = Reserve();
+            string target = folder;
             try
             {
                 RejectLink(file);
                 RejectLink(_fs.DirectoryInfo.New(folder));
-                string target = folder;
                 string[] parts = relative.Split(_fs.Path.DirectorySeparatorChar);
                 for (int i = 0; i < parts.Length - 1; i++)
                 {
                     target = _fs.Path.Combine(target, parts[i]);
                     RejectLink(_fs.Directory.CreateDirectory(target));
                 }
-                _fs.File.Move(file.FullName, _fs.Path.Combine(target, file.Name), overwrite: false);
+                target = _fs.Path.Combine(target, file.Name);
+                if (copy)
+                    _fs.File.Copy(file.FullName, target, overwrite: false);
+                else
+                    _fs.File.Move(file.FullName, target, overwrite: false);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
             {
@@ -235,6 +304,7 @@ public partial class CacheService
                 _moved = true;
                 _log?.Invoke(LocalizationService.Default.Message("Install.LegacyFilesPreserved", folder));
             }
+            return target;
         }
 
         private IOException CannotPreserve(string path, Exception error) =>

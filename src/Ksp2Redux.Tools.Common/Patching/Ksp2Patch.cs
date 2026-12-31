@@ -278,7 +278,7 @@ public class Ksp2Patch : IDisposable
     }
 
     // The legacy installer protects loose files before any parallel writes or subtree removals.
-    internal IEnumerable<string> ReplacementPaths(string targetDirectory)
+    internal IEnumerable<string> ReplacementPaths(string targetDirectory, Dictionary<string, byte[]> inputs)
     {
         foreach (var operation in ApplicableOperations())
         {
@@ -286,7 +286,9 @@ public class Ksp2Patch : IDisposable
             string relative = _fileSystem.Path.GetRelativePath(targetDirectory, full);
             // Binary diffs require the existing file. AsyncApply checks its original
             // hash before writing, so a mismatching personal file remains untouched.
-            if (operation.Action != PatchOperation.PatchAction.Patch)
+            if (operation.Action == PatchOperation.PatchAction.Patch)
+                inputs[relative] = operation.OriginalHash!;
+            else
                 yield return relative;
             if (operation.Action != PatchOperation.PatchAction.Remove)
                 yield return SwapPath(relative);
@@ -299,12 +301,21 @@ public class Ksp2Patch : IDisposable
         Action<string>? log = null, Action<string>? error = null) =>
         AsyncApply(environmentProvider, targetDirectory, log, error, logFiles: true);
 
-    public async Task AsyncApply(
+    public Task AsyncApply(
         IEnvironmentProvider environmentProvider,
         string targetDirectory,
         Action<string>? log,
         Action<string>? error,
         bool logFiles
+    ) => AsyncApply(environmentProvider, targetDirectory, log, error, logFiles, null);
+
+    internal async Task AsyncApply(
+        IEnvironmentProvider environmentProvider,
+        string targetDirectory,
+        Action<string>? log,
+        Action<string>? error,
+        bool logFiles,
+        Action<string, byte[]>? written
     )
     {
         if (!_fileSystem.Directory.Exists(targetDirectory))
@@ -499,6 +510,10 @@ public class Ksp2Patch : IDisposable
                                 catch { /* best-effort cleanup */ }
                             }
                         }
+                        // Report only verified swaps, including those completed before another
+                        // parallel operation failed. A file skipped on retry was not written.
+                        if (operation.Action != PatchOperation.PatchAction.Remove)
+                            written?.Invoke(_fileSystem.Path.GetRelativePath(targetDirectory, targetPath), operation.FinalHash!);
                         item.Complete();
                     }
                     finally

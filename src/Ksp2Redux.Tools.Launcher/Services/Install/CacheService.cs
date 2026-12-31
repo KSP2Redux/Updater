@@ -18,7 +18,8 @@ public interface ICacheService
     List<string> IgnoredDirectories { get; }
     void RecursivelyCreateCache(string directory, bool omitPrepatchMarker = false);
     void AddFolder(IZipArchive archive, string directory, string prefix);
-    ICacheRestore OpenRestore(string directory, CancellationToken ct, Action<LogMessage>? log = null, bool interrupted = false);
+    ICacheRestore OpenRestore(string directory, CancellationToken ct, Action<LogMessage>? log = null, bool interrupted = false,
+        IReadOnlyDictionary<string, byte[]>? patchOutputs = null);
 }
 
 /// <summary>Keeps the verified ZIP open across bundle reversion until extraction or cancellation.</summary>
@@ -151,6 +152,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
 
     internal static void PrepareInterruptedRestore(IFileSystem fs, IZipFileService zip, string root)
     {
+        ValidateRestoreTree(fs, root);
         string path = fs.Path.Combine(root, "uninstall.zip");
         using var archive = zip.OpenRead(path);
         var entries = archive.Entries;
@@ -187,6 +189,10 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         var comparer = PathComparer(fs, root);
         string temp = fs.Path.Combine(root, UNINSTALL_TEMP);
         string missing = fs.Path.Combine(temp, "Missing");
+        // Modern repatches always record missing folders before clearing the game.
+        // The validated tree can still contain ordinary player files at that point.
+        // For older layouts, keep the stricter check on the selected game root.
+        bool recorded = fs.Directory.Exists(missing);
         foreach (string path in fs.Directory.EnumerateFileSystemEntries(root))
         {
             string name = fs.Path.GetFileName(path);
@@ -198,6 +204,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 RejectLink(fs.FileInfo.New(path));
                 continue;
             }
+            if (recorded) continue;
             if (!comparer.Equals(name, "GameData") || !fs.Directory.Exists(path))
                 throw UnsafeInterruptedRestore();
             RejectLink(fs.DirectoryInfo.New(path));
@@ -369,7 +376,8 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         restore.Restore(isForRepatch, keepConfig);
     }
 
-    public ICacheRestore OpenRestore(string directory, CancellationToken ct, Action<LogMessage>? log = null, bool interrupted = false)
+    public ICacheRestore OpenRestore(string directory, CancellationToken ct, Action<LogMessage>? log = null, bool interrupted = false,
+        IReadOnlyDictionary<string, byte[]>? patchOutputs = null)
     {
         ct.ThrowIfCancellationRequested();
         installationStateService.EnsureLegacyMutationAllowed(directory);
@@ -389,7 +397,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             var entries = archive.Entries;
             List<StockBaselineFile>? extracted = LegacyRestoreScope.Current is null ? null : new(entries.Count);
             if (files is not null)
-                recovery = new LegacyFileRecovery(fileSystem, directory, entries.Select(entry => entry.FullName), log);
+                recovery = new LegacyFileRecovery(fileSystem, directory, entries.Select(entry => entry.FullName), log, patchOutputs);
             VerifyEntries(directory, archivePath, entries, extracted, recovery, ct);
             RequireGameFiles(archivePath, entries);
             string[] mods = ModFoldersToPreserve(fileSystem, directory, entries);

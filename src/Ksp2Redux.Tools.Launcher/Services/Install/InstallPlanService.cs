@@ -468,16 +468,12 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         var i = 0;
         bool mutationStarted = false;
         bool restoredLegacySnapshot = false;
-        bool rebuilding = installPlan.Steps.Any(step => step is PrepatchStep or RevertToStockStep);
-        List<string>? retainedFiles = null;
+        var recovery = new CacheService.LegacyPatchRecovery(fileSystem, install, preserved);
 
-        void ProtectLooseFiles(Ksp2Patch patch)
+        async Task ApplyPatchAsync(Ksp2Patch patch)
         {
-            // Capture the live tree once before the first patch, even on a fresh
-            // install after uninstall. Later patches can build on files we just added.
-            if (!rebuilding) return;
-            retainedFiles ??= CacheService.LooseFiles(fileSystem, install);
-            CacheService.ProtectPatchConflicts(fileSystem, install, retainedFiles, patch, preserved);
+            recovery.Prepare(patch);
+            await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false, recovery.RecordWrite);
         }
 
         foreach (var step in installPlan.Steps)
@@ -602,8 +598,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     {
                         installationStateService.EnsureLegacyMutationAllowed(install);
                         using var patch = Ksp2Patch.FromFile(fileSystem, zipFileService, patchFile);
-                        ProtectLooseFiles(patch);
-                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false);
+                        await ApplyPatchAsync(patch);
                     }
                     finally
                     {
@@ -629,8 +624,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                     log(Loc.Message("Install.ApplyingReduxPatch"));
                     using (var patch = Ksp2Patch.FromFile(fileSystem, zipFileService, patchPath))
                     {
-                        ProtectLooseFiles(patch);
-                        await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false);
+                        await ApplyPatchAsync(patch);
                     }
                     if (apply.DeleteAfter && fileSystem.File.Exists(patchPath))
                     {
@@ -650,7 +644,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 {
                     throw;
                 }
-                await RollbackOrRethrowAsync(install, log, preserved, ex, installPlan.RestoreManagedStock);
+                await RollbackOrRethrowAsync(install, log, preserved, recovery, ex, installPlan.RestoreManagedStock);
             }
             stepsProgress(++i, installPlan.Steps.Count);
             if (i < installPlan.Steps.Count)
@@ -661,7 +655,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 }
                 catch (OperationCanceledException ex) when (mutationStarted)
                 {
-                    await RollbackOrRethrowAsync(install, log, preserved, ex, installPlan.RestoreManagedStock);
+                    await RollbackOrRethrowAsync(install, log, preserved, recovery, ex, installPlan.RestoreManagedStock);
                 }
             }
         }
@@ -679,7 +673,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
             }
             catch (Exception ex)
             {
-                await RollbackOrRethrowAsync(install, log, preserved, ex, installPlan.RestoreManagedStock);
+                await RollbackOrRethrowAsync(install, log, preserved, recovery, ex, installPlan.RestoreManagedStock);
             }
         }
 
@@ -828,7 +822,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
     /// original exception unchanged.
     /// </summary>
     private async Task RollbackOrRethrowAsync(string install, Action<LogMessage> log, Action<LogMessage> preserved,
-        Exception original, bool fromOmni)
+        CacheService.LegacyPatchRecovery recovery, Exception original, bool fromOmni)
     {
         installationStateService.EnsureLegacyMutationAllowed(install);
         if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
@@ -845,9 +839,10 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         Exception? rollbackFailure = null;
         try
         {
-            using var snapshot = cacheService.OpenRestore(install, CancellationToken.None, preserved);
+            using var snapshot = cacheService.OpenRestore(install, CancellationToken.None, preserved, patchOutputs: recovery.Outputs);
             rollbackFailure = await TryRevertBundleConversionAsync(install, log);
             snapshot.Restore(isForRepatch: true);
+            recovery.RestoreLooseInputs();
             if (launcherConfigService.Config.Ksp2Installs.FirstOrDefault(item => fileSystem.Path.GetDirectoryName(item.ExePath) == install) is { } entry)
                 bootConfig?.ForgetRestoredStockSettings(entry);
         }
