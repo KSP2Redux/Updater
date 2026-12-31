@@ -130,7 +130,7 @@ https://ksp2redux.org</value>
     <comment>Tooltip of the refresh button next to the version drop-down. F5 is the keyboard shortcut.</comment>
   </data>
   <data name="Sidebar.FeedRefreshWarning" xml:space="preserve">
-    <value>Couldn't refresh versions - showing the last known list.</value>
+    <value>Couldn't refresh versions. You can still launch an installed game.</value>
     <comment>Small warning under the version drop-down when the list of game versions could not be downloaded.</comment>
   </data>
   <data name="Sidebar.InstallButton" xml:space="preserve">

@@ -21,6 +21,52 @@ public class FeedRefreshFailureTest
     private const string OtherChannel = "stable";
 
     [AvaloniaTest]
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task BothChannelsOffline_AskOncePerInteractiveRefreshAndNeverOnATimer(bool accept)
+    {
+        TestAppBuilder.OperatingSystemService.Setup(o => o.IsLinux()).Returns(false);
+        TestHelpers.MockKsp2StockSteamInstall();
+        TestAppBuilder.UpdateService.Setup(u => u.CheckAndPerformUpdateAsync()).ReturnsAsync(true);
+        TestAppBuilder.NewsProviderService.Setup(n => n.GetSyndicationFeed()).ReturnsAsync(new Feed { Items = [] });
+        TestHelpers.MockMessageBoxAcceptAll();
+        var config = TestAppBuilder.ServiceProvider.GetRequiredService<ILauncherConfigService>().Config;
+        var original = config.PatchDownloadSource;
+        var chosen = accept ? original.GetAlternate() : original;
+        int prompts = 0;
+        TestAppBuilder.MessageBoxService.Setup(m => m.ShowMessageBoxAsOwnedAsync(
+                It.Is<string>(title => title.EndsWith("Manifest Failed")), It.IsAny<string>(),
+                MsBox.Avalonia.Enums.ButtonEnum.YesNo, It.IsAny<MsBox.Avalonia.Enums.Icon>(),
+                It.IsAny<object>(), It.IsAny<Avalonia.Controls.WindowStartupLocation>()))
+            .Callback(() => prompts++)
+            .ReturnsAsync(accept ? MsBox.Avalonia.Enums.ButtonResult.Yes : MsBox.Avalonia.Enums.ButtonResult.No);
+        var fetches = new List<(string, PatchDownloadSource)>();
+        TestAppBuilder.ManifestReleasesFeedProviderService
+            .Setup(m => m.GetManifest(It.IsAny<FeedInfo>()))
+            .Returns<FeedInfo>(feed =>
+            {
+                fetches.Add((feed.Filename, config.PatchDownloadSource));
+                return Task.FromException<ReleaseManifest?>(new PatchDownloadException(config.PatchDownloadSource, "offline"));
+            });
+
+        var window = new MainWindow { DataContext = TestAppBuilder.ServiceProvider.GetRequiredService<MainWindowViewModel>() };
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        var home = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
+        Assert.That(prompts, Is.EqualTo(1));
+        Assert.That(config.PatchDownloadSource, Is.EqualTo(chosen));
+        Assert.That(fetches.Count, Is.EqualTo(accept ? 3 : 2));
+        Assert.That(fetches, Does.Contain((config.Feeds[0].Filename, chosen)));
+        Assert.That(fetches, Does.Contain((config.Feeds[1].Filename, chosen)));
+        Assert.That(home.FeedRefreshFailed, Is.True);
+
+        await home.RefreshFeedsInBackgroundAsync();
+        Assert.That(prompts, Is.EqualTo(1));
+        await home.RefreshFeedsCommand.ExecuteAsync(null);
+        Assert.That(prompts, Is.EqualTo(2));
+    }
+
+    [AvaloniaTest]
     public async Task RefreshFeeds_R2ManifestFails_OffersGitHubMirror()
     {
         await VerifyManifestFailureOffersAlternateMirror(PatchDownloadSource.R2);

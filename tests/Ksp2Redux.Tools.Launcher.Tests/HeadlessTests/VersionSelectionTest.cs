@@ -21,6 +21,36 @@ public class VersionSelectionTest
     private const string OtherChannel = "stable";
 
     [AvaloniaTest]
+    [TestCase("stable", "v0.2.8.5.103184")]
+    [TestCase("beta", "26w41a")]
+    public async Task OfflineStartup_ShowsBuildWithoutGuessingPromotionAndRecoversOnRefresh(string channel, string expected)
+    {
+        ArrangePromotableBuild();
+        TestAppBuilder.ManifestReleasesFeedProviderService.Setup(m => m.GetManifest(It.IsAny<FeedInfo>()))
+            .ThrowsAsync(new HttpRequestException("offline"));
+        var window = new MainWindow { DataContext = TestAppBuilder.ServiceProvider.GetRequiredService<MainWindowViewModel>() };
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        var home = TestAppBuilder.ServiceProvider.GetRequiredService<HomeTabViewModel>();
+        var install = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>();
+        Assert.That(home.SelectedVersion?.VersionString, Is.EqualTo("v0.2.8.5.103184"));
+        Assert.That(home.MainButtonShown, Is.EqualTo(HomeTabViewModel.MainButtonState.Launch));
+        Assert.That(install.ActiveEntry!.ReleaseChannel, Is.EqualTo(DefaultChannel));
+
+        MockPublishedBuild(channel, channel == DefaultChannel ? "26w41a" : null, "0.2.8.5.103184", false);
+        await home.RefreshFeedsCommand.ExecuteAsync(null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.That(home.Versions.Single(v => v.Channel == "installed").VersionString, Is.EqualTo(expected));
+        Assert.That(install.Ksp2?.GameVersion?.Channel, Is.EqualTo("beta"));
+        Assert.That(install.ActiveEntry.ReleaseChannel, Is.EqualTo(DefaultChannel));
+
+        TestAppBuilder.ManifestReleasesFeedProviderService.Setup(m => m.GetManifest(It.IsAny<FeedInfo>()))
+            .ThrowsAsync(new HttpRequestException("offline again"));
+        await home.RefreshFeedsInBackgroundAsync();
+        Assert.That(home.Versions.Single(v => v.Channel == "installed").VersionString, Is.EqualTo(expected));
+    }
+
+    [AvaloniaTest]
     [TestCase("stable", null, "0.2.8.5.103184", false, "v0.2.8.5.103184")]
     [TestCase("stable", null, "0.2.8.5.103184", true, "v0.2.8.5.103184")]
     [TestCase("beta", "26w41a", "0.2.8.5.103184", false, "26w41a")]
@@ -34,6 +64,13 @@ public class VersionSelectionTest
     public void InstalledVersion_UsesMatchingPublishedMetadata(
         string? publishedChannel, string? label, string publishedVersion, bool publishToBothChannels,
         string expectedDisplay, string expectedChannel = DefaultChannel, bool alreadySwitched = false)
+    {
+        ArrangePromotableBuild();
+        MockPublishedBuild(publishedChannel, label, publishedVersion, publishToBothChannels);
+        VerifyInstalledVersion(expectedDisplay, expectedChannel, alreadySwitched);
+    }
+
+    private static void ArrangePromotableBuild()
     {
         TestAppBuilder.OperatingSystemService.Setup(o => o.IsLinux()).Returns(false);
         TestHelpers.MockKsp2StockSteamInstall();
@@ -50,7 +87,10 @@ public class VersionSelectionTest
                 ("VERSION_TEXT", "0.2.8.5.103184"),
                 ("CHANNEL_NAME", "beta"),
                 ("DEBUG_INFO", "ffc94930")).module);
+    }
 
+    private static void MockPublishedBuild(string? publishedChannel, string? label, string publishedVersion, bool publishToBothChannels)
+    {
         var patch = new ReleasePatch
         {
             ChecksumSha256 = "0",
@@ -70,7 +110,10 @@ public class VersionSelectionTest
                 Patches = publishToBothChannels || feed.Filename == $"manifest-{publishedChannel}.json" ? [patch] : [],
                 SchemaVersion = 1
             });
+    }
 
+    private static void VerifyInstalledVersion(string expectedDisplay, string expectedChannel, bool alreadySwitched)
+    {
         // Feed order must not make a promoted build keep its snapshot suffix.
         var config = TestAppBuilder.ServiceProvider.GetRequiredService<ILauncherConfigService>().Config;
         config.AutoSwitchedToStable = alreadySwitched;

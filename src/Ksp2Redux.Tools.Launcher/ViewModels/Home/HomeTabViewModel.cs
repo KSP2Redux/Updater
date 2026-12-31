@@ -317,36 +317,54 @@ public partial class HomeTabViewModel : ViewModelBase
     [RelayCommand]
     public async Task UpdateVersionsList(bool updateChannels = true)
     {
-        if(updateChannels)
-            await UpdateAsync();
+        if (updateChannels)
+            await RefreshManifestsAsync();
         RebuildVersionsCollectionPreservingSelection();
         UpdateMainButtonState();
     }
-    private async Task UpdateAsync(bool offerMirrorSwitch = true)
+
+    internal async Task RefreshManifestsAsync(bool offerMirrorSwitch = true)
     {
-        var allSucceeded = true;
-        foreach (var feed in _releasesFeedService.Feeds)
+        if (_refreshingFeeds) return;
+        _refreshingFeeds = true;
+        try
         {
-            bool succeeded = await feed.UpdateManifest() || (offerMirrorSwitch && await OfferManifestMirrorSwitchAsync(feed));
-            if (!succeeded && !feed.NeedsNewerLauncher) allSucceeded = false;
+            bool failed = false;
+            foreach (var feed in _releasesFeedService.Feeds)
+            {
+                bool succeeded = await feed.UpdateManifest();
+                if (!succeeded && offerMirrorSwitch && CanOfferMirrorSwitch(feed.LastUpdateException))
+                {
+                    // Every public channel shares this choice. Never ask again or switch back in the same refresh.
+                    offerMirrorSwitch = false;
+                    try
+                    {
+                        succeeded = await OfferManifestMirrorSwitchAsync(feed);
+                    }
+                    catch (Exception error)
+                    {
+                        _log.Error($"Failed to switch mirrors for {feed.Info.Filename}.", error);
+                    }
+                }
+                failed |= !succeeded && !feed.NeedsNewerLauncher;
+            }
+            FeedRefreshFailed = failed;
+            FeedNeedsNewerLauncher = _releasesFeedService.Feeds.Any(feed => feed.NeedsNewerLauncher);
+            FeedsRefreshed?.Invoke(this, EventArgs.Empty);
         }
-        FeedRefreshFailed = !allSucceeded;
-        FeedNeedsNewerLauncher = _releasesFeedService.Feeds.Any(feed => feed.NeedsNewerLauncher);
-        FeedsRefreshed?.Invoke(this, EventArgs.Empty);
+        finally
+        {
+            _refreshingFeeds = false;
+        }
     }
 
-    internal async Task<bool> OfferManifestMirrorSwitchAsync(ManifestReleasesFeed feed)
+    private async Task<bool> OfferManifestMirrorSwitchAsync(ManifestReleasesFeed feed)
     {
-        if (FindPatchDownloadException(feed.LastUpdateException) is not { CanSwitchSource: true } downloadFailure ||
-            _launcherConfigService.Config.PatchDownloadSource != downloadFailure.DownloadSource)
-        {
-            return false;
-        }
-
-        var alternateSource = downloadFailure.DownloadSource.GetAlternate();
+        var source = _launcherConfigService.Config.PatchDownloadSource;
+        var alternateSource = source.GetAlternate();
         var result = await _messageBoxService.ShowMessageBoxAsOwnedAsync(
-            _localization.Format("Mirror.Manifest.Title", downloadFailure.DownloadSource),
-            _localization.Format("Mirror.Manifest.Message", downloadFailure.DownloadSource, alternateSource),
+            _localization.Format("Mirror.Manifest.Title", source),
+            _localization.Format("Mirror.Manifest.Message", source, alternateSource),
             ButtonEnum.YesNo,
             windowStartupLocation: WindowStartupLocation.CenterOwner);
         if (result != ButtonResult.Yes)
@@ -372,17 +390,9 @@ public partial class HomeTabViewModel : ViewModelBase
         // Leave the versions list and main button alone while an install or update is running,
         // otherwise a background refresh would clobber the Cancel button mid operation.
         if (_cancelCurrentOperation is not null || _refreshingFeeds) return;
-        _refreshingFeeds = true;
-        try
-        {
-            await UpdateAsync(offerMirrorSwitch);
-            RebuildVersionsCollectionPreservingSelection();
-            UpdateMainButtonState();
-        }
-        finally
-        {
-            _refreshingFeeds = false;
-        }
+        await RefreshManifestsAsync(offerMirrorSwitch);
+        RebuildVersionsCollectionPreservingSelection();
+        UpdateMainButtonState();
     }
 
     // RebuildVersionsCollection resets SelectedVersion to a default, which would pull the user's
@@ -861,7 +871,12 @@ public partial class HomeTabViewModel : ViewModelBase
                 .Where(version => install.IsInstalledVersion(version))
                 .OrderByDescending(version => version.Channel == ReleaseChannels.STABLE)
                 .FirstOrDefault();
-            currentVersion = new GameVersionViewModel(publishedVersion ?? installedVersion)
+            // With no usable publication history, an embedded beta tag cannot distinguish a
+            // snapshot from a promoted Stable release. Keep the installed identity intact.
+            bool uncertain = install.ManagedRelease is null && publishedVersion is null &&
+                installedVersion.Channel == ReleaseChannels.SNAPSHOT &&
+                (FeedRefreshFailed || FeedNeedsNewerLauncher || _releasesFeedService.Feeds.Count == 0);
+            currentVersion = new GameVersionViewModel(publishedVersion ?? installedVersion, showChannel: !uncertain)
             {
                 Channel = "installed"
             };
@@ -1055,7 +1070,7 @@ public partial class HomeTabViewModel : ViewModelBase
         return null;
     }
 
-    private bool CanOfferMirrorSwitch(Exception exception) =>
+    private bool CanOfferMirrorSwitch(Exception? exception) =>
         FindPatchDownloadException(exception) is { CanSwitchSource: true } downloadFailure &&
         downloadFailure.DownloadSource == _launcherConfigService.Config.PatchDownloadSource;
 

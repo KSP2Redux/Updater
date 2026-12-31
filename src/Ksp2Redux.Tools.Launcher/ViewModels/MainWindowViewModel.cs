@@ -262,23 +262,10 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var feed in _launcherConfigService.Config.Feeds)
         {
             _log.Info($"Adding feed: {feed.Repository} / {feed.Filename}");
-            var newFeed = new ManifestReleasesFeed(
-                _manifestReleasesFeedProviderService, _log, releaseDownloadCacheDir, feed);
-            _log.Info($"Updating manifest for feed: {feed.Repository} / {feed.Filename}");
-            try
-            {
-                bool updated = await newFeed.UpdateManifest() || await HomeTab.OfferManifestMirrorSwitchAsync(newFeed);
-                _log.Info($"Done adding feed: {feed.Repository} / {feed.Filename}, channel={newFeed.CurrentChannel}");
-                _releasesFeedService.Add(newFeed);
-                HomeTab.FeedRefreshFailed |= !updated && !newFeed.NeedsNewerLauncher;
-                HomeTab.FeedNeedsNewerLauncher |= newFeed.NeedsNewerLauncher;
-            }
-            catch (Exception e)
-            {
-                _log.Error($"Failed to add feed {feed.Repository} / {feed.Filename}.", e);
-            }
+            _releasesFeedService.Add(new ManifestReleasesFeed(
+                _manifestReleasesFeedProviderService, _log, releaseDownloadCacheDir, feed));
         }
-        SyncValidChannels();
+        await HomeTab.RefreshManifestsAsync();
         SettingsTab.SetLoaded();
     }
 
