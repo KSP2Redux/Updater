@@ -305,6 +305,196 @@ public class LegacyRestoreSafetyTest
         Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("common text"));
     }
 
+    [TestCase("scripts/plugin.lua", "scripts/old.lua")]
+    [TestCase("GameData/Mods/example.dll", "GameData/Mods/settings.ini")]
+    [TestCase("Redux/Config/player.cfg", null)]
+    [TestCase("Redux/config.json", null)]
+    [TestCase("feature_defaults.cfg", null)]
+    [TestCase("disabled_plugins.cfg", null)]
+    [TestCase("KSP2_x64_Data/StreamingAssets/player.json", null)]
+    [TestCase("KSP2_x64_Data/StreamingAssets/EntityScenes/player.bin", null)]
+    public async Task RollbackRestoresTheOriginalBeforeParkingSettingsAndMods(string file, string? archived)
+    {
+        if (archived != null)
+        {
+            using var zip = new ZipArchive(_fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update);
+            using var old = zip.CreateEntry(archived).Open();
+            old.Write("old mod"u8);
+            Put(archived, "edited");
+        }
+        Put(file, "personal");
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(_fs.Path.Combine(_parent, "missing.patch"));
+        plan.ApplyPatchFile(PatchFile(file, "patch"));
+        var failure = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(plan));
+        Assert.That(failure!.RolledBack, Is.True);
+        Assert.That(_fs.File.ReadAllText(At(file)), Is.EqualTo("personal"));
+        if (archived != null)
+            Assert.That(_fs.File.ReadAllText(At(archived)), Is.EqualTo("edited"));
+    }
+
+    [TestCase("tools", false)]
+    [TestCase("tools", true)]
+    [TestCase("Mods/example", true)]
+    [TestCase("scripts/flight", true)]
+    public async Task ReplacingAFileWithADirectoryTracksTheNewChildren(string path, bool rollback)
+    {
+        string child = $"{path}/sub/helper.dat";
+        Put(path, "player file");
+        string before = _fs.Path.Combine(_parent, "before");
+        string after = _fs.Path.Combine(_parent, "after");
+        _fs.Directory.CreateDirectory(_fs.Path.GetDirectoryName(_fs.Path.Combine(before, path))!);
+        _fs.File.WriteAllText(_fs.Path.Combine(before, path), "player file");
+        _fs.Directory.CreateDirectory(_fs.Path.GetDirectoryName(_fs.Path.Combine(after, child))!);
+        _fs.File.WriteAllText(_fs.Path.Combine(after, child), "patch file");
+        string patch = _fs.Path.Combine(_parent, "replacement.patch");
+        Ksp2Patch.FromDiff(_fs, patch, before, after, checkRemovals: true).Dispose();
+        var plan = new InstallPlan();
+        if (rollback)
+            plan.ApplyPatchFile(_fs.Path.Combine(_parent, "missing.patch"));
+        plan.ApplyPatchFile(patch);
+        if (rollback)
+        {
+            var failure = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(plan));
+            Assert.That(failure!.RolledBack, Is.True);
+            Assert.That(_fs.File.ReadAllText(At(path)), Is.EqualTo("player file"));
+        }
+        else
+        {
+            await Apply(plan);
+            Assert.That(_fs.File.ReadAllText(At(child)), Is.EqualTo("patch file"));
+            var next = new InstallPlan();
+            next.Uninstall();
+            await Apply(next);
+        }
+        Assert.That(_fs.File.Exists(At(child)), Is.False);
+    }
+
+    [TestCase("notes.txt", false)]
+    [TestCase("Mods/pilot/my.cfg", true)]
+    [TestCase("Redux/Addressables/old.bundle", false)]
+    public async Task UnusableRollbackArchiveDoesNotLeaveAnUnwrittenReplacementMissing(string file, bool corruptBackup)
+    {
+        if (corruptBackup)
+            DamageLastEntry();
+        else
+            _fs.File.Delete(_archive);
+        Put(file, "prior");
+        string path = PatchFile(file, "replacement");
+        using (var zip = new ZipArchive(_fs.File.Open(path, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update))
+        {
+            zip.GetEntry(file)!.Delete();
+            using var damaged = zip.CreateEntry(file).Open();
+            damaged.Write("bad data"u8);
+        }
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(path);
+        var failure = await Assert.CatchAsync<Exception>(() => Apply(plan));
+        Assert.That(failure!.ToString(), Does.Contain("does not match expected hash"));
+        Assert.That(_fs.File.ReadAllText(At(file)), Is.EqualTo("prior"));
+    }
+
+    [TestCase("added")]
+    [TestCase("removed")]
+    [TestCase("modified")]
+    public async Task UninstallUndoesChangesToStreamingFilesOutsideTheUsualBackup(string change)
+    {
+        const string name = "KSP2_x64_Data/StreamingAssets/Audio/Bank.bin";
+        const string other = "KSP2_x64_Data/StreamingAssets/Audio/unrelated.bin";
+        Put(other, "leave alone");
+        string input = _fs.Path.Combine(_parent, "prior");
+        string output = _fs.Path.Combine(_parent, "result");
+        foreach (string root in new[] { input, output })
+            _fs.Directory.CreateDirectory(_fs.Path.GetDirectoryName(_fs.Path.Combine(root, name))!);
+        if (change != "added")
+        {
+            Put(name, "prior");
+            _fs.File.WriteAllText(_fs.Path.Combine(input, name), "prior");
+        }
+        if (change != "removed")
+            _fs.File.WriteAllText(_fs.Path.Combine(output, name), "replacement");
+        string patch = _fs.Path.Combine(_parent, "assets.patch");
+        Ksp2Patch.FromDiff(_fs, patch, input, output, checkRemovals: true).Dispose();
+        var plan = new InstallPlan();
+        plan.ApplyPatchFile(patch);
+        await Apply(plan);
+        Assert.That(_fs.File.Exists(At(name)), Is.EqualTo(change != "removed"));
+        if (change != "removed")
+            Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("replacement"));
+        var uninstall = new InstallPlan();
+        uninstall.Uninstall();
+        await Apply(uninstall);
+        Assert.That(_fs.File.Exists(At(name)), Is.EqualTo(change != "added"));
+        if (change != "added")
+            Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("prior"));
+        Assert.That(_fs.File.ReadAllText(At(other)), Is.EqualTo("leave alone"));
+    }
+
+    [TestCase("UnityPlayer.dll")]
+    [TestCase("KSP2_x64_Data/globalgamemanagers")]
+    public async Task BackupMissingTheLiveUnityRuntimeStopsBeforeBundleRevert(string runtime)
+    {
+        Put(runtime, "current runtime");
+        var before = Snapshot();
+        var uninstall = new InstallPlan();
+        uninstall.Uninstall();
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => Apply(uninstall));
+        Assert.That(error!.Message, Does.Contain(runtime));
+        Assert.That(_reverts, Is.Zero);
+        Assert.That(Snapshot(), Is.EqualTo(before));
+    }
+
+    [Test]
+    public async Task BackupAssemblySpellingFollowsTheInstallationFileSystem()
+    {
+        const string assembly = "KSP2_x64_Data/Managed/Assembly-CSharp.dll";
+        if (!_fs.File.Exists(At(assembly.ToLowerInvariant())))
+            Assert.Ignore("This installation distinguishes case.");
+        using (var zip = new ZipArchive(_fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update))
+        {
+            zip.GetEntry(assembly)!.Delete();
+            using var code = zip.CreateEntry("KSP2_x64_Data/Managed/assembly-csharp.dll").Open();
+            code.Write("original code"u8);
+        }
+        var uninstall = new InstallPlan();
+        uninstall.Uninstall();
+        await Apply(uninstall);
+        Assert.That(_fs.File.ReadAllText(At(assembly)), Is.EqualTo("original code"));
+    }
+
+    [TestCase("Mods", true)]
+    [TestCase("Mods", false)]
+    [TestCase("Redux/Config", true)]
+    [TestCase("scripts", true)]
+    public async Task RecoveringParkedDirectoriesProtectsFilesAddedAfterTheInterruption(string directory, bool parked)
+    {
+        using (var zip = new ZipArchive(_fs.File.Open(_archive, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update))
+        {
+            using var old = zip.CreateEntry($"{directory}/old.cfg").Open();
+            old.Write("archived"u8);
+        }
+        _fs.File.Delete(_entry.ExePath);
+        _fs.Directory.CreateDirectory(At("UninstallTemp/Missing/Redux/BundleConversion"));
+        if (parked)
+            Put($"UninstallTemp/{directory}/parked.cfg", "parked");
+        else
+            _fs.Directory.CreateDirectory(At($"UninstallTemp/Missing/{directory}"));
+        if (directory != "Redux/Config")
+            Put("UninstallTemp/Redux/Config/player.cfg", "settings");
+        Put($"{directory}/new.cfg", "added since interruption");
+        Put($"{directory}/old.cfg", "archived");
+        var plan = new InstallPlan();
+        plan.Uninstall(keepConfig: true, interruptedInstallationId: _entry.Id);
+        await Apply(plan);
+        Assert.That(_fs.File.ReadAllText(_entry.ExePath), Is.EqualTo("original game"));
+        if (parked)
+            Assert.That(_fs.File.ReadAllText(At($"{directory}/parked.cfg")), Is.EqualTo("parked"));
+        string saved = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+        Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(saved, directory, "new.cfg")), Is.EqualTo("added since interruption"));
+        Assert.That(_fs.File.Exists(_fs.Path.Combine(saved, directory, "old.cfg")), Is.False);
+        Assert.That(_messages.Last(), Does.Contain(saved));
+    }
+
     [TestCase("repatch")]
     [TestCase("revert")]
     [TestCase("uninstall")]
@@ -749,6 +939,13 @@ public class LegacyRestoreSafetyTest
     [TestCase(true)]
     [TestCase(false)]
     public async Task RollbackOnlyRemovesCompletedSwapsThatStillMatchThePatch(bool edited)
+        => await CheckFailedPatchAsync(edited, retry: false);
+
+    [Test]
+    public async Task UninstallAfterBlockedRollbackStillRecognizesPartialPatchWrites()
+        => await CheckFailedPatchAsync(edited: false, retry: true);
+
+    private async Task CheckFailedPatchAsync(bool edited, bool retry)
     {
         const string name = "steam_appid.txt";
         Put(name, "original");
@@ -778,6 +975,21 @@ public class LegacyRestoreSafetyTest
         }
         var plan = new InstallPlan();
         plan.ApplyPatchFile(path);
+        if (retry)
+        {
+            _onOpen = () => throw new IOException("Temporarily unavailable.");
+            var blocked = await Assert.ThrowsAsync<InstallFailedException>(() => Apply(plan));
+            Assert.That(blocked!.RolledBack, Is.False);
+            Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("patch output"));
+            _onOpen = null;
+            var uninstall = new InstallPlan();
+            uninstall.Uninstall();
+            await Apply(uninstall);
+            Assert.That(_fs.File.Exists(At(name)), Is.False);
+            string saved = _fs.Directory.GetDirectories(_parent, "Redux-preserved-*").Single();
+            Assert.That(_fs.File.ReadAllText(_fs.Path.Combine(saved, name)), Is.EqualTo("original"));
+            return;
+        }
         _onRevert = () =>
         {
             Assert.That(_fs.File.ReadAllText(At(name)), Is.EqualTo("patch output"));

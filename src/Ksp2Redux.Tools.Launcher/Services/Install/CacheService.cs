@@ -156,29 +156,32 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         string path = fs.Path.Combine(root, "uninstall.zip");
         using var archive = zip.OpenRead(path);
         var entries = archive.Entries;
-        RequireGameFiles(path, entries);
+        RequireGameFiles(fs, root, path, entries);
         PrepareInterruptedRestore(fs, root, entries);
     }
 
-    // A valid ZIP can still be empty or incomplete. Do not clear a working
-    // installation unless the snapshot can put back the same two files we
-    // require when resuming an interrupted restore.
-    private static void RequireGameFiles(string archivePath, IReadOnlyList<IZipArchiveEntry> entries)
+    // A valid ZIP can still be empty or incomplete. Require the core game
+    // files and refuse to remove a Unity runtime the backup cannot replace.
+    private static void RequireGameFiles(IFileSystem fs, string root, string archivePath, IReadOnlyList<IZipArchiveEntry> entries)
     {
         const string code = "KSP2_x64_Data/Managed/Assembly-CSharp.dll";
-        bool game = false, assembly = false;
+        var comparer = PathComparer(fs, root);
+        var required = new HashSet<string>(comparer) { Ksp2Install.KSP2_EXE_NAME, code };
+        foreach (string runtime in new[] { "UnityPlayer.dll", "KSP2_x64_Data/globalgamemanagers" })
+        {
+            if (fs.File.Exists(fs.Path.Combine(root, runtime)))
+                required.Add(runtime);
+        }
         foreach (var entry in entries)
         {
             if (entry.Length <= 0 || (entry.ExternalAttributes & (int)FileAttributes.Directory) != 0)
                 continue;
-            string name = entry.FullName.Replace('\\', '/');
-            game |= name == Ksp2Install.KSP2_EXE_NAME;
-            assembly |= name == code;
-            if (game && assembly)
+            required.Remove(entry.FullName.Replace('\\', '/'));
+            if (required.Count == 0)
                 return;
         }
 
-        var detail = LocalizationService.Default.Message("Cache.MissingGameFile", game ? code : Ksp2Install.KSP2_EXE_NAME);
+        var detail = LocalizationService.Default.Message("Cache.MissingGameFile", required.First());
         throw LocalizationService.Default.Message("Cache.ReadFailed", archivePath, detail)
             .ToException(message => new InvalidDataException(message)
                 { Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true } });
@@ -399,7 +402,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             if (files is not null)
                 recovery = new LegacyFileRecovery(fileSystem, directory, entries.Select(entry => entry.FullName), log, patchOutputs);
             VerifyEntries(directory, archivePath, entries, extracted, recovery, ct);
-            RequireGameFiles(archivePath, entries);
+            RequireGameFiles(fileSystem, directory, archivePath, entries);
             string[] mods = ModFoldersToPreserve(fileSystem, directory, entries);
             ct.ThrowIfCancellationRequested();
             recovery?.ReserveIfNeeded(files!);
@@ -432,7 +435,8 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 ct.ThrowIfCancellationRequested();
                 ValidateArchiveDestination(directory, entry.FullName);
                 string name = entry.FullName.Replace(fileSystem.Path.DirectorySeparatorChar, '/');
-                bool fingerprint = extracted is not null || !LegacyFileRecovery.IsStockPayload(name);
+                bool fingerprint = extracted is not null || !LegacyFileRecovery.IsStockPayload(name) ||
+                    name is "KSP2_x64_Data/boot.config" or "KSP2_x64_Data/Plugins/Steamworks.NET.txt";
                 using var item = verification.BeginFile();
                 long read = 0;
                 try
@@ -505,6 +509,20 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
 
             if (fileSystem.Directory.Exists(temp))
                 RestoreSavedDirectories();
+
+            // Older ZIPs require parking whole mod folders. Retire verified
+            // patch output while it is still visible at its installed path.
+            if (recovery != null)
+            {
+                foreach (string dir in keep)
+                    recovery.RetirePatchOutputs(fileSystem.Path.Combine(directory, dir), dir.Replace('/', fileSystem.Path.DirectorySeparatorChar));
+                if (keepSettings)
+                {
+                    foreach (string setting in PlayerSettings)
+                        recovery.RetireSetting(setting);
+                }
+                recovery.ProtectArchivedStreamingFiles();
+            }
 
             try
             {
@@ -619,15 +637,21 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 {
                     if (!recorded || fileSystem.Directory.Exists(absent)) throw UnsafeInterruptedRestore();
                     fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(live)!);
-                    fileSystem.File.Move(saved, live, overwrite: upgrade is null || upgrade.TryConsumeFile(live));
+                    recovery?.ClearParkedPath(live);
+                    fileSystem.File.Move(saved, live, overwrite: upgrade?.TryConsumeFile(live) == true);
                 }
                 else if (fileSystem.Directory.Exists(absent))
                 {
                     if (fileSystem.Directory.EnumerateFileSystemEntries(absent).Any()) throw UnsafeInterruptedRestore();
                     if (fileSystem.File.Exists(live))
                     {
-                        upgrade?.Require(live, directory: false);
-                        fileSystem.File.Delete(live);
+                        if (recovery != null)
+                            recovery.ClearParkedPath(live);
+                        else
+                        {
+                            upgrade?.Require(live, directory: false);
+                            fileSystem.File.Delete(live);
+                        }
                     }
                 }
             }
@@ -645,7 +669,10 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 {
                     if (!recorded && !(keepConfig && dir == CONFIG))
                         continue;
-                    DeleteRestoreDirectory(fileSystem, live);
+                    if (recovery != null)
+                        recovery.ClearParkedPath(live);
+                    else
+                        DeleteRestoreDirectory(fileSystem, live);
                 }
                 if (parked)
                 {
@@ -710,8 +737,9 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
     {
         if (ignored is not null && IsIgnored(fs, dir, prefix, ignored))
         {
-            if (recovery != null && IsModFolder(fs, dir, prefix.Replace(fs.Path.DirectorySeparatorChar, '/')))
-                recovery.RetireModOutputs(dir, prefix);
+            if (recovery != null && (IsModFolder(fs, dir, prefix.Replace(fs.Path.DirectorySeparatorChar, '/')) ||
+                PathComparer(fs, dir).Equals(prefix, fs.Path.Combine("KSP2_x64_Data", "StreamingAssets"))))
+                recovery.RetirePatchOutputs(dir, prefix);
             return false;
         }
 

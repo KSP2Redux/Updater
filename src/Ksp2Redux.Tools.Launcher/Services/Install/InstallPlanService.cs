@@ -473,9 +473,17 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
 
         async Task ApplyPatchAsync(Ksp2Patch patch)
         {
-            recovery.Prepare(patch);
-            await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false, recovery.RecordWrite);
-            recovery.Save();
+            try
+            {
+                await patch.AsyncApply(environmentProvider, install, patchLog, patchLog, logFiles: false,
+                    recovery.RecordWrite, () => recovery.Prepare(patch, zipFileService));
+            }
+            finally
+            {
+                // A sibling operation can fail after other swaps have completed.
+                // A later uninstall still needs those hashes if rollback is blocked.
+                recovery.Save();
+            }
         }
 
         foreach (var step in installPlan.Steps)
@@ -832,6 +840,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         installationStateService.EnsureLegacyMutationAllowed(install);
         if (!fileSystem.File.Exists(fileSystem.Path.Combine(install, "uninstall.zip")))
         {
+            recovery.RestoreLooseInputs(includeRuntime: true);
             ExceptionDispatchInfo.Capture(original).Throw();
             return; // unreachable, keeps the compiler happy
         }
@@ -855,6 +864,14 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         catch (Exception rollbackEx)
         {
             rollbackFailure = rollbackFailure is null ? rollbackEx : new AggregateException(rollbackFailure, rollbackEx);
+            try
+            {
+                recovery.RestoreLooseInputs(includeRuntime: true);
+            }
+            catch (Exception recoveryEx)
+            {
+                rollbackFailure = new AggregateException(rollbackFailure, recoveryEx);
+            }
         }
 
         if (rollbackFailure is null)

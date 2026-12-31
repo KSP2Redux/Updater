@@ -310,7 +310,8 @@ public class Ksp2Patch : IDisposable
         Action<string>? log,
         Action<string>? error,
         bool logFiles,
-        Action<string, byte[]>? written
+        Action<string, byte[]>? written,
+        Action? prepare = null
     )
     {
         if (!_fileSystem.Directory.Exists(targetDirectory))
@@ -347,15 +348,37 @@ public class Ksp2Patch : IDisposable
                 }
             }
 
-            // 2. Patch in parallel
+            // A damaged patch must fail extraction before the launcher displaces any files.
+            prepare?.Invoke();
+
+            // A diff can replace a file with a directory, or the reverse. Finish
+            // removals before starting writes under any of the same names.
+            using var applying = new FileWorkProgress(InstallProgressMessages.ApplyingPatches, operations.Length,
+                new InstallProgressMessage(""));
+            foreach (var operation in operations)
+            {
+                if (operation.Action != PatchOperation.PatchAction.Remove)
+                    continue;
+                using var item = applying.BeginFile();
+                string name = NormalizeEntryPath(operation.FileName);
+                string path = ResolveContainedPath(targetDirectory, name);
+                detail?.Invoke($"Deleting {name}");
+                if (_fileSystem.Directory.Exists(path))
+                    _fileSystem.Directory.Delete(path, true);
+                else if (_fileSystem.File.Exists(path))
+                    _fileSystem.File.Delete(path);
+                item.Complete();
+            }
+
+            // Apply the remaining independent writes in parallel.
             int maxConcurrency = Math.Max(environmentProvider.ProcessorCount, 2);
             using var semaphore = new SemaphoreSlim(maxConcurrency);
             var tasks = new List<Task>();
 
-            using var applying = new FileWorkProgress(InstallProgressMessages.ApplyingPatches, operations.Length,
-                new InstallProgressMessage(""));
             foreach (PatchOperation operation in operations)
             {
+                if (operation.Action == PatchOperation.PatchAction.Remove)
+                    continue;
                 await semaphore.WaitAsync();
 
                 tasks.Add(Task.Run(async () =>
@@ -453,19 +476,6 @@ public class Ksp2Patch : IDisposable
                                 catch { /* best-effort cleanup */ }
                             }
                         }
-                        else if (operation.Action == PatchOperation.PatchAction.Remove)
-                        {
-                            detail?.Invoke($"Deleting {trueName}");
-
-                            if (_fileSystem.Directory.Exists(targetPath))
-                            {
-                                _fileSystem.Directory.Delete(targetPath, true);
-                            }
-                            else if (_fileSystem.File.Exists(targetPath))
-                            {
-                                _fileSystem.File.Delete(targetPath);
-                            }
-                        }
                         else // Add
                         {
                             detail?.Invoke($"Copying {trueName} from patch");
@@ -507,8 +517,7 @@ public class Ksp2Patch : IDisposable
                         }
                         // Report only verified swaps, including those completed before another
                         // parallel operation failed. A file skipped on retry was not written.
-                        if (operation.Action != PatchOperation.PatchAction.Remove)
-                            written?.Invoke(_fileSystem.Path.GetRelativePath(targetDirectory, targetPath), operation.FinalHash!);
+                        written?.Invoke(_fileSystem.Path.GetRelativePath(targetDirectory, targetPath), operation.FinalHash!);
                         item.Complete();
                     }
                     finally

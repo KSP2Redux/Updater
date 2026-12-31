@@ -75,6 +75,43 @@ public partial class CacheService
 
         internal void RecordOriginal(string name, byte[] hash) => _originalHashes[name] = hash;
 
+        // An interrupted extraction can leave a mix of archived files and new
+        // player files at a parked path. Only discard bytes we recognize.
+        internal void ClearParkedPath(string path)
+        {
+            if (_fs.Directory.Exists(path))
+            {
+                var folder = _fs.DirectoryInfo.New(path);
+                RejectLink(folder);
+                foreach (var child in folder.GetFileSystemInfos())
+                    ClearParkedPath(child.FullName);
+                folder.Delete();
+                return;
+            }
+
+            var file = _fs.FileInfo.New(path);
+            if (!file.Exists)
+                return;
+            RejectLink(file);
+            string relative = _fs.Path.GetRelativePath(_root, path);
+            string name = relative.Replace(_fs.Path.DirectorySeparatorChar, '/');
+            if (MatchesOutput(relative) || MatchesOriginal(name, path))
+            {
+                file.IsReadOnly = false;
+                file.Delete();
+                return;
+            }
+            Preserve(file, relative);
+        }
+
+        private bool MatchesOriginal(string name, string path)
+        {
+            if (!_originalHashes.TryGetValue(name, out var original))
+                return false;
+            using var input = _fs.File.OpenRead(path);
+            return SHA256.HashData(input).AsSpan().SequenceEqual(original);
+        }
+
         private FileAction Classify(string relative)
         {
             string name = relative.Replace(_fs.Path.DirectorySeparatorChar, '/');
@@ -92,11 +129,8 @@ public partial class CacheService
 
             // Old snapshots include personal files even inside runtime folders.
             // Check those before applying the broader rule for stale additions.
-            if (_originalHashes.TryGetValue(name, out var original))
-            {
-                using var input = _fs.File.OpenRead(_fs.Path.Combine(_root, relative));
-                return SHA256.HashData(input).AsSpan().SequenceEqual(original) ? FileAction.Restore : FileAction.Preserve;
-            }
+            if (_originalHashes.ContainsKey(name))
+                return MatchesOriginal(name, _fs.Path.Combine(_root, relative)) ? FileAction.Restore : FileAction.Preserve;
             if (IsRuntimeLocation(_fs, name)) return FileAction.Preserve;
             return Conflicts(name) ? FileAction.Preserve : FileAction.Leave;
         }
@@ -151,30 +185,80 @@ public partial class CacheService
             return SHA256.HashData(input).AsSpan().SequenceEqual(written);
         }
 
-        // A patch can explicitly name a file inside a mod folder. The ordinary
-        // restore deliberately skips these trees. Visit only known output folders
-        // and only retire unchanged patch files, leaving every other entry alone.
-        internal void RetireModOutputs(string directory, string prefix)
+        internal void RetireSetting(string setting)
         {
-            if (!_outputFolders.Contains(prefix))
+            string relative = setting.Replace('/', _fs.Path.DirectorySeparatorChar);
+            if (_patchOutputs?.ContainsKey(relative) != true)
                 return;
+            var file = _fs.FileInfo.New(_fs.Path.Combine(_root, relative));
+            if (!file.Exists)
+                return;
+            RejectLink(file);
+            if (MatchesOutput(relative))
+                file.Delete();
+        }
+
+        // A patch can write into a directory that ordinary restoration skips.
+        // Only visit branches containing recorded outputs. Remove empty parents
+        // of those outputs so a displaced file can return to the same name.
+        internal bool RetirePatchOutputs(string directory, string prefix)
+        {
+            if (!_outputFolders.Contains(prefix) || !_fs.Directory.Exists(directory))
+                return false;
             var folder = _fs.DirectoryInfo.New(directory);
             RejectLink(folder);
+            bool retired = false;
             foreach (var item in folder.GetFileSystemInfos())
             {
                 string relative = _fs.Path.Combine(prefix, item.Name);
-                if (item is IDirectoryInfo)
+                if (item is IDirectoryInfo child)
                 {
-                    RetireModOutputs(item.FullName, relative);
+                    if (RetirePatchOutputs(item.FullName, relative))
+                    {
+                        retired = true;
+                        if (!child.EnumerateFileSystemInfos().Any())
+                            child.Delete();
+                    }
                     continue;
                 }
                 if (_patchOutputs?.ContainsKey(relative) != true)
                     continue;
                 RejectLink(item);
                 if (MatchesOutput(relative))
+                {
                     item.Delete();
+                    retired = true;
+                }
+            }
+            return retired;
+        }
+
+        internal void ProtectArchivedStreamingFiles()
+        {
+            foreach (string name in _originalHashes.Keys)
+            {
+                if (!IsStreamingFile(name))
+                    continue;
+                string relative = name.Replace('/', _fs.Path.DirectorySeparatorChar);
+                string path = _root;
+                foreach (string part in relative.Split(_fs.Path.DirectorySeparatorChar)[..^1])
+                {
+                    path = _fs.Path.Combine(path, part);
+                    if (!_fs.Directory.Exists(path))
+                        break;
+                    RejectLink(_fs.DirectoryInfo.New(path));
+                }
+                var file = _fs.FileInfo.New(_fs.Path.Combine(_root, relative));
+                if (file.Exists)
+                {
+                    RejectLink(file);
+                    HandleFile(file, relative);
+                }
             }
         }
+
+        internal bool IsStreamingFile(string name) =>
+            name.StartsWith("KSP2_x64_Data/StreamingAssets/", _comparison);
 
         internal void ProtectConflict(string relative, PatchOperation.PatchAction action, byte[]? original,
             Dictionary<string, string> saved)
@@ -224,29 +308,35 @@ public partial class CacheService
             {
                 RejectLink(file);
                 string portable = name.Replace(_fs.Path.DirectorySeparatorChar, '/');
-                if (MatchesOutput(name) || IsStockPayload(portable) || IsPlayerSetting(_fs, _root, portable))
+                if (MatchesOutput(name) || IsStockPayload(portable))
                 {
                     if (!remove && !input && name != relative)
                         file.Delete();
                     return;
                 }
 
-                bool loose = !IsRuntimeLocation(_fs, portable) ||
-                    ModFolders.Any(folder => portable.StartsWith(folder + "/", _comparison));
                 if (input)
                 {
                     // A diff must read the original in place. A mismatched input will
                     // be rejected by the patcher, so leave it untouched.
-                    if (!loose)
-                        return;
                     using var stream = file.OpenRead();
                     if (!SHA256.HashData(stream).AsSpan().SequenceEqual(original))
                         return;
                 }
                 string backup = Preserve(file, name, copy: input);
-                if (loose)
-                    saved[name] = backup;
+                saved[name] = backup;
             }
+        }
+
+        internal static bool RestoreOnRollback(IFileSystem fs, string root, string name)
+        {
+            var comparison = PathComparer(fs, root) == StringComparer.OrdinalIgnoreCase
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string portable = name.Replace(fs.Path.DirectorySeparatorChar, '/');
+            return !IsRuntimeLocation(fs, portable) || IsPlayerSetting(fs, root, portable) ||
+                   portable.StartsWith(CONFIG + "/", comparison) ||
+                   portable.StartsWith("KSP2_x64_Data/StreamingAssets/", comparison) ||
+                   ModFolders.Any(folder => portable.StartsWith(folder + "/", comparison));
         }
 
         private string Reserve()
