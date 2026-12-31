@@ -406,7 +406,7 @@ public class Ksp2Patch : IDisposable
                         // attempt at this same plan got partway through before failing elsewhere, this
                         // file may already be sitting in its correct final state. Retrying the whole
                         // plan shouldn't mean redownloading/reapplying files that are already done.
-                        if (operation.Action is PatchOperation.PatchAction.Patch or PatchOperation.PatchAction.Add &&
+                        if (operation.Action == PatchOperation.PatchAction.Add &&
                             operation.FinalHash is not null && _fileSystem.File.Exists(targetPath))
                         {
                             await using FileSystemStream existingFile = _fileSystem.File.OpenRead(targetPath);
@@ -420,7 +420,6 @@ public class Ksp2Patch : IDisposable
 
                         if (operation.Action == PatchOperation.PatchAction.Patch)
                         {
-                            detail?.Invoke($"Applying binary patch to {trueName}");
                             IDirectoryInfo? parent = _fileSystem.FileInfo.New(targetPath).Directory;
                             _fileSystem.Directory.CreateDirectory(parent!.FullName);
                             if (!_fileSystem.File.Exists(targetPath))
@@ -433,7 +432,7 @@ public class Ksp2Patch : IDisposable
                             // before ever touching the real target file, instead of truncating the
                             // target up front - a crash or disk-full mid-write must never leave the
                             // live game file half-written.
-                            string swapPath = SwapPath(targetPath);
+                            string? swapPath = null;
                             try
                             {
                                 FileSystemStream? opened = null;
@@ -445,13 +444,24 @@ public class Ksp2Patch : IDisposable
                                 // below replaces it, which Windows refuses while a handle is open.
                                 await using (FileSystemStream originalFile = opened!)
                                 {
-                                    if (!await ValidateFileHashAsync(originalFile, operation.OriginalHash!))
+                                    // Check for a completed retry and verify the input in one pass.
+                                    byte[] hash = await SHA256.HashDataAsync(originalFile);
+                                    if (hash.AsSpan().SequenceEqual(operation.FinalHash))
+                                    {
+                                        detail?.Invoke($"{trueName} already matches the expected result, skipping.");
+                                        item.Complete();
+                                        return;
+                                    }
+                                    if (!hash.AsSpan().SequenceEqual(operation.OriginalHash))
                                     {
                                         throw new InvalidDataException(
                                             $"File {originalFile.Name} does not match expected hash {FormatHash(operation.OriginalHash!)}. Cannot apply patch! Check that the Redux patch you are applying is for the version of the game (Steam, portable zip, or Epic) you are patching."
                                         );
                                     }
 
+                                    originalFile.Position = 0;
+                                    detail?.Invoke($"Applying binary patch to {trueName}");
+                                    swapPath = SwapPath(targetPath);
                                     await using (FileSystemStream swapFile = _fileSystem.File.Open(
                                                      swapPath, FileMode.Create, FileAccess.ReadWrite))
                                     {
@@ -485,7 +495,7 @@ public class Ksp2Patch : IDisposable
                             }
                             finally
                             {
-                                try { if (_fileSystem.File.Exists(swapPath)) _fileSystem.File.Delete(swapPath); }
+                                try { if (swapPath != null && _fileSystem.File.Exists(swapPath)) _fileSystem.File.Delete(swapPath); }
                                 catch { /* best-effort cleanup */ }
                             }
                         }

@@ -101,7 +101,7 @@ public partial class CacheService
             RejectLink(file);
             string relative = _fs.Path.GetRelativePath(_root, path);
             string name = relative.Replace(_fs.Path.DirectorySeparatorChar, '/');
-            if (MatchesOutput(relative) || MatchesOriginal(name, path))
+            if (MatchesKnownFile(relative, _originalHashes.GetValueOrDefault(name)))
             {
                 file.IsReadOnly = false;
                 file.Delete();
@@ -110,15 +110,19 @@ public partial class CacheService
             Preserve(file, relative);
         }
 
-        private bool MatchesOriginal(string name, string path)
+        // A path can have both a stock and a patch fingerprint. Read it once.
+        private bool MatchesKnownFile(string relative, byte[]? original = null)
         {
-            if (!_originalHashes.TryGetValue(name, out var original))
+            byte[]? written = _patchOutputs?.GetValueOrDefault(relative);
+            if (written is null && original is null)
                 return false;
-            using var input = _fs.File.OpenRead(path);
-            return SHA256.HashData(input).AsSpan().SequenceEqual(original);
+            using var input = _fs.FileStream.New(_fs.Path.Combine(_root, relative), FileMode.Open,
+                FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
+            var hash = SHA256.HashData(input).AsSpan();
+            return hash.SequenceEqual(written) || hash.SequenceEqual(original);
         }
 
-        private FileAction Classify(string relative)
+        private FileAction Classify(string relative, bool checkContents = true)
         {
             string name = relative.Replace(_fs.Path.DirectorySeparatorChar, '/');
             // These have their own parking and removal rules. Explicit uninstall
@@ -128,16 +132,14 @@ public partial class CacheService
                 name.StartsWith(BUNDLE_CONVERSION + "/", _comparison) || name.StartsWith(UNINSTALL_TEMP + "/", _comparison))
                 return FileAction.Restore;
 
-            if (_targets.Contains(name) && !_originalHashes.ContainsKey(name))
+            byte[]? original = _originalHashes.GetValueOrDefault(name);
+            if (_targets.Contains(name) && original is null)
                 return FileAction.Restore;
-            if (MatchesOutput(relative))
+            if (checkContents && MatchesKnownFile(relative, original))
                 return FileAction.Restore;
 
-            // Old snapshots include personal files even inside runtime folders.
-            // Check those before applying the broader rule for stale additions.
-            if (_originalHashes.ContainsKey(name))
-                return MatchesOriginal(name, _fs.Path.Combine(_root, relative)) ? FileAction.Restore : FileAction.Preserve;
-            if (IsRuntimeLocation(_fs, name)) return FileAction.Preserve;
+            if (original is not null || IsRuntimeLocation(_fs, name))
+                return FileAction.Preserve;
             return Conflicts(name, _targets, _directories) ? FileAction.Preserve : FileAction.Leave;
         }
 
@@ -176,19 +178,21 @@ public partial class CacheService
                     name.EndsWith(".so", ignoreCase) || name.EndsWith(".dylib", ignoreCase)));
         }
 
-        // Find out whether the parent is writable before undoing any bundle edits.
+        // Reserve by name before reverting bundles. Only a failed reservation needs
+        // an early content check to tell if the restore can proceed without moving files.
         internal void ReserveIfNeeded(List<string> files)
         {
-            if (files.Exists(path => Classify(path) == FileAction.Preserve))
+            if (!files.Exists(path => Classify(path, checkContents: false) == FileAction.Preserve))
+                return;
+            try
+            {
                 Reserve();
-        }
-
-        private bool MatchesOutput(string relative)
-        {
-            if (_patchOutputs == null || !_patchOutputs.TryGetValue(relative, out var written))
-                return false;
-            using var input = _fs.File.OpenRead(_fs.Path.Combine(_root, relative));
-            return SHA256.HashData(input).AsSpan().SequenceEqual(written);
+            }
+            catch (IOException)
+            {
+                if (files.Exists(path => Classify(path) == FileAction.Preserve))
+                    throw;
+            }
         }
 
         internal void RetireSetting(string setting)
@@ -200,7 +204,7 @@ public partial class CacheService
             if (!file.Exists)
                 return;
             RejectLink(file);
-            if (MatchesOutput(relative))
+            if (MatchesKnownFile(relative))
                 file.Delete();
         }
 
@@ -230,7 +234,7 @@ public partial class CacheService
                 if (_patchOutputs?.ContainsKey(relative) != true)
                     continue;
                 RejectLink(item);
-                if (MatchesOutput(relative))
+                if (MatchesKnownFile(relative))
                 {
                     item.Delete();
                     retired = true;
@@ -325,7 +329,7 @@ public partial class CacheService
             {
                 RejectLink(file);
                 string portable = name.Replace(_fs.Path.DirectorySeparatorChar, '/');
-                if (MatchesOutput(name) || IsStockPayload(portable))
+                if (IsStockPayload(portable) || (!input && MatchesKnownFile(name)))
                 {
                     if (!remove && !input && name != relative)
                         file.Delete();
@@ -334,8 +338,10 @@ public partial class CacheService
 
                 if (input)
                 {
-                    // A diff must read the original in place. A mismatched input will
-                    // be rejected by the patcher, so leave it untouched.
+                    // The patcher verifies the input before writing. If it expects a
+                    // previous output, any other bytes will be left untouched.
+                    if (original is { Length: 32 } && original.AsSpan().SequenceEqual(_patchOutputs?.GetValueOrDefault(name)))
+                        return;
                     using var stream = file.OpenRead();
                     if (!SHA256.HashData(stream).AsSpan().SequenceEqual(original))
                         return;

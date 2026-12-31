@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Wrappers;
 using Ksp2Redux.Tools.Launcher.Services.Install;
@@ -72,6 +73,55 @@ public class CacheServiceTest
 
         Assert.That(fs.File.ReadAllText(note), Is.EqualTo("player notes"));
         zip.Verify(z => z.ExtractToDirectory(It.IsAny<IZipArchive>(), InstallDir, true), Times.Once);
+    }
+
+    [Test]
+    public void RestoreChecksTheLiveOutputOnlyAtRemovalAndKeepsLateEdits()
+    {
+        var (service, fs, zip) = MakeService();
+        const string name = "game.dll";
+        string path = fs.Path.Combine(InstallDir, name);
+        string backup = fs.Path.Combine(InstallDir, "uninstall.zip");
+        fs.File.WriteAllText(path, "installed");
+        fs.File.WriteAllText(backup, "snapshot");
+        zip.Setup(z => z.OpenRead(backup)).Returns(TestHelpers.LegacyGameArchive);
+        var outputs = new Dictionary<string, byte[]> { [name] = SHA256.HashData("installed"u8) };
+        int Reads() => fs.Statistics.FileStream[path].Methods.Count(call => call.Name is "Read" or "ReadAsync");
+
+        using var restore = service.OpenRestore(InstallDir, CancellationToken.None, patchOutputs: outputs);
+        Assert.That(Reads(), Is.Zero, "Reservation should only inspect names.");
+        fs.File.WriteAllText(path, "player edit during revert");
+        restore.Restore();
+
+        Assert.That(Reads(), Is.EqualTo(2), "One short read and EOF.");
+        string folder = fs.Directory.EnumerateDirectories(fs.Path.GetDirectoryName(InstallDir)!, "Redux-preserved-*").Single();
+        Assert.That(fs.File.ReadAllText(fs.Path.Combine(folder, name)), Is.EqualTo("player edit during revert"));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void RestoreWithReadOnlyParentNeedsRecoveryOnlyForChangedOutputs(bool edited)
+    {
+        var (service, fs, zip) = MakeService();
+        string path = fs.Path.Combine(InstallDir, "game.dll");
+        string backup = fs.Path.Combine(InstallDir, "uninstall.zip");
+        fs.File.WriteAllText(path, edited ? "player edit" : "installed");
+        fs.File.WriteAllText(backup, "snapshot");
+        zip.Setup(z => z.OpenRead(backup)).Returns(TestHelpers.LegacyGameArchive);
+        var outputs = new Dictionary<string, byte[]> { ["game.dll"] = SHA256.HashData("installed"u8) };
+        using var denied = fs.Intercept.Creating(FileSystemTypes.Directory,
+            _ => throw new UnauthorizedAccessException("read-only parent"), "Redux-preserved-*");
+        if (edited)
+        {
+            Assert.Throws<IOException>(() => service.OpenRestore(InstallDir, CancellationToken.None, patchOutputs: outputs));
+            Assert.That(fs.File.ReadAllText(path), Is.EqualTo("player edit"));
+            Assert.That(fs.File.Exists(backup), Is.True);
+            return;
+        }
+
+        using var restore = service.OpenRestore(InstallDir, CancellationToken.None, patchOutputs: outputs);
+        restore.Restore();
+        Assert.That(fs.File.Exists(path), Is.False);
     }
 
     [Test]
