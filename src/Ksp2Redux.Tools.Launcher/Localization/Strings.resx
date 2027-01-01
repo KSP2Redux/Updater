@@ -1215,9 +1215,9 @@ softwareupdate --install-rosetta --agree-to-license</value>
   </data>
   <data name="Install.Error.RefreshRelease" xml:space="preserve">
     <value>Refresh the release list and select an available build.</value>
-    <comment>Advice when the selected release could not be confirmed before preparing any files.</comment>
+    <comment>Advice when the selected release is no longer available, including at final verification.</comment>
   </data>
-  <data name="Home.Log.PreparationFailed" xml:space="preserve">
+  <data name="Install.Error.PreparationFailed" xml:space="preserve">
     <value>Preparation stopped before the release was applied. Check that the game files are accessible and retry. If the problem persists, reinstall Redux from a clean copy of KSP2.</value>
     <comment>Shown when preparation fails before applying the release.</comment>
   </data>

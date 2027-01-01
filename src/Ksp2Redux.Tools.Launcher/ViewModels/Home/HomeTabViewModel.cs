@@ -1071,21 +1071,8 @@ public partial class HomeTabViewModel : ViewModelBase
         _ksp2InstallService.UpdateLastInstalledVersion(_ksp2InstallService.Ksp2?.GameVersion);
     }
 
-    private static PatchDownloadException? FindPatchDownloadException(Exception? exception)
-    {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is PatchDownloadException downloadException)
-            {
-                return downloadException;
-            }
-        }
-        return null;
-    }
-
     private bool CanOfferMirrorSwitch(Exception? exception) =>
-        FindPatchDownloadException(exception) is { CanSwitchSource: true } downloadFailure &&
-        downloadFailure.DownloadSource == _launcherConfigService.Config.PatchDownloadSource;
+        FullSourcePreparationService.FailedMirror(exception) is { } failed && failed == _launcherConfigService.Config.PatchDownloadSource;
 
     public async Task InstallFromPatchFile(string path)
     {

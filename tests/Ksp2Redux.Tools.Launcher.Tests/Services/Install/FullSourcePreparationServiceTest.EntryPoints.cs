@@ -295,17 +295,29 @@ public partial class FullSourcePreparationServiceTest
     }
 
     [AvaloniaTest]
-    public async Task DecliningAnotherMirrorSuggestsRetryWithoutReinstalling()
+    [TestCase(null)]
+    [TestCase("release.json")]
+    [TestCase("pack-000000.bin")]
+    public async Task DecliningAnotherMirrorSuggestsRetryWithoutReinstalling(string? legacyFailure)
     {
         var fixture = PublicRecipe(PatchDownloadSource.GitHub);
+        using var services = (ServiceProvider)Services(fixture);
+        if (legacyFailure is not null)
+        {
+            fixture.Entry.KeepStockBackup = false;
+            PutLegacyBackup(fixture);
+            Mock.Get(services.GetRequiredService<ICacheRestore>()).Setup(cache => cache.Restore(false, true))
+                .Callback(() => fixture.Fs.File.Delete(BackupPath(fixture)));
+        }
         var messages = new Mock<IMessageBoxService>();
         messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
             ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(ButtonResult.Yes);
         messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
             ButtonEnum.YesNo, Icon.None, null, Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(ButtonResult.No);
-        var home = await OpenHomeAsync(fixture, messages: messages.Object);
+        var home = await OpenHomeAsync(fixture, services, messages.Object);
         home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
-        fixture.ResponseOverride = (_, _, _) => new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        fixture.ResponseOverride = (url, offset, _) => legacyFailure is null || new Uri(url).Segments.Last() == legacyFailure
+            ? new HttpResponseMessage(System.Net.HttpStatusCode.NotFound) : fixture.Response(url, offset);
         await home.UpdateRedux();
 
         messages.Verify(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.Contains("Download Failed")),
@@ -313,6 +325,12 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(home.InstallLogEntries.Last().Text, Does.Contain("retry").And.Not.Contain("reinstall"));
         Assert.That(home.InstallLogEntries.Last().Kind, Is.EqualTo(InstallLogKind.Notice));
         Assert.That(home.HasInstallError, Is.True);
+        if (legacyFailure is not null)
+        {
+            string status = legacyFailure == "release.json" ? "current installation is unchanged" : "Restored your previous Redux installation";
+            Assert.That(home.InstallLogEntries.Select(entry => entry.Text), Has.Some.Contains(status));
+            Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.True);
+        }
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
 
         fixture.ResponseOverride = null;
@@ -362,6 +380,88 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
     }
 
+    private static void WithdrawRelease(Fixture fixture, int missingAt)
+    {
+        int reads = 0;
+        fixture.Transport.Setup(service => service.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                if (++reads == missingAt)
+                    fixture.Patch = fixture.Patch with { FullSource = fixture.Patch.FullSource! with { ReleaseId = "replacement" } };
+                return new TrustedReleaseManifest(fixture.Published(), AUTHORITY);
+            });
+    }
+
+    [TestCase("apply", 1), TestCase("apply", 2), TestCase("apply", 3)]
+    [TestCase("repair", 1), TestCase("repair", 2), TestCase("repair", 3)]
+    [TestCase("legacy", 2), TestCase("legacy", 3), TestCase("legacy", 4)]
+    [TestCase("install", 2)]
+    public async Task CliWithdrawnReleaseAlwaysSuggestsRefresh(string operation, int missingAt)
+    {
+        var fixture = Create();
+        using var services = (ServiceProvider)Services(fixture);
+        if (operation == "repair")
+            await InstallWithoutStockAsync(fixture, services.GetRequiredService<IInstallPlanService>());
+        if (operation == "legacy")
+        {
+            PutLegacyBackup(fixture);
+            Mock.Get(services.GetRequiredService<ICacheRestore>()).Setup(cache => cache.Restore(false, true))
+                .Callback(() => fixture.Fs.File.Delete(BackupPath(fixture)));
+        }
+        WithdrawRelease(fixture, missingAt);
+        using var output = new StringWriter();
+        var context = new CliContext(services, new CliOutput(output, isJson: true));
+        int exit = operation == "install"
+            ? await new InstallCommand().RunWithContextAsync(context, new InstallSettings
+            {
+                Version = VERSION, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
+            })
+            : await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
+            {
+                Operation = operation == "legacy" ? "apply" : operation,
+                Release = RELEASE_ID, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
+            });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED), output.ToString());
+        using var result = System.Text.Json.JsonDocument.Parse(output.ToString());
+        Assert.That(result.RootElement.GetProperty("error").GetString(),
+            Does.Contain(RELEASE_ID).And.Contain("Refresh").And.Not.Contain("invalid state").And.Not.Contain("reinstall"));
+        if (operation == "legacy")
+            Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.True);
+        AssertTree(fixture.Fs, fixture.Install, operation == "repair" ? fixture.Target : fixture.Stock);
+    }
+
+    [AvaloniaTest]
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task HomeReleaseChangesGiveOnlyTheRelevantNextStep(bool newerSchema)
+    {
+        var fixture = Create();
+        using var services = (ServiceProvider)Services(fixture);
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
+            ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(ButtonResult.Yes);
+        var home = await OpenHomeAsync(fixture, services, messages.Object);
+        home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+        if (newerSchema)
+        {
+            var newer = Assert.Throws<InvalidDataException>(() => ReleaseManifestValidator.Read("""{"schemaVersion":99}"""u8.ToArray()));
+            fixture.Transport.Setup(service => service.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(newer!);
+        }
+        else
+        {
+            // Home selected the build from its displayed feed. The second trusted read verifies the prepared files.
+            WithdrawRelease(fixture, 2);
+        }
+        await home.UpdateRedux();
+        string last = home.InstallLogEntries.Last().Text;
+        Assert.That(last, Does.Contain(newerSchema ? "Update the launcher" : "Refresh"));
+        Assert.That(last, Does.Not.Contain(newerSchema ? "Refresh" : "Update the launcher").And.Not.Contain("reinstall"));
+        Assert.That(home.HasInstallError, Is.True);
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+    }
+
     [TestCase("apply")]
     [TestCase("repair")]
     public async Task ExplicitCliDownloadFailureOffersRetryAndReturnsInstallFailed(string operation)
@@ -382,6 +482,70 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(result.RootElement.GetProperty("error").GetString(),
             Does.Contain("retry").And.Not.Contain("reinstall").And.Not.Contain("invalid state"));
         AssertTree(fixture.Fs, fixture.Install, operation == "repair" ? fixture.Target : fixture.Stock);
+    }
+
+    [TestCase("signed-out")]
+    [TestCase("no-servers")]
+    [TestCase("timed-out")]
+    [TestCase("cancelled")]
+    public async Task PinnedDepotFailureKeepsSteamInstructionsAndUserCancellation(string scenario)
+    {
+        var fixture = Create();
+        fixture.Fs.File.Delete(At(fixture.Fs, fixture.Install, BUNDLE));
+        var baseline = fixture.Patch.FullSource!.Baselines[0] with { SteamDepots = [new FullSourceSteamDepot(954851, 123456)] };
+        fixture.Patch = fixture.Patch with { FullSource = fixture.Patch.FullSource with { Baselines = [baseline] } };
+        using var cancellation = new CancellationTokenSource();
+        var downloader = new SteamDepotDownloader(Mock.Of<ISteamSessionService>(), fixture.Fs,
+            Mock.Of<ILogService>(), Mock.Of<IInstallationStateService>());
+        fixture.Steam.Setup(service => service.DownloadDepotsAsync(It.IsAny<uint>(), It.IsAny<IReadOnlyList<SteamDepot>>(),
+                It.IsAny<string>(), It.IsAny<IProgress<SteamDownloadProgress>>(), It.IsAny<CancellationToken>()))
+            .Returns((uint app, IReadOnlyList<SteamDepot> depots, string root, IProgress<SteamDownloadProgress> progress, CancellationToken ct) =>
+            {
+                if (scenario == "cancelled")
+                {
+                    cancellation.Cancel();
+                    ct.ThrowIfCancellationRequested();
+                }
+                if (scenario == "no-servers")
+                    throw new SteamSignInException(LocalizationService.Default.Message("Steam.Depot.NoServers"));
+                if (scenario == "timed-out")
+                    throw SteamDepotDownloader.ContentServersFailed(new TaskCanceledException("Timed out."));
+                return downloader.DownloadDepotsAsync(app, depots, root, progress, ct);
+            });
+        var plan = await SelectedPlan(fixture, repair: true);
+        var error = await Assert.CatchAsync(() => fixture.Preparation.FetchSelectedPlanAsync(
+            plan, fixture.Entry.Id, true, null, cancellation.Token));
+        fixture.Steam.VerifyAll();
+        if (scenario == "cancelled")
+        {
+            Assert.That(error, Is.InstanceOf<OperationCanceledException>());
+            Assert.That(InstallWorkflow.RecoveryMessage(error), Is.Null);
+            return;
+        }
+        Assert.That(error!.Message, Does.Contain("Steam"));
+        Assert.That(InstallWorkflow.RecoveryMessage(error), Is.EqualTo(error.Message));
+        Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, BUNDLE)), Is.False);
+    }
+
+    [TestCase("manifest"), TestCase("wrapped"), TestCase("mirror")]
+    public async Task NewerFeedRequiresOnlyALauncherUpdate(string source)
+    {
+        var fixture = Create();
+        var plan = await SelectedPlan(fixture);
+        var newer = Assert.Throws<InvalidDataException>(() => ReleaseManifestValidator.Read("""{"schemaVersion":99}"""u8.ToArray()))!;
+        Exception failure = source switch
+        {
+            "wrapped" => new InvalidDataException("Could not read the release list.", newer),
+            "mirror" => new PatchDownloadException(PatchDownloadSource.R2, "Could not read the R2 release list.", newer),
+            _ => newer
+        };
+        fixture.Transport.Setup(service => service.GetTrustedManifestAsync(It.IsAny<FeedInfo>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(failure);
+        var error = await Assert.CatchAsync(() => fixture.Preparation.FetchSelectedPlanAsync(
+            plan, fixture.Entry.Id, false, null, CancellationToken.None));
+        Assert.That(InstallWorkflow.RecoveryMessage(error!),
+            Does.Contain("Update the launcher").And.Not.Contain("Refresh").And.Not.Contain("reinstall").And.Not.Contain("--patch-source"));
+        Assert.That(fixture.Requests, Is.Empty);
     }
 
     private static IServiceProvider Services(Fixture fixture, IBootConfigSettingsService? bootConfig = null)

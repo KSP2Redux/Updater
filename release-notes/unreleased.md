@@ -10,7 +10,7 @@
 * Asks before the first switch to Omni. The prompt explains the backup choice, how to switch back and how much space you need on each drive.
 * Includes the install type, backup status and availability of the original game folder in copied diagnostics. Reports the current selection and the last update attempt separately.
 * Explains whether the launcher is applying a direct Omni update, combining several updates or rebuilding from original files.
-* Distinguishes connection problems from trouble saving downloads to the local cache. The launcher and CLI also explain when an Omni install stopped before applying a release.
+* Explains when to refresh a missing release, update the launcher, sign in to Steam or check the download cache. Failed downloads still show retry advice when an upgrade leaves the previous Redux install in place or restores it. The CLI suggests a mirror command when another source is available.
 * Records where the launcher and CLI cleaned up files, how many they removed and how many bytes those files contained, including during legacy upgrades and recovery after interrupted preparation. The CLI keeps these details in its log even in quiet mode.
 * Adds **Report issue** to the install log after an error. It opens an English GitHub draft or offers to copy the link if the browser cannot open it. You choose which logs to share.
 * Shows progress within large files while rebuilding and verifying the game, and counts files while preparing a rollback.

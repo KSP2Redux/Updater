@@ -4,6 +4,7 @@ using System.IO.Abstractions;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
+using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
@@ -11,6 +12,7 @@ using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Game;
+using Ksp2Redux.Tools.Launcher.Services.Steam;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -363,10 +365,11 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
         catch (Exception failure) when (snapshot is not null || !applying || failure is InsufficientDiskSpaceException)
         {
+            bool restored = false;
             if (snapshot is { } saved)
             {
-                if (await Task.Run(() => RestoreLegacySnapshot(entry, saved.Path, saved.Manifest, saved.ModLocations, log)) &&
-                    entry.LastInstalledVersion != previousVersion)
+                restored = await Task.Run(() => RestoreLegacySnapshot(entry, saved.Path, saved.Manifest, saved.ModLocations, log));
+                if (restored && entry.LastInstalledVersion != previousVersion)
                 {
                     entry.LastInstalledVersion = previousVersion;
                     _configuration.TrySave();
@@ -381,7 +384,10 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 wrapped.Data[RECOVERY_GUIDANCE] = true;
                 throw wrapped;
             }
-            failure.Data[RECOVERY_GUIDANCE] = true;
+            if (restored)
+                FullSourcePreparationService.MarkLegacyInstallPreserved(failure);
+            else
+                failure.Data[RECOVERY_GUIDANCE] = true;
             throw;
         }
     }
@@ -1321,7 +1327,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     /// <param name="failure">The installation failure.</param>
     /// <returns>True if the launcher should omit generic reinstallation advice, false otherwise.</returns>
     public static bool HasRecoveryGuidance(Exception failure) =>
-        failure.Data[RECOVERY_GUIDANCE] is true || failure.Data["MissingStockSource"] is Guid;
+        failure.Data[RECOVERY_GUIDANCE] is true || failure.Data["MissingStockSource"] is Guid ||
+        failure is SteamSignInException || ReleaseManifestValidator.NeedsNewerLauncher(failure);
 
     internal static InvalidDataException ManagedFileMismatch(string message)
     {

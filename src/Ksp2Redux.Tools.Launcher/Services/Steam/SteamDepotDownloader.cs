@@ -433,6 +433,13 @@ public class SteamDepotDownloader(ISteamSessionService session, IFileSystem file
             }
         }
 
-        throw Loc.Message("Steam.Depot.ServersFailed").ToException(message => new IOException(message, last));
+        cancellationToken.ThrowIfCancellationRequested();
+        throw ContentServersFailed(last);
     }
+
+    internal static IOException ContentServersFailed(Exception? last) =>
+        Loc.Message("Steam.Depot.ServersFailed").ToException(message => new IOException(message, last)
+        {
+            Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true }
+        });
 }

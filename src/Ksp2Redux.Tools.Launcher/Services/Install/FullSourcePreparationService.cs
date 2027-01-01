@@ -265,12 +265,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         RecipeArtifact? legacyRecipe = null, Func<StockBaselineManifest, ManagedInstallBudget>? preflightUpdate = null,
         bool applyImmediately = false)
     {
-        string advice = "Install.Error.RefreshRelease";
+        string advice = REFRESH_RELEASE;
         try
         {
             plan.UpdateRoute = null;
             AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
-            advice = "Home.Log.PreparationFailed";
+            advice = "Install.Error.PreparationFailed";
             // A rolled-back first conversion can leave a catalog with stock files
             // and no published release. The player still needs the backup choice.
             if (legacyRecipe is null && installedRelease is null && !plan.IsFullSourceRepair)
@@ -298,10 +298,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 prepared = prepared with { ExpectedGeneration = (budget.InstallationId, expectedRoot, Digest(budget.Current.ToJson()), installedRelease) };
             return (prepared, null);
         }
-        catch (Exception failure) when (failure is not OperationCanceledException)
+        catch (Exception failure) when (legacyRecipe is null && failure is not OperationCanceledException)
         {
-            // Every route prepares here. Keep the original exception for mirror switching and recovery.
-            failure.Data[PREPARATION_ADVICE] = advice;
+            // Legacy rollback reports its own outcome. Only the underlying cause can add advice there.
+            failure.Data[PREPARATION_ADVICE] ??= advice;
             throw;
         }
     }
@@ -790,19 +790,49 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     }
 
     private const string PREPARATION_ADVICE = "ReleasePreparationAdvice";
+    private const string REFRESH_RELEASE = "Install.Error.RefreshRelease";
+
+    // The legacy status explains which files are live. A failed transfer can still be retried.
+    internal static void MarkLegacyInstallPreserved(Exception failure)
+    {
+        if (failure.Data[PREPARATION_ADVICE] is not REFRESH_RELEASE && FindRecoveryCause(failure) is (null, null))
+            failure.Data[FullSourceInstallationService.RECOVERY_GUIDANCE] = true;
+    }
+
+    /// <summary>Find the failed source when switching to the other public mirror can help.</summary>
+    /// <param name="failure">The error from reading a feed or installing a release.</param>
+    /// <returns>The failed source, or null if switching mirrors is unavailable.</returns>
+    public static PatchDownloadSource? FailedMirror(Exception? failure) =>
+        FindRecoveryCause(failure).Download is PatchDownloadException { CanSwitchSource: true } download
+            ? download.DownloadSource : null;
 
     /// <summary>Choose retry advice for the launcher and CLI without replacing the original error.</summary>
     /// <param name="failure">The error reported by the install plan.</param>
     /// <returns>The applicable guidance, or null for errors handled by the caller.</returns>
     public static LogMessage? FailureGuidance(Exception failure)
     {
-        // A pack transfer may fail while the recipe worker is already writing staged files.
+        var (specific, download) = FindRecoveryCause(failure);
+        if (specific is not null)
+            return specific == failure ? null : specific.ToLogMessage();
+        if (download is not null)
+            return Loc.Message("Install.Error.DownloadRetry");
+        return failure.Data[PREPARATION_ADVICE] is string key ? Loc.Message(key) : null;
+    }
+
+    private static (Exception? Specific, Exception? Download) FindRecoveryCause(Exception? failure)
+    {
+        // A pack transfer can fail inside reconstruction. Specific recovery instructions
+        // still take precedence over an outer download error, even when a mirror exists.
+        Exception? download = null;
         for (Exception? cause = failure; cause is not null; cause = cause.InnerException)
         {
-            if (cause is PatchDownloadException or HttpRequestException or HttpIOException)
-                return Loc.Message("Install.Error.DownloadRetry");
+            if (FullSourceInstallationService.HasRecoveryGuidance(cause))
+                return (cause, null);
+            // Keep the first mirror decision even if a transport exception wraps it.
+            if (download is not PatchDownloadException && cause is (PatchDownloadException or HttpRequestException or HttpIOException))
+                download = cause;
         }
-        return failure.Data[PREPARATION_ADVICE] is string key ? Loc.Message(key) : null;
+        return (null, download);
     }
 
     private async Task<(StockBaselineManifest Target, string?[] Packs)> ReconstructDuringDownloadAsync(
@@ -1285,7 +1315,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             release.Channel == channel).ToArray();
         if (matches.Length == 0)
             throw Loc.Message("Install.Release.Unavailable", releaseId, ReleaseChannels.DisplayName(channel))
-                .ToException(message => new InvalidDataException(message));
+                .ToException(message => new InvalidDataException(message) { Data = { [PREPARATION_ADVICE] = REFRESH_RELEASE } });
         if (matches.Length != 1)
             throw new InvalidDataException("The requested release and channel do not identify one fresh configured-authority entry.");
         AuthorityRelease selected = await ReadDescriptorAsync(matches[0], ct);

@@ -1,6 +1,6 @@
 ﻿using Ksp2Redux.Tools.Launcher.Models;
-using Spectre.Console;
 using Ksp2Redux.Tools.Launcher.Services.Install;
+using Spectre.Console;
 
 namespace Ksp2Redux.Tools.Cli.Infrastructure;
 
@@ -19,8 +19,12 @@ public static class InstallWorkflow
         if (failure is InstallFailedException or FilesInUseException or InsufficientDiskSpaceException ||
             FullSourceInstallationService.HasRecoveryGuidance(failure))
             return failure.Message;
-        return FullSourcePreparationService.FailureGuidance(failure) is { } guidance
-            ? $"{failure.Message} {guidance.English}" : null;
+        if (FullSourcePreparationService.FailureGuidance(failure) is not { } guidance)
+            return null;
+        string message = $"{failure.Message} {guidance.English}";
+        if (FullSourcePreparationService.FailedMirror(failure) is { } source)
+            message += $" To switch mirrors, run 'settings set --patch-source {source.GetAlternate().ToString().ToLowerInvariant()}'.";
+        return message;
     }
 
     /// <summary>

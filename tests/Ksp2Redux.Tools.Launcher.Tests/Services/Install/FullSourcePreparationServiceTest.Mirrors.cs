@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Launcher.Models;
@@ -138,6 +139,9 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(failure.CanSwitchSource, Is.True);
         Assert.That(FullSourcePreparationService.FailureGuidance(failure)?.English,
             Does.Contain("retry").And.Not.Contain("reinstall"));
+        Assert.That(InstallWorkflow.RecoveryMessage(failure),
+            Does.Contain($"settings set --patch-source {source.GetAlternate().ToString().ToLowerInvariant()}"));
+        Assert.That(FullSourcePreparationService.FailedMirror(new HttpRequestException("Transfer failed.", failure)), Is.EqualTo(source));
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
 
         fixture.Config.PatchDownloadSource = source.GetAlternate();
@@ -208,6 +212,7 @@ public partial class FullSourcePreparationServiceTest
         var failure = await Assert.ThrowsAsync<PatchDownloadException>(async () =>
             await fixture.Preparation.FetchTargetAsync(RELEASE_ID, fixture.FeedChannel, CancellationToken.None));
         Assert.That(failure.CanSwitchSource, Is.False);
+        Assert.That(InstallWorkflow.RecoveryMessage(failure), Does.Contain("retry").And.Not.Contain("--patch-source"));
         Assert.That(fixture.Requests.Select(request => request.Url), Is.EqualTo(new[] { fixture.Patch.FullSource.R2ArtifactUrl }));
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
     }
