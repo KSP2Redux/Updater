@@ -254,6 +254,54 @@ public class PatchDownloadServiceTest
         Assert.That(fileSystem.File.ReadAllBytes(result), Is.EqualTo(whole));
     }
 
+    [Test]
+    public async Task EnqueueAll_LockedPartialKeepsCacheAdviceAndDoesNotRepeatTheRequest()
+    {
+        byte[] whole = [1, 2, 3];
+        var patch = CreateSinglePatch(whole);
+        var (service, provider, fileSystem) = MakeService();
+        string directory = fileSystem.Path.Combine(STORAGE, "patches");
+        fileSystem.Directory.CreateDirectory(directory);
+        string partial = fileSystem.Path.Combine(directory, $"{patch.ChecksumSha256}.patch.partial");
+        using var locked = fileSystem.File.Open(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        provider.Setup(item => item.DownloadFileAsync(It.IsAny<FeedInfo>(), patch.Url!, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => Response(HttpStatusCode.OK, whole));
+
+        var download = service.EnqueueAll(
+            [new PatchDownloadRequest(new FeedInfo(), patch, STORAGE)],
+            PatchDownloadSource.R2, 1, _ => { }, (_, _) => { }, CancellationToken.None)[0];
+
+        var failure = await Assert.ThrowsAsync<IOException>(async () => await download);
+        Assert.That(failure!.InnerException, Is.InstanceOf<IOException>());
+        Assert.That(failure.Message, Does.Contain("download cache").And.Contain(STORAGE));
+        provider.Verify(item => item.DownloadFileAsync(It.IsAny<FeedInfo>(), patch.Url!, 0,
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task EnqueueAll_InterruptedResponseBodyRetriesTheTransfer()
+    {
+        byte[] whole = [1, 2, 3];
+        var patch = CreateSinglePatch(whole);
+        var (service, provider, fileSystem) = MakeService();
+        var stream = new Mock<Stream>();
+        stream.SetupGet(input => input.CanRead).Returns(true);
+        stream.Setup(input => input.ReadAsync(It.IsAny<Memory<byte>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new IOException("Connection closed while reading the response."));
+        provider.SetupSequence(item => item.DownloadFileAsync(
+                It.IsAny<FeedInfo>(), patch.Url!, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream.Object) })
+            .ReturnsAsync(Response(HttpStatusCode.OK, whole));
+
+        string result = await service.EnqueueAll(
+            [new PatchDownloadRequest(new FeedInfo(), patch, STORAGE)],
+            PatchDownloadSource.R2, 1, _ => { }, (_, _) => { }, CancellationToken.None)[0];
+
+        Assert.That(fileSystem.File.ReadAllBytes(result), Is.EqualTo(whole));
+        provider.Verify(item => item.DownloadFileAsync(It.IsAny<FeedInfo>(), patch.Url!, 0,
+            It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
     [TestCase(PatchDownloadSource.R2)]
     [TestCase(PatchDownloadSource.GitHub)]
     public async Task EnqueueAll_ChunkFailureAllowsSwitchingToOtherMirror(PatchDownloadSource source)

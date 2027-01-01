@@ -1895,7 +1895,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     {
         string storage = At(CacheRoot(), "downloads");
         string patches = At(storage, "patches");
-        CreateDirectory(patches);
+        try
+        {
+            CreateDirectory(patches);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            throw PatchDownloadService.CacheAccessFailure(storage, failure);
+        }
         string completed = At(patches, $"{sha256.ToUpperInvariant()}.patch");
         foreach (string path in new[] { completed, completed + ".partial", completed + ".tmp" })
         {

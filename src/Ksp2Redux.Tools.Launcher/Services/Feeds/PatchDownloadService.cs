@@ -81,8 +81,28 @@ public sealed class PatchDownloadService(
         var stagingSpace = new StagingSpaceCoordinator(diskSpaceService);
         progress(0, aggregate.TotalBytes);
 
-        return (request, ct) => DownloadPatchAsync(request, source, transferLimit, stagingSpace, aggregate, log, ct);
+        return async (request, ct) =>
+        {
+            try
+            {
+                return await DownloadPatchAsync(request, source, transferLimit, stagingSpace, aggregate, log, ct);
+            }
+            catch (Exception failure) when (IsCacheAccessFailure(failure))
+            {
+                throw CacheAccessFailure(request.StorageDirectory, failure);
+            }
+        };
     }
+
+    private static bool IsCacheAccessFailure(Exception failure) =>
+        failure is UnauthorizedAccessException or (IOException and not HttpIOException);
+
+    internal static IOException CacheAccessFailure(string directory, Exception failure) =>
+        Loc.Message("Download.CacheAccessFailed", directory, failure.ToLogMessage())
+            .ToException(message => new IOException(message, failure)
+            {
+                Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true }
+            });
 
     private async Task<string> DownloadPatchAsync(
         PatchDownloadRequest request,
@@ -244,6 +264,8 @@ public sealed class PatchDownloadService(
                 fileSystem.Path.GetDirectoryName(partialPath) ?? partialPath,
                 Math.Max(0, expectedSize - currentOffset), ct);
             await transferLimit.WaitAsync(ct);
+            // Both streams can throw a plain IOException. Only retry failures from the server.
+            bool readingResponse = false;
             try
             {
                 long offset = fileSystem.File.Exists(partialPath) ? fileSystem.FileInfo.New(partialPath).Length : 0;
@@ -260,7 +282,9 @@ public sealed class PatchDownloadService(
                 }
                 aggregate.Report(progressKey, offset);
 
+                readingResponse = true;
                 using var response = await provider.DownloadFileAsync(feed, url, offset, ct);
+                readingResponse = false;
                 if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
                 {
                     if (await MatchesChecksumAsync(partialPath, expectedSize, expectedHash, ct))
@@ -293,7 +317,9 @@ public sealed class PatchDownloadService(
                         response.StatusCode);
 
                 FileMode mode = isValidResume ? FileMode.Append : FileMode.Create;
+                readingResponse = true;
                 await using var input = await response.Content.ReadAsStreamAsync(ct);
+                readingResponse = false;
                 {
                     await using var output = fileSystem.FileStream.New(
                         partialPath, mode, FileAccess.Write, FileShare.None, BUFFER_SIZE, true);
@@ -302,9 +328,13 @@ public sealed class PatchDownloadService(
                     {
                         long written = offset;
                         var updateTimer = Stopwatch.StartNew();
-                        int read;
-                        while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), ct)) > 0)
+                        while (true)
                         {
+                            readingResponse = true;
+                            int read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), ct);
+                            readingResponse = false;
+                            if (read == 0)
+                                break;
                             await output.WriteAsync(buffer.AsMemory(0, read), ct);
                             written += read;
                             if (written > expectedSize)
@@ -338,6 +368,8 @@ public sealed class PatchDownloadService(
             // HttpClient reports its own timeout as a cancellation too; only the caller's token means the player cancelled.
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
+                if (!readingResponse && IsCacheAccessFailure(ex))
+                    throw;
                 lastFailure = ex;
                 bool retryable = IsRetryable(ex);
                 serviceLog.Warn($"Download attempt {attempt}/{MAX_ATTEMPTS} failed for {url}: {ex.Message}");

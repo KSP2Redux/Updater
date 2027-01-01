@@ -1598,6 +1598,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Could not download a verified patch part from {0}.</value>
     <comment>Error shown when downloading a patch part failed every time. {0} = the download service name.</comment>
   </data>
+  <data name="Download.CacheAccessFailed" xml:space="preserve">
+    <value>Could not access the download cache at '{0}'. {1} Close any app using the file, check write permissions and free space, then retry.</value>
+    <comment>Local file error while saving a download. {0} is the cache folder and {1} is the operating system error.</comment>
+  </data>
   <!-- Bundle conversion -->
   <data name="Bundles.NoShaderBundles" xml:space="preserve">
     <value>This Redux build has no URP shader bundles, so the stock bundles stay unconverted.</value>

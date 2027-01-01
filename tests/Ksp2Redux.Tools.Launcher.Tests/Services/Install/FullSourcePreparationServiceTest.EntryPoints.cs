@@ -322,6 +322,46 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(home.HasInstallError, Is.False);
     }
 
+    [AvaloniaTest]
+    public async Task ReadOnlyDownloadCacheReportsLocalFailureWithoutOfferingAnotherMirror()
+    {
+        var fixture = PublicRecipe(PatchDownloadSource.GitHub);
+        string relative = $"full-source-preparation-v1/downloads/patches/{fixture.Patch.ChecksumSha256.ToUpperInvariant()}.patch.partial";
+        Put(fixture.Fs, fixture.Storage, relative, []);
+        var partial = fixture.Fs.FileInfo.New(At(fixture.Fs, fixture.Storage, relative));
+        partial.IsReadOnly = true;
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
+            ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(ButtonResult.Yes);
+        using var services = (ServiceProvider)Services(fixture);
+        var home = await OpenHomeAsync(fixture, services, messages.Object);
+        home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+        await home.UpdateRedux();
+
+        Assert.That(fixture.Requests, Has.Count.EqualTo(1));
+        messages.Verify(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.Contains("Download Failed")), It.IsAny<string>(),
+            ButtonEnum.YesNo, Icon.None, null, Avalonia.Controls.WindowStartupLocation.CenterOwner), Times.Never);
+        Assert.That(home.InstallLogEntries.Last().Text, Does.Contain("download cache").And.Contain(fixture.Storage));
+        Assert.That(home.HasInstallError, Is.True);
+
+        using var output = new StringWriter();
+        var context = new CliContext(services, new CliOutput(output, isJson: true));
+        int exit = await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
+        {
+            Operation = "apply", Release = RELEASE_ID, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
+        });
+        Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        using var result = System.Text.Json.JsonDocument.Parse(output.ToString());
+        Assert.That(result.RootElement.GetProperty("error").GetString(), Does.Contain("download cache")
+            .And.Contain(fixture.Storage).And.Not.Contain("connection").And.Not.Contain("reinstall"));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+
+        partial.IsReadOnly = false;
+        home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+        await home.UpdateRedux();
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+    }
+
     [TestCase("apply")]
     [TestCase("repair")]
     public async Task ExplicitCliDownloadFailureOffersRetryAndReturnsInstallFailed(string operation)
