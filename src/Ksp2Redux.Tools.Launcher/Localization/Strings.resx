@@ -1209,9 +1209,17 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>Error updating Redux: {0}</value>
     <comment>Line in the install log. {0} = the reason.</comment>
   </data>
+  <data name="Install.Error.DownloadRetry" xml:space="preserve">
+    <value>Check your connection and retry the download. If the problem persists, check that the release is still available.</value>
+    <comment>Advice after a failed download, including when the user declines another mirror.</comment>
+  </data>
+  <data name="Install.Error.RefreshRelease" xml:space="preserve">
+    <value>Refresh the release list and select an available build.</value>
+    <comment>Advice when the selected release could not be confirmed before preparing any files.</comment>
+  </data>
   <data name="Home.Log.PreparationFailed" xml:space="preserve">
-    <value>Preparation stopped before the release was applied. If unrelated files are missing, stop writing to the drive and save the logs elsewhere. Otherwise, try reinstalling Redux from a clean copy of KSP2. If the problem persists, select Report issue and include recent logs from Settings &gt; Copy Diagnostic Info.</value>
-    <comment>Shown when reconstruction fails before applying the release.</comment>
+    <value>Preparation stopped before the release was applied. Check that the game files are accessible and retry. If the problem persists, reinstall Redux from a clean copy of KSP2.</value>
+    <comment>Shown when preparation fails before applying the release.</comment>
   </data>
   <data name="Home.Log.InvalidState" xml:space="preserve">
     <value>Redux may be in an invalid state, try uninstalling and reinstalling</value>

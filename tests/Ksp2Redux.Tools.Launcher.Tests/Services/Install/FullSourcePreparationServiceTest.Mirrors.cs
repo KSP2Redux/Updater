@@ -136,6 +136,8 @@ public partial class FullSourcePreparationServiceTest
         var failure = await Assert.ThrowsAsync<PatchDownloadException>(InstallAsync);
         Assert.That(failure.DownloadSource, Is.EqualTo(source));
         Assert.That(failure.CanSwitchSource, Is.True);
+        Assert.That(FullSourcePreparationService.FailureGuidance(failure)?.English,
+            Does.Contain("retry").And.Not.Contain("reinstall"));
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
 
         fixture.Config.PatchDownloadSource = source.GetAlternate();
@@ -144,7 +146,9 @@ public partial class FullSourcePreparationServiceTest
         fixture.ResponseOverride = null;
         var selected = fixture.Patch;
         fixture.Patch = selected with { FullSource = selected.FullSource! with { ReleaseId = "replacement" } };
-        await Assert.ThrowsAsync<InvalidDataException>(InstallAsync);
+        var unavailable = await Assert.ThrowsAsync<InvalidDataException>(InstallAsync);
+        Assert.That(FullSourcePreparationService.FailureGuidance(unavailable!)?.English,
+            Does.Contain("Refresh").And.Not.Contain("reinstall"));
         Assert.That(fixture.Requests, Is.Empty);
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
 

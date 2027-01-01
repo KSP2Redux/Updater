@@ -1,6 +1,7 @@
 using System.Net;
 using System.Reflection;
 using System.Text;
+using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
@@ -116,6 +117,25 @@ public partial class FullSourceFeedTransportTest
             RetryDelayAsync = delay ?? Task.Delay,
             MetadataIdleTimeout = idleTimeout
         };
+    }
+
+    [Test]
+    public async Task ExhaustedMetadataTimeoutOffersDownloadRetryInsteadOfReportingCancellation()
+    {
+        int attempts = 0;
+        var handler = new Handler
+        {
+            Respond = _ =>
+            {
+                attempts++;
+                throw new TaskCanceledException("Timed out waiting for the release feed.", new TimeoutException());
+            }
+        };
+        var provider = Service(handler, (_, _) => Task.CompletedTask);
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            provider.GetTrustedManifestAsync(LoopbackFeed(), CancellationToken.None));
+        Assert.That(attempts, Is.EqualTo(7));
+        Assert.That(InstallWorkflow.RecoveryMessage(failure!), Does.Contain("retry").And.Not.Contain("reinstall"));
     }
 
     [Test]

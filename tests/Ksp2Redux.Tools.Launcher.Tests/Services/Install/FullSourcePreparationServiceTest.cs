@@ -579,7 +579,11 @@ public partial class FullSourcePreparationServiceTest
             release.TrySetResult();
         }
         if (outcome == "failure")
-            await Assert.ThrowsAsync<PatchDownloadException>(async () => await preparation);
+        {
+            var failure = await Assert.ThrowsAsync<PatchDownloadException>(async () => await preparation);
+            Assert.That(FullSourcePreparationService.FailureGuidance(failure!)?.English,
+                Does.Contain("retry").And.Not.Contain("reinstall"));
+        }
         if (outcome == "cancel")
             await Assert.CatchAsync<OperationCanceledException>(async () => await preparation);
         if (outcome != "success")

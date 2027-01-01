@@ -16,8 +16,11 @@ public static class InstallWorkflow
             return null;
         if (failure.Data["MissingStockSource"] is Guid id)
             return $"{failure.Message} Set the folder with 'installs set {id} --stock-source <FOLDER>' and retry.";
-        return failure is InstallFailedException or FilesInUseException or InsufficientDiskSpaceException ||
-            FullSourceInstallationService.HasRecoveryGuidance(failure) ? failure.Message : null;
+        if (failure is InstallFailedException or FilesInUseException or InsufficientDiskSpaceException ||
+            FullSourceInstallationService.HasRecoveryGuidance(failure))
+            return failure.Message;
+        return FullSourcePreparationService.FailureGuidance(failure) is { } guidance
+            ? $"{failure.Message} {guidance.English}" : null;
     }
 
     /// <summary>

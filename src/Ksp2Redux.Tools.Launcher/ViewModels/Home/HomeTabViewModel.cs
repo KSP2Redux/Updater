@@ -1050,10 +1050,8 @@ public partial class HomeTabViewModel : ViewModelBase
                 if (CanRepair(ksp2))
                     LogOutcome(_localization.Message("Home.Repair.FilesChanged"), InstallLogKind.Notice);
             }
-            else if (!FullSourceInstallationService.HasRecoveryGuidance(e))
-            {
-                LogOutcome(_localization.Message(FullSourcePreparationService.FailureGuidance(e)), InstallLogKind.Error);
-            }
+            else
+                LogRecoveryAdvice(e);
         }
         finally
         {
@@ -1142,8 +1140,7 @@ public partial class HomeTabViewModel : ViewModelBase
         catch (Exception e)
         {
             LogError(_localization.Message("Home.Log.UpdateError", e.ToLogMessage()), e);
-            if (!FullSourceInstallationService.HasRecoveryGuidance(e))
-                LogOutcome(_localization.Message(FullSourcePreparationService.FailureGuidance(e)), InstallLogKind.Error);
+            LogRecoveryAdvice(e);
         }
         finally
         {
@@ -1459,6 +1456,16 @@ public partial class HomeTabViewModel : ViewModelBase
     {
         _log.Error(message.English, exception);
         AppendToInstallLog(message.Localized, InstallLogKind.Error);
+    }
+
+    private void LogRecoveryAdvice(Exception failure)
+    {
+        if (FullSourceInstallationService.HasRecoveryGuidance(failure))
+            return;
+        if (FullSourcePreparationService.FailureGuidance(failure) is { } advice)
+            LogOutcome(advice, InstallLogKind.Notice);
+        else
+            LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
     }
 
     // The line that says how an operation ended, so the log can show it as the result.

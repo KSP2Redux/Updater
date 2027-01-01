@@ -294,6 +294,56 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
     }
 
+    [AvaloniaTest]
+    public async Task DecliningAnotherMirrorSuggestsRetryWithoutReinstalling()
+    {
+        var fixture = PublicRecipe(PatchDownloadSource.GitHub);
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
+            ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(ButtonResult.Yes);
+        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
+            ButtonEnum.YesNo, Icon.None, null, Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(ButtonResult.No);
+        var home = await OpenHomeAsync(fixture, messages: messages.Object);
+        home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+        fixture.ResponseOverride = (_, _, _) => new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        await home.UpdateRedux();
+
+        messages.Verify(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.Contains("Download Failed")),
+            It.IsAny<string>(), ButtonEnum.YesNo, Icon.None, null, Avalonia.Controls.WindowStartupLocation.CenterOwner), Times.Once);
+        Assert.That(home.InstallLogEntries.Last().Text, Does.Contain("retry").And.Not.Contain("reinstall"));
+        Assert.That(home.InstallLogEntries.Last().Kind, Is.EqualTo(InstallLogKind.Notice));
+        Assert.That(home.HasInstallError, Is.True);
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+
+        fixture.ResponseOverride = null;
+        home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+        await home.UpdateRedux();
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+        Assert.That(home.HasInstallError, Is.False);
+    }
+
+    [TestCase("apply")]
+    [TestCase("repair")]
+    public async Task ExplicitCliDownloadFailureOffersRetryAndReturnsInstallFailed(string operation)
+    {
+        var fixture = Create();
+        using var services = (ServiceProvider)Services(fixture);
+        if (operation == "repair")
+            await InstallWithoutStockAsync(fixture, services.GetRequiredService<IInstallPlanService>());
+        fixture.Offline = true;
+        using var output = new StringWriter();
+        var context = new CliContext(services, new CliOutput(output, isJson: true));
+        int exit = await new FullSourceCommand().RunWithContextAsync(context, new FullSourceSettings
+        {
+            Operation = operation, Release = RELEASE_ID, Channel = CHANNEL, Install = fixture.Entry.Id.ToString()
+        });
+        Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        using var result = System.Text.Json.JsonDocument.Parse(output.ToString());
+        Assert.That(result.RootElement.GetProperty("error").GetString(),
+            Does.Contain("retry").And.Not.Contain("reinstall").And.Not.Contain("invalid state"));
+        AssertTree(fixture.Fs, fixture.Install, operation == "repair" ? fixture.Target : fixture.Stock);
+    }
+
     private static IServiceProvider Services(Fixture fixture, IBootConfigSettingsService? bootConfig = null)
     {
         var services = new ServiceCollection();

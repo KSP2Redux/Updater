@@ -9,6 +9,7 @@ using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Microsoft.Extensions.DependencyInjection;
@@ -63,8 +64,9 @@ public partial class FullSourcePreparationServiceTest
             }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
 
         Assert.That(failure!.FileName, Is.EqualTo(source));
-        Assert.That(FullSourcePreparationService.FailureGuidance(failure), Is.EqualTo("Home.Log.PreparationFailed"));
-        Assert.That(FullSourcePreparationService.FailureGuidance(new FileNotFoundException()), Is.EqualTo("Home.Log.InvalidState"));
+        Assert.That(FullSourcePreparationService.FailureGuidance(failure)?.English,
+            Does.Contain("before the release was applied").And.Contain("reinstall").And.Not.Contain("unrelated"));
+        Assert.That(FullSourcePreparationService.FailureGuidance(new FileNotFoundException()), Is.Null);
         string[] stageLog = fixture.CleanupMessages.Where(message => message.Contains("operation=tracked-stage")).ToArray();
         Assert.That(stageLog, Has.Length.EqualTo(2));
         Assert.That(stageLog[0], Does.StartWith("Starting cleanup").And.Contain("stages"));
@@ -214,6 +216,28 @@ public partial class FullSourcePreparationServiceTest
         {
             fs.Directory.Delete(root, true);
         }
+    }
+
+    [Test]
+    public async Task InlineUpdateReportsPreparationFailureBeforeReconstructingFiles()
+    {
+        var fixture = Create();
+        var pipeline = new ReleaseRecipePipeline(fixture.Fs, _ => { });
+        var baseline = new ReleaseRecipeSourceTree(fixture.StockRoot, fixture.Stock, [new(BUNDLE, BundleRecipeSourceKind.RawFile)]);
+        var current = new StockBaselineManifest("previous", fixture.Stock.Provenance, fixture.Stock.Files, fixture.Stock.Directories);
+        var installed = PublishPinnedUpdate(fixture, pipeline, baseline, At(fixture.Fs, fixture.Root, "frozen-target"), current, false);
+        var plan = await SelectedPlan(fixture);
+        var failure = await Assert.ThrowsAsync<IOException>(async () =>
+            await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id, true, installed,
+                CancellationToken.None, (_, _) => { }, message =>
+                {
+                    if (message == LocalizationService.Default.Message("Install.Preparation.DirectUpdate"))
+                        throw new IOException("Could not start staging.");
+                }));
+
+        Assert.That(plan.UpdateRoute, Is.EqualTo(FullSourceUpdateRoute.Direct));
+        Assert.That(FullSourcePreparationService.FailureGuidance(failure!)?.English, Does.Contain("before the release was applied"));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
     }
 
     private static FullSourceReleaseIdentity PublishPinnedUpdate(Fixture fixture, ReleaseRecipePipeline pipeline,
@@ -477,8 +501,9 @@ public partial class FullSourcePreparationServiceTest
             if (name == "engine-apply" && !after)
                 fixture.Fs.File.WriteAllBytes(path, changed);
         });
-        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await coordinator.ApplyAsync(fixture.Entry.Id, target, stock, false, _ => { }, CancellationToken.None));
+        Assert.That(FullSourcePreparationService.FailureGuidance(failure!), Is.Null);
         Assert.That(fixture.Fs.File.ReadAllBytes(path), Is.EqualTo(changed));
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, ".redux-transaction.active")), Is.False);
 
