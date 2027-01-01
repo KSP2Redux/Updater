@@ -1,9 +1,94 @@
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Install;
+using Ksp2Redux.Tools.Launcher.Tests.Transactions;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    [TestCase("cancel"), TestCase("failure"), TestCase("exists"), TestCase("replaced"), TestCase("link"), TestCase("unexpected")]
+    [Platform("Linux,MacOsX")]
+    public async Task PrepatchCopy_OnlyTheDirectoryCreatedByThisJobCanBeRemoved(string fault)
+    {
+        using var native = new NativeLinuxFixture("-cancel-copy");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        var fs = native.FileSystem;
+        var source = new FullSourcePreparationService.RecipeSource(fixture.Stock, fixture.StockRoot);
+        string cache = At(fs, fixture.Storage, "full-source-preparation-v1");
+        string stage = At(fs, cache, $"prepatch-{Guid.NewGuid():N}");
+        string stale = At(fs, cache, $"prepatch-{Guid.NewGuid():N}");
+        string file = fixture.Stock.Files.First().Path;
+        Put(fs, stale, file, [11]);
+        if (fault == "exists")
+            Put(fs, stage, file, [12]);
+        using var stop = new CancellationTokenSource();
+        Task Prepare() => fixture.Preparation.PreparePrepatchWorkingCopyAsync(source, stage, stop.Token, _ =>
+        {
+            if (fault == "replaced")
+                fs.Directory.Move(stage, stage + "-moved");
+            if (fault == "link")
+            {
+                fs.Directory.Move(stage, stage + "-moved");
+                fs.Directory.CreateSymbolicLink(stage, stale);
+            }
+            else
+                Put(fs, stage, file, [12]);
+            if (fault == "unexpected")
+                Put(fs, stage, "unrelated.txt", [13]);
+            if (fault == "failure")
+                throw new IOException("Copy failed");
+            stop.Cancel();
+        });
+        if (fault is "failure" or "exists")
+            await Assert.ThrowsAsync<IOException>(Prepare);
+        else
+            await Assert.CatchAsync<OperationCanceledException>(Prepare);
+        Assert.That(fs.File.ReadAllBytes(At(fs, stale, file)), Is.EqualTo(new byte[] { 11 }));
+        if (fault is "cancel" or "failure")
+            Assert.That(fs.Directory.Exists(stage), Is.False);
+        if (fault == "unexpected")
+            Assert.That(fs.File.ReadAllBytes(At(fs, stage, "unrelated.txt")), Is.EqualTo(new byte[] { 13 }));
+        if (fault is "exists" or "replaced" or "unexpected")
+            Assert.That(fs.File.ReadAllBytes(At(fs, stage, file)), Is.EqualTo(new byte[] { 12 }));
+        AssertTree(fs, fixture.StockRoot, fixture.Stock);
+    }
+
+    [TestCase(false), TestCase(true), Platform("Linux,MacOsX")]
+    public async Task PrepatchCopy_InterruptedRepairImmediatelyDiscardsItsUnpackedArchive(bool cancel)
+    {
+        using var native = new NativeLinuxFixture("-cancel-repair");
+        var fixture = await CreateLinuxPrepatchFixtureAsync(native);
+        var fs = native.FileSystem;
+        using var services = (ServiceProvider)Services(fixture);
+        await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(await SelectedPlan(fixture),
+            fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        byte[] backup = fs.File.ReadAllBytes(BackupPath(fixture));
+        string cache = At(fs, fixture.Storage, "full-source-preparation-v1");
+        using var stop = new CancellationTokenSource();
+        var plan = await SelectedPlan(fixture, repair: true);
+        string? stage = null;
+        Task Prepare() => fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id, true,
+            null, stop.Token, (_, _) => { }, line =>
+            {
+                if (line != LocalizationService.Default.Message("Install.Preparation.VerifyingPrepatch"))
+                    return;
+                stage = fs.Directory.GetDirectories(cache, "prepatch-*").Single();
+                fs.File.WriteAllText(At(fs, stage, WEM), "partial output");
+                if (!cancel)
+                    throw new IOException("Interrupted before publication");
+                stop.Cancel();
+            });
+        if (cancel)
+            await Assert.CatchAsync<OperationCanceledException>(Prepare);
+        else
+            await Assert.ThrowsAsync<IOException>(Prepare);
+        Assert.That(stage, Is.Not.Null);
+        Assert.That(fs.Directory.Exists(stage!), Is.False);
+        Assert.That(fs.File.ReadAllBytes(BackupPath(fixture)), Is.EqualTo(backup));
+        AssertTree(fs, fixture.Install, fixture.Target);
+    }
+
     [Test]
     public async Task WindowsPrepatchCopyFailureRemovesTheVerifiedWorkingCopy()
     {

@@ -287,11 +287,12 @@ public partial class FullSourcePreparationService
             admitted = null;
         }
         string? distribution = null;
+        Action? discardWorkingCopy = null;
         bool selectedFolderChecked = false;
         if (_os.IsNativeUnix() && stockPreparation is null)
         {
             var profiles = _configuration.Config.Ksp2Installs;
-            distribution = await RestorePrepatchArchiveAsync(descriptor, prepatch, staging,
+            (distribution, discardWorkingCopy) = await RestorePrepatchArchiveAsync(descriptor, prepatch, staging,
                 profiles.Where(entry => entry.Id == installationId), ct, reportPreparation);
             // A repair can read just its inputs from the selected folder. Such a folder is
             // never eligible for a complete working copy, backup or stock restoration.
@@ -307,7 +308,7 @@ public partial class FullSourcePreparationService
                 admitted = selected is { Projected: false } ? selected : null;
             }
             if (distribution is null)
-                distribution = await RestorePrepatchArchiveAsync(descriptor, prepatch, staging,
+                (distribution, discardWorkingCopy) = await RestorePrepatchArchiveAsync(descriptor, prepatch, staging,
                     profiles.Where(entry => entry.Id != installationId), ct, reportPreparation);
         }
         RecipeSource? original = null;
@@ -337,21 +338,19 @@ public partial class FullSourcePreparationService
                 return await PrepareTouchedPrepatchAsync(descriptor, prepatch, original, distribution, staging, ct, reportPreparation);
             if (_os.IsWindows())
                 await Task.Run(() => DiscardVerifiedPrepatchCopies(original.Contract, ct), ct);
-            backup = await PreparePrepatchWorkingCopyAsync(original, staging, ct, reportPreparation);
+            (backup, discardWorkingCopy) = await PreparePrepatchWorkingCopyAsync(original, staging, ct, reportPreparation, prepatch);
         }
         try
         {
+            ct.ThrowIfCancellationRequested();
             await ApplyVerifiedPrepatchAsync(descriptor, distribution, staging, reportPreparation);
+            ct.ThrowIfCancellationRequested();
             reportPreparation?.Invoke(Loc.Message("Install.Preparation.VerifyingPrepatch"));
             await PublishPrepatchAsync(staging, prepatch, reportPreparation, ct);
         }
-        catch when (_os.IsWindows())
+        catch (Exception failure)
         {
-            await Task.Run(() =>
-            {
-                if (!TryDiscardPrepatchCopy(cache, staging, prepatch, CancellationToken.None) && original is not null)
-                    TryDiscardPrepatchCopy(cache, staging, original.Contract, CancellationToken.None);
-            });
+            DiscardFailedWorkingCopy(discardWorkingCopy, staging, failure);
             throw;
         }
         if (backup is not null && original is not null)
@@ -395,12 +394,46 @@ public partial class FullSourcePreparationService
         }
     }
 
-    private bool TryDiscardPrepatchCopy(string cache, string path, StockBaselineManifest contract, CancellationToken ct)
+    private bool IsPrepatchStage(string cache, string path)
     {
         string name = _fs.Path.GetFileName(path);
-        if (_fs.Path.GetDirectoryName(path) != cache || !name.StartsWith(PREPATCH_STAGE_PREFIX, StringComparison.Ordinal) ||
-            !Guid.TryParseExact(name.AsSpan(PREPATCH_STAGE_PREFIX.Length), "N", out Guid id) || id == Guid.Empty ||
-            name != $"{PREPATCH_STAGE_PREFIX}{id:N}")
+        return _fs.Path.GetDirectoryName(path) == cache && name.StartsWith(PREPATCH_STAGE_PREFIX, StringComparison.Ordinal) &&
+            Guid.TryParseExact(name.AsSpan(PREPATCH_STAGE_PREFIX.Length), "N", out Guid id) && id != Guid.Empty &&
+            name == $"{PREPATCH_STAGE_PREFIX}{id:N}";
+    }
+
+    private Action? BindPrepatchCleanup(string staging, StockBaselineManifest original, StockBaselineManifest? prepatch)
+    {
+        if (!IsPrepatchStage(CacheRoot(), staging))
+            return null;
+        var cleanup = _paths.BindWorkingCopyCleanup(staging);
+        return () =>
+        {
+            if (!IsPrepatchStage(CacheRoot(), staging)) return;
+            // The embedded patch can have added or removed files before it stopped.
+            var layout = new StockBaselineManifest(original.BaselineIdentity, original.Provenance,
+                original.Files.UnionBy(prepatch?.Files ?? [], file => file.Path).Select(file => file with { UnixMode = null }),
+                original.Directories.Union(prepatch?.Directories ?? []));
+            cleanup(layout);
+        };
+    }
+
+    private static void DiscardFailedWorkingCopy(Action? discard, string staging, Exception failure)
+    {
+        try
+        {
+            discard?.Invoke();
+        }
+        catch (Exception cleanupFailure) when (cleanupFailure is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            failure.Data["PrepatchCleanupFailure"] = cleanupFailure;
+            failure.Data["PrepatchStagingPath"] = staging;
+        }
+    }
+
+    private bool TryDiscardPrepatchCopy(string cache, string path, StockBaselineManifest contract, CancellationToken ct)
+    {
+        if (!IsPrepatchStage(cache, path))
             return false;
         try
         {
@@ -492,7 +525,7 @@ public partial class FullSourcePreparationService
         }
     }
 
-    private async Task<string?> RestorePrepatchArchiveAsync(FullSourceReleaseDescriptor descriptor,
+    private async Task<(string? Distribution, Action? Discard)> RestorePrepatchArchiveAsync(FullSourceReleaseDescriptor descriptor,
         StockBaselineManifest prepatch, string staging, IEnumerable<Ksp2InstallEntry> candidates, CancellationToken ct,
         Action<LogMessage>? reportPreparation)
     {
@@ -527,11 +560,11 @@ public partial class FullSourcePreparationService
                     continue;
                 reportPreparation?.Invoke(Loc.Message("Install.Preparation.RestoringPrepatchCopy"));
                 if (await TryRestoreLinuxDonorAsync(archive, stored, staging, ct))
-                    return distribution;
+                    return (distribution, BindPrepatchCleanup(staging, original, prepatch));
                 break;
             }
         }
-        return null;
+        return default;
     }
 
     /// <summary>Select verified original inputs and their matching embedded prepatch.</summary>
@@ -639,8 +672,8 @@ public partial class FullSourcePreparationService
         return distribution;
     }
 
-    internal async Task<string?> PreparePrepatchWorkingCopyAsync(RecipeSource original, string staging, CancellationToken ct,
-        Action<LogMessage>? reportPreparation = null)
+    internal async Task<(string? Backup, Action? Discard)> PreparePrepatchWorkingCopyAsync(RecipeSource original, string staging,
+        CancellationToken ct, Action<LogMessage>? reportPreparation = null, StockBaselineManifest? prepatch = null)
     {
         using var timing = RecipePerformance.Measure("install-prepatch-working-copy");
         string cache = CacheRoot();
@@ -652,14 +685,16 @@ public partial class FullSourcePreparationService
         {
             reportPreparation?.Invoke(Loc.Message("Install.Preparation.RestoringPrepatchCopy"));
             await _archive.RestoreToNewDirectoryAsync(backup, original.Contract, staging, ct);
-            return backup;
+            return (backup, BindPrepatchCleanup(staging, original.Contract, prepatch));
         }
 
         // The installation coordinator creates its own recovery archive. The temporary prepatch
         // working tree can be copied straight from the verified stock baseline.
         long allocationOverhead = checked(4096L * (original.Contract.Files.Count + original.Contract.Directories.Count + 1));
         EnsureSpace(cache, checked(original.Contract.TotalBytes + allocationOverhead));
-        CreateDirectory(staging);
+        CreateDirectory(cache);
+        _paths.CreateWorkingDirectory(staging);
+        var discard = BindPrepatchCleanup(staging, original.Contract, prepatch);
         try
         {
             CreateBaselineDirectories(staging, original.Contract);
@@ -674,11 +709,11 @@ public partial class FullSourcePreparationService
                 item.Complete();
             }
         }
-        catch when (_os.IsWindows())
+        catch (Exception failure)
         {
-            await Task.Run(() => TryDiscardPrepatchCopy(cache, staging, original.Contract, CancellationToken.None));
+            DiscardFailedWorkingCopy(discard, staging, failure);
             throw;
         }
-        return null;
+        return (null, discard);
     }
 }

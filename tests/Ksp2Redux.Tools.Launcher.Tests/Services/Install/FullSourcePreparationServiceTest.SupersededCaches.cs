@@ -80,7 +80,7 @@ public class FullSourcePreparationServiceSupersededCachesTest
         }
         else
         {
-            Assert.That(await _service.PreparePrepatchWorkingCopyAsync(source, stage, CancellationToken.None), Is.Null);
+            Assert.That((await _service.PreparePrepatchWorkingCopyAsync(source, stage, CancellationToken.None)).Backup, Is.Null);
             Assert.That(_fs.File.ReadAllBytes(stagedFile), Is.EqualTo(expected));
             Assert.That(_fs.Directory.Exists(_fs.Path.Combine(stage, "empty")), Is.True);
         }
