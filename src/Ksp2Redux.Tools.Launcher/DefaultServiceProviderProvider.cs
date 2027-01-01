@@ -48,7 +48,8 @@ public static class DefaultServiceProviderProvider
             provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<ILauncherConfigService>(),
             provider.GetRequiredService<IManifestReleasesFeedProviderService>(), provider.GetRequiredService<IPatchDownloadService>(),
             () => provider.GetRequiredService<ISteamDepotDownloader>(), provider.GetRequiredService<IZipFileService>(),
-            provider.GetRequiredService<IDiskSpaceService>(), provider.GetRequiredService<IOperatingSystemService>()));
+            provider.GetRequiredService<IDiskSpaceService>(), provider.GetRequiredService<IOperatingSystemService>(),
+            log: provider.GetRequiredService<ILogService>()));
         serviceCollection.AddSingleton<IFullSourceInstallationService, FullSourceInstallationService>();
         serviceCollection.AddSingleton<InstallCleanupQueue>();
         serviceCollection.AddSingleton<ICacheService, CacheService>();

@@ -1201,6 +1201,10 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>Error updating Redux: {0}</value>
     <comment>Line in the install log. {0} = the reason.</comment>
   </data>
+  <data name="Home.Log.PreparationFailed" xml:space="preserve">
+    <value>Preparation stopped before the release was applied. Check that the drive and original game files are accessible. If files are missing, avoid writing to the drive and save the launcher log elsewhere.</value>
+    <comment>Shown when reconstruction fails before applying the release.</comment>
+  </data>
   <data name="Home.Log.InvalidState" xml:space="preserve">
     <value>Redux may be in an invalid state, try uninstalling and reinstalling</value>
     <comment>Line in the install log after an unexpected error.</comment>

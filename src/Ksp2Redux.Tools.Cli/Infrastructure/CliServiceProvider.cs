@@ -57,7 +57,8 @@ public static class CliServiceProvider
             provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<ILauncherConfigService>(),
             provider.GetRequiredService<IManifestReleasesFeedProviderService>(), provider.GetRequiredService<IPatchDownloadService>(),
             () => provider.GetRequiredService<ISteamDepotDownloader>(), provider.GetRequiredService<IZipFileService>(),
-            provider.GetRequiredService<IDiskSpaceService>(), provider.GetRequiredService<IOperatingSystemService>()));
+            provider.GetRequiredService<IDiskSpaceService>(), provider.GetRequiredService<IOperatingSystemService>(),
+            log: provider.GetRequiredService<ILogService>()));
         services.AddSingleton<IFullSourceInstallationService, FullSourceInstallationService>();
         services.AddSingleton<ICacheService, CacheService>();
         services.AddSingleton<IDiskSpaceService, DiskSpaceService>();

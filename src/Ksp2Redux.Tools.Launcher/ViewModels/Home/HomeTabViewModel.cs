@@ -1039,7 +1039,7 @@ public partial class HomeTabViewModel : ViewModelBase
             }
             else if (!FullSourceInstallationService.HasRecoveryGuidance(e))
             {
-                LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
+                LogOutcome(_localization.Message(FullSourcePreparationService.FailureGuidance(e)), InstallLogKind.Error);
             }
         }
         finally
@@ -1130,7 +1130,7 @@ public partial class HomeTabViewModel : ViewModelBase
         {
             LogError(_localization.Message("Home.Log.UpdateError", e.ToLogMessage()), e);
             if (!FullSourceInstallationService.HasRecoveryGuidance(e))
-                LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
+                LogOutcome(_localization.Message(FullSourcePreparationService.FailureGuidance(e)), InstallLogKind.Error);
         }
         finally
         {

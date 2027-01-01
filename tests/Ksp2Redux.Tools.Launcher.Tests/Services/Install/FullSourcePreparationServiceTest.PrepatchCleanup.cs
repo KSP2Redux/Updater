@@ -21,6 +21,9 @@ public partial class FullSourcePreparationServiceTest
                 new FullSourcePreparationService.RecipeSource(fixture.Stock, fixture.StockRoot), stage, CancellationToken.None));
 
         Assert.That(fs.Directory.Exists(stage), Is.False);
+        var copied = fixture.Stock.Files.TakeWhile(file => file != changed).ToArray();
+        string summary = $"Cleanup root=\"{stage}\" removedFiles={copied.Length} removedBytes={copied.Sum(file => file.Length)} complete=True";
+        Assert.That(fixture.Diagnostics.Invocations.Select(call => call.Arguments[0]), Does.Contain(summary));
         Assert.That(fs.File.ReadAllBytes(At(fs, fixture.StockRoot, first.Path)), Is.EqualTo(original));
     }
 

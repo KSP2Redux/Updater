@@ -71,6 +71,7 @@ public partial class FullSourcePreparationServiceTest
         internal readonly string StockRoot;
         internal readonly StockBaselineManifest Stock;
         internal readonly StockBaselineManifest Target;
+        internal readonly Mock<ILogService> Diagnostics = new();
         internal readonly Ksp2InstallEntry Entry;
         internal readonly LauncherConfig Config;
         internal readonly Mock<ILauncherConfigService> Configuration = new();
@@ -166,7 +167,7 @@ public partial class FullSourcePreparationServiceTest
             Provider = providerFactory?.Invoke(Configuration.Object) ?? Transport.Object;
             Downloads = new PatchDownloadService(fs, Provider, Mock.Of<ILogService>(), Space.Object);
             Preparation = new FullSourcePreparationService(fs, Configuration.Object, Provider, Downloads,
-                () => Steam.Object, new ZipFileService(fs), Space.Object, Os.Object, fs is MockFileSystem ? _ => { } : null);
+                () => Steam.Object, new ZipFileService(fs), Space.Object, Os.Object, fs is MockFileSystem ? _ => { } : null, Diagnostics.Object);
         }
 
         internal ReleaseManifest Feed() => SuppliedFeed ?? new() { SchemaVersion = 3, Channel = FullPlayer?.Channel ?? FeedChannel, GeneratedAt = DateTime.UtcNow, Patches = [Patch] };

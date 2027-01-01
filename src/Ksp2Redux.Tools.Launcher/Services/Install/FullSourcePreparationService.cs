@@ -97,10 +97,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     /// <param name="space">The existing disk-space provider.</param>
     /// <param name="os">The launcher host platform.</param>
     /// <param name="validateFileStreams">The virtual filesystem stream validator, or null for native validation.</param>
+    /// <param name="log">The diagnostic log for temporary file cleanup.</param>
     public FullSourcePreparationService(IFileSystem fileSystem, ILauncherConfigService configuration,
         IManifestReleasesFeedProviderService feeds, IPatchDownloadService downloads, Func<ISteamDepotDownloader> steam,
         IZipFileService zip, IDiskSpaceService space, IOperatingSystemService os,
-        Action<string>? validateFileStreams = null)
+        Action<string>? validateFileStreams = null, ILogService? log = null)
     {
         if (fileSystem is RealFileSystem && validateFileStreams is not null)
             throw new ArgumentException("Native preparation cannot bypass Windows file stream validation.", nameof(validateFileStreams));
@@ -113,7 +114,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         _space = space;
         _os = os;
         _archive = new StockArchive(fileSystem, zip, availableSpace: space.GetAvailableFreeSpace);
-        _paths = new InstallTransactionEngine(fileSystem, space.GetAvailableFreeSpace, validateFileStreams: validateFileStreams);
+        _paths = new InstallTransactionEngine(fileSystem, space.GetAvailableFreeSpace, validateFileStreams: validateFileStreams)
+        {
+            CleanupLog = message => log?.Info(message)
+        };
         _pipeline = new ReleaseRecipePipeline(fileSystem, validateFileStreams);
     }
 
@@ -514,6 +518,12 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 return await PrepareArtifactAsync(release, stock, source, markerBytes, downloadProgress, ct,
                     installationId, retention, reportPreparation, stockPreparation, prepareBackup, ownStage, budget);
             }
+            catch (Exception failure) when (failure is not OperationCanceledException)
+            {
+                // Preserve the original exception for source selection, retry and recovery handlers.
+                failure.Data[PREPARATION_FAILED] = true;
+                throw;
+            }
             finally
             {
                 if (source.Overlay is { } overlay)
@@ -773,6 +783,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             throw;
         }
     }
+
+    private const string PREPARATION_FAILED = "ReleasePreparationFailed";
+
+    internal static string FailureGuidance(Exception failure) =>
+        failure.Data[PREPARATION_FAILED] is true ? "Home.Log.PreparationFailed" : "Home.Log.InvalidState";
 
     private async Task<(StockBaselineManifest Target, string?[] Packs)> ReconstructDuringDownloadAsync(
         int[] requiredPacks, string stages, Func<CancellationToken, Action<int, string>, Task<string?[]>> download,

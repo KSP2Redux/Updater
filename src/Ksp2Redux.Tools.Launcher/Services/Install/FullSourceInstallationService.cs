@@ -79,7 +79,10 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         _cleanup = cleanup;
         _archive = new StockArchive(fileSystem, zipFileService, availableSpace: diskSpace.GetAvailableFreeSpace,
             compressEntries: operatingSystem.IsWindows());
-        _engine = engine ?? new InstallTransactionEngine(fileSystem, diskSpace.GetAvailableFreeSpace);
+        _engine = engine ?? new InstallTransactionEngine(fileSystem, diskSpace.GetAvailableFreeSpace)
+        {
+            CleanupLog = message => log.Info(message)
+        };
     }
 
     /// <inheritdoc />
