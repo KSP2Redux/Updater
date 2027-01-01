@@ -1583,6 +1583,7 @@ public partial class InstallTransactionEngine
             if (Exists(staged))
                 Mutate($"cleanup-moved-stage-{index}", () => MoveVerifiedFile(staged, At(plan.SourceRoot, file.Path), file));
         }
+        using var audit = TrackCleanup("transaction-payload", plan.TransactionRoot);
         foreach (string directory in new[] { "target", "undo", "removed", "rollback" })
         {
             string path = Work(plan, directory);
@@ -1590,10 +1591,17 @@ public partial class InstallTransactionEngine
                 continue;
             foreach (string file in _fileSystem.Directory.EnumerateFiles(path).ToArray())
             {
-                Mutate("cleanup-prepared-file", () => _fileSystem.File.Delete(file));
+                Mutate("cleanup-prepared-file", () =>
+                {
+                    // A staging interruption can leave a shorter file than the manifest describes.
+                    long? length = audit.StartFile(_fileSystem, file);
+                    _fileSystem.File.Delete(file);
+                    audit.Removed(length);
+                });
             }
             Mutate("cleanup-prepared-directory", () => _fileSystem.Directory.Delete(path, false));
         }
+        audit.Complete = true;
         // Plan and both journals remain as ownership evidence for every later recovery call.
     }
 

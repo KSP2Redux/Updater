@@ -76,10 +76,13 @@
 		<Border x:Name="GlassPanel" Classes="glass-panel"
 				IsVisible="{Binding IsInstallLogVisible}">
 			<Grid RowDefinitions="Auto,*,Auto" Margin="{StaticResource PanelInset}">
-				<Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+				<Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,12">
 					<TextBlock Classes="section-title" VerticalAlignment="Center"
 					           Text="{loc:T Home.InstallLog.Title}" />
-					<Button Grid.Column="1" Classes="tonal" FontSize="11" Padding="10,2"
+					<Button Grid.Column="1" x:Name="ReportInstallIssue" Classes="tonal" FontSize="11" Padding="10,2" Margin="0,0,8,0"
+					        IsVisible="{Binding HasInstallError}" Content="{loc:T Home.InstallLog.Report}"
+					        ToolTip.Tip="{loc:T Home.InstallLog.Report.Tooltip}" Click="ReportInstallIssue_OnClick" />
+					<Button Grid.Column="2" Classes="tonal" FontSize="11" Padding="10,2"
 					        Content="{loc:T Home.InstallLog.Copy}" ToolTip.Tip="{loc:T Home.InstallLog.Copy.Tooltip}"
 					        Click="CopyInstallLog_OnClick" />
 				</Grid>

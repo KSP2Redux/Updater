@@ -3,6 +3,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Abstractions;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -135,6 +137,19 @@ public partial class HomeTabViewModel : ViewModelBase
 
     [ObservableProperty]
     public partial bool IsInstallLogVisible { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasInstallError { get; private set; }
+
+    internal Task ReportInstallIssueAsync(ILauncher launcher, IClipboard? clipboard)
+    {
+        // Keep local paths and logs out of the URL. The reporter chooses what to share.
+        const string prompt = "What were you installing and what happened?\n\n" +
+            "Diagnostics (Settings > Copy Diagnostic Info)\n" +
+            "Review the copied logs for private information before pasting them here.\n";
+        return ExternalLinkLauncher.LaunchAsync(launcher, clipboard,
+            $"https://github.com/KSP2Redux/Updater/issues/new?body={Uri.EscapeDataString(prompt)}", _messageBoxService, _log);
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsLauncherUpdateNeeded))]
@@ -1037,10 +1052,8 @@ public partial class HomeTabViewModel : ViewModelBase
                 if (CanRepair(ksp2))
                     LogOutcome(_localization.Message("Home.Repair.FilesChanged"), InstallLogKind.Notice);
             }
-            else if (!FullSourceInstallationService.HasRecoveryGuidance(e))
-            {
-                LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
-            }
+            else
+                LogRecoveryAdvice(e);
         }
         finally
         {
@@ -1058,21 +1071,8 @@ public partial class HomeTabViewModel : ViewModelBase
         _ksp2InstallService.UpdateLastInstalledVersion(_ksp2InstallService.Ksp2?.GameVersion);
     }
 
-    private static PatchDownloadException? FindPatchDownloadException(Exception? exception)
-    {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is PatchDownloadException downloadException)
-            {
-                return downloadException;
-            }
-        }
-        return null;
-    }
-
     private bool CanOfferMirrorSwitch(Exception? exception) =>
-        FindPatchDownloadException(exception) is { CanSwitchSource: true } downloadFailure &&
-        downloadFailure.DownloadSource == _launcherConfigService.Config.PatchDownloadSource;
+        FullSourcePreparationService.FailedMirror(exception) is { } failed && failed == _launcherConfigService.Config.PatchDownloadSource;
 
     public async Task InstallFromPatchFile(string path)
     {
@@ -1129,8 +1129,7 @@ public partial class HomeTabViewModel : ViewModelBase
         catch (Exception e)
         {
             LogError(_localization.Message("Home.Log.UpdateError", e.ToLogMessage()), e);
-            if (!FullSourceInstallationService.HasRecoveryGuidance(e))
-                LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
+            LogRecoveryAdvice(e);
         }
         finally
         {
@@ -1448,6 +1447,16 @@ public partial class HomeTabViewModel : ViewModelBase
         AppendToInstallLog(message.Localized, InstallLogKind.Error);
     }
 
+    private void LogRecoveryAdvice(Exception failure)
+    {
+        if (FullSourceInstallationService.HasRecoveryGuidance(failure))
+            return;
+        if (FullSourcePreparationService.FailureGuidance(failure) is { } advice)
+            LogOutcome(advice, InstallLogKind.Notice);
+        else
+            LogOutcome(_localization.Message("Home.Log.InvalidState"), InstallLogKind.Error);
+    }
+
     // The line that says how an operation ended, so the log can show it as the result.
     internal void LogOutcome(LogMessage message, InstallLogKind kind)
     {
@@ -1481,7 +1490,11 @@ public partial class HomeTabViewModel : ViewModelBase
             _installLogUpdateQueued = false;
         }
         foreach (var entry in entries)
+        {
             InstallLogEntries.Add(entry);
+            if (entry.IsError)
+                HasInstallError = true;
+        }
     }
 
     private Task FlushPendingLogWrites() =>
@@ -1495,6 +1508,7 @@ public partial class HomeTabViewModel : ViewModelBase
             _installLogUpdateQueued = false;
         }
         InstallLogEntries.Clear();
+        HasInstallError = false;
     }
     
     public void DisableInstallation()

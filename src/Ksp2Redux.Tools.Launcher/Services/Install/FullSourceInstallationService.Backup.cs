@@ -43,16 +43,20 @@ public partial class FullSourceInstallationService
     {
         if (catalog.BackupToRemove is not { } archived)
             return catalog;
+        using var audit = _engine.TrackCleanup("stock-archive", archived.Path);
         EnsureMutationAllowed(entry);
         ValidateArchiveReference(entry, archived);
         if (Exists(archived.Path))
         {
+            audit.Start();
             RequireBackupPin(archived, CancellationToken.None);
             _fs.File.Delete(archived.Path);
+            audit.Removed(archived.Length);
             StockArchive.FlushLinuxDirectory(_fs, Root(entry));
         }
         Catalog completed = catalog with { BackupToRemove = null };
         Write(HeadPath(entry), completed, "catalog-backup-removed", catalog);
+        audit.Complete = true;
         return completed;
     }
 

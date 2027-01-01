@@ -187,6 +187,11 @@ public class ManifestReleasesFeedProviderService(
                 using var countdown = InstallProgressClock.Current?.ShowCountdown(seconds, Message);
                 await RetryDelayAsync(TimeSpan.FromSeconds(seconds), ct);
             }
+            catch (OperationCanceledException failure) when (!ct.IsCancellationRequested && failure.InnerException is TimeoutException)
+            {
+                // HttpClient reports its own deadline as cancellation. The player did not cancel.
+                throw new HttpRequestException(HttpRequestError.ConnectionError, "Release metadata request timed out.", failure);
+            }
         }
     }
 

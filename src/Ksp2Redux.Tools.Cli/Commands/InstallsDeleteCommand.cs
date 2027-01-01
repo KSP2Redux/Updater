@@ -84,6 +84,7 @@ public sealed class InstallsDeleteCommand : ReduxCommand<InstallsDeleteSettings>
         {
             return context.Output.Fail(
                 ExitCode.INSTALL_FAILED,
+                InstallWorkflow.RecoveryMessage(e) ??
                 $"Could not finish deleting {removal.Folder}: {e.Message} Make sure the game is not running, then try again.");
         }
 

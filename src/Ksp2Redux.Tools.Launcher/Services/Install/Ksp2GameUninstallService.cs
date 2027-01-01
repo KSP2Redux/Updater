@@ -1,4 +1,5 @@
 using System.IO.Abstractions;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 
@@ -20,7 +21,7 @@ public enum Ksp2GameRemovalKind
     NotAGameFolder,
 
     /// <summary>
-    /// Transaction or backup evidence prevents removal through legacy paths.
+    /// A shared Steam folder, transaction or backup prevents removal.
     /// </summary>
     Protected
 }
@@ -28,7 +29,7 @@ public enum Ksp2GameRemovalKind
 /// <summary>The outcome of inspecting a KSP2 install for removal.</summary>
 /// <param name="Kind">How the game can be removed.</param>
 /// <param name="Folder">The install folder, the one holding KSP2_x64.exe.</param>
-/// <param name="ProtectionReason">The reason protected evidence prevents removal, or null.</param>
+/// <param name="ProtectionReason">The reason the folder is protected, or null.</param>
 public sealed record Ksp2GameRemoval(Ksp2GameRemovalKind Kind, string Folder, string? ProtectionReason = null);
 
 public interface IKsp2GameUninstallService
@@ -42,6 +43,7 @@ public interface IKsp2GameUninstallService
     /// Deletes the install folder of a <see cref="Ksp2GameRemovalKind.DeleteFolder"/> removal.
     /// </summary>
     /// <exception cref="InvalidOperationException">The removal is of any other kind.</exception>
+    /// <exception cref="IOException">Thrown when the folder can no longer be deleted directly.</exception>
     Task DeleteAsync(Ksp2GameRemoval removal);
 }
 
@@ -68,38 +70,84 @@ public class Ksp2GameUninstallService(IFileSystem fileSystem, ILogService log,
 
     public Ksp2GameRemoval Inspect(string exePath)
     {
-        var folder = string.IsNullOrWhiteSpace(exePath) ? null : fileSystem.Path.GetDirectoryName(exePath);
+        string? folder = string.IsNullOrWhiteSpace(exePath) ? null : fileSystem.Path.GetDirectoryName(exePath);
         if (string.IsNullOrEmpty(folder) || !fileSystem.Directory.Exists(folder))
-        {
             return new Ksp2GameRemoval(Ksp2GameRemovalKind.Missing, folder ?? string.Empty);
-        }
 
-        // Refuse anything that is not unmistakably a KSP2 folder: this is a recursive delete.
-        if (!fileSystem.File.Exists(fileSystem.Path.Combine(folder, Ksp2Install.KSP2_EXE_NAME)) ||
-            !fileSystem.Directory.Exists(fileSystem.Path.Combine(folder, DATA_FOLDER_NAME)) ||
-            HoldsMoreThanTheGame(folder))
-        {
+        var removal = InspectFolder(NormalizeFolder(folder));
+        if ((removal.Kind is Ksp2GameRemovalKind.DeleteFolder or Ksp2GameRemovalKind.UninstallThroughSteam) &&
+            installationStateService.Inspect(removal.Folder).LegacyMutationBlockReason is { } reason)
+            return new Ksp2GameRemoval(Ksp2GameRemovalKind.Protected, removal.Folder, reason);
+        return removal;
+    }
+
+    private string NormalizeFolder(string folder) =>
+        fileSystem.Path.TrimEndingDirectorySeparator(fileSystem.Path.GetFullPath(folder));
+
+    private Ksp2GameRemoval InspectFolder(string folder)
+    {
+        // A loose copy can have both game markers directly beside other games' folders.
+        if (IsSteamApps(folder) || SteamAppsForCommon(folder) is not null)
+            return SharedSteamFolder(folder);
+
+        string? parent = fileSystem.Path.GetDirectoryName(folder);
+        if (parent is null || !fileSystem.File.Exists(fileSystem.Path.Combine(folder, Ksp2Install.KSP2_EXE_NAME)) ||
+            !fileSystem.Directory.Exists(fileSystem.Path.Combine(folder, DATA_FOLDER_NAME)))
             return new Ksp2GameRemoval(Ksp2GameRemovalKind.NotAGameFolder, folder);
-        }
 
-        if (installationStateService.Inspect(folder).LegacyMutationBlockReason is { } reason)
-            return new Ksp2GameRemoval(Ksp2GameRemovalKind.Protected, folder, reason);
-        return new Ksp2GameRemoval(IsInSteamLibrary(folder) ? Ksp2GameRemovalKind.UninstallThroughSteam : Ksp2GameRemovalKind.DeleteFolder, folder);
+        // Players add their own files. A Steam library, another program or many unrelated
+        // entries indicate a shared folder. Check actual names even on case-sensitive drives.
+        int unknown = 0;
+        bool otherProgram = false;
+        foreach (string entry in fileSystem.Directory.EnumerateFileSystemEntries(folder))
+        {
+            string name = fileSystem.Path.GetFileName(entry);
+            if (KnownEntries.Contains(name))
+                continue;
+            if (IsSteamApps(entry) && fileSystem.Directory.Exists(entry))
+                return SharedSteamFolder(folder);
+            unknown++;
+            otherProgram |= string.Equals(fileSystem.Path.GetExtension(name), ".exe", StringComparison.OrdinalIgnoreCase);
+        }
+        if (otherProgram || unknown > MAX_UNKNOWN_ENTRIES)
+            return new Ksp2GameRemoval(Ksp2GameRemovalKind.NotAGameFolder, folder);
+
+        bool steam = SteamAppsForCommon(parent) is { } steamApps &&
+            fileSystem.File.Exists(fileSystem.Path.Combine(steamApps, STEAM_APP_MANIFEST));
+        return new Ksp2GameRemoval(steam ? Ksp2GameRemovalKind.UninstallThroughSteam : Ksp2GameRemovalKind.DeleteFolder, folder);
+    }
+
+    private static Ksp2GameRemoval SharedSteamFolder(string folder) =>
+        new(Ksp2GameRemovalKind.Protected, folder, LocalizationService.Default.Format("Settings.UninstallKsp2.SteamLibrary", folder));
+
+    private bool IsSteamApps(string? folder) =>
+        string.Equals(fileSystem.Path.GetFileName(folder), "steamapps", StringComparison.OrdinalIgnoreCase);
+
+    private string? SteamAppsForCommon(string folder)
+    {
+        if (!string.Equals(fileSystem.Path.GetFileName(folder), "common", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        string? parent = fileSystem.Path.GetDirectoryName(folder);
+        return IsSteamApps(parent) ? parent : null;
     }
 
     public async Task DeleteAsync(Ksp2GameRemoval removal)
     {
-        installationStateService.EnsureLegacyMutationAllowed(removal.Folder);
         if (removal.Kind != Ksp2GameRemovalKind.DeleteFolder)
-        {
             throw new InvalidOperationException($"A {removal.Kind} removal cannot be deleted by the launcher.");
-        }
 
-        log.Info($"Deleting KSP2 install at {removal.Folder}.");
+        string folder = NormalizeFolder(removal.Folder);
         await Task.Run(() =>
         {
+            // Confirmation and the read-only pass can each take time. Check the layout before
+            // touching attributes and again before removing the tree, without rereading the backup.
+            RequireStandaloneGame(folder);
+            installationStateService.EnsureLegacyMutationAllowed(folder);
+            log.Info($"Deleting KSP2 install at {folder}.");
+
             // Directory.Delete refuses read-only files on Windows.
-            foreach (var file in fileSystem.Directory.EnumerateFiles(removal.Folder, "*", SearchOption.AllDirectories))
+            foreach (var file in fileSystem.Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
             {
                 var attributes = fileSystem.File.GetAttributes(file);
                 if (attributes.HasFlag(FileAttributes.ReadOnly))
@@ -108,36 +156,17 @@ public class Ksp2GameUninstallService(IFileSystem fileSystem, ILogService log,
                 }
             }
 
-            fileSystem.Directory.Delete(removal.Folder, recursive: true);
+            RequireStandaloneGame(folder);
+            fileSystem.Directory.Delete(folder, recursive: true);
         });
-        log.Info($"Deleted KSP2 install at {removal.Folder}.");
+        log.Info($"Deleted KSP2 install at {folder}.");
     }
 
-    // A game unpacked loose into a drive root or a shared folder such as Downloads passes the exe and data checks.
-    // Players add their own files to installs too, so only another program or a pile of unrelated entries counts.
-    private bool HoldsMoreThanTheGame(string folder)
+    private void RequireStandaloneGame(string folder)
     {
-        if (fileSystem.Path.GetDirectoryName(folder) is null)
-        {
-            return true;
-        }
-
-        var unknown = fileSystem.Directory.EnumerateFileSystemEntries(folder)
-            .Select(fileSystem.Path.GetFileName)
-            .Where(name => !KnownEntries.Contains(name!))
-            .ToList();
-        return unknown.Count > MAX_UNKNOWN_ENTRIES ||
-               unknown.Any(name => string.Equals(fileSystem.Path.GetExtension(name), ".exe", StringComparison.OrdinalIgnoreCase));
-    }
-
-    private bool IsInSteamLibrary(string folder)
-    {
-        var common = fileSystem.Path.GetDirectoryName(folder);
-        var steamapps = string.IsNullOrEmpty(common) ? null : fileSystem.Path.GetDirectoryName(common);
-        if (string.IsNullOrEmpty(common) || string.IsNullOrEmpty(steamapps)) return false;
-
-        return string.Equals(fileSystem.Path.GetFileName(common), "common", StringComparison.OrdinalIgnoreCase) &&
-               string.Equals(fileSystem.Path.GetFileName(steamapps), "steamapps", StringComparison.OrdinalIgnoreCase) &&
-               fileSystem.File.Exists(fileSystem.Path.Combine(steamapps, STEAM_APP_MANIFEST));
+        if (InspectFolder(folder).Kind != Ksp2GameRemovalKind.DeleteFolder)
+            throw LocalizationService.Default.Message("Settings.UninstallKsp2.FolderChanged", folder)
+                .ToException(message => new IOException(message)
+                    { Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true } });
     }
 }

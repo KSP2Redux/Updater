@@ -56,6 +56,7 @@ public partial class FullSourceInstallationServiceTest
     public async Task StorageLifecycle_InterruptedBackupRemovalFinishesBeforeRetirement(bool startup)
     {
         Fixture fixture = await InterruptBackupRemoval();
+        long length = fixture.Fs.FileInfo.New(fixture.Archive).Length;
         var queue = new InstallCleanupQueue(Mock.Of<ILogService>());
         var restarted = fixture.Service(cleanup: queue);
         if (startup)
@@ -68,6 +69,8 @@ public partial class FullSourceInstallationServiceTest
             restarted.EnsureReady(fixture.Install);
         }
         Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Assert.That(fixture.Diagnostics.Invocations.Select(call => call.Arguments[0]), Does.Contain(
+            $"Cleanup operation=stock-archive root=\"{fixture.Archive}\" removedFiles=1 removedBytes={length} complete=True"));
         Assert.That(restarted.GetPublishedIdentity(fixture.Entry.Id), Is.EqualTo(fixture.Target3.Identity));
         Generation(fixture, await Apply(fixture, restarted, initial: false));
         await queue.DrainAsync();
@@ -88,6 +91,8 @@ public partial class FullSourceInstallationServiceTest
         await queue.DrainAsync();
         Assert.Throws<InvalidDataException>(() => restarted.EnsureReady(fixture.Install));
         Assert.That(fixture.Fs.File.ReadAllText(fixture.Archive), Is.EqualTo(USER_BYTES));
+        Assert.That(fixture.Diagnostics.Invocations.Select(call => call.Arguments[0]), Does.Contain(
+            $"Cleanup operation=stock-archive root=\"{fixture.Archive}\" removedFiles=0 removedBytes=0 complete=False"));
         Assert.That(fixture.Fs.Directory.Exists(LastWork(fixture)[..^5] + "-source"), Is.True);
     }
 

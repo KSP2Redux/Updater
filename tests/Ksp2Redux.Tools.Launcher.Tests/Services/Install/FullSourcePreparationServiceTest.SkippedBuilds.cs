@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using Ksp2Redux.Tools.Cli.Infrastructure;
 using Ksp2Redux.Tools.BundleConversion.Bundles;
 using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.ReleasePreparation;
@@ -293,6 +294,7 @@ public partial class FullSourcePreparationServiceTest
 
         Assert.That((failure!.InnerException as HttpRequestException)?.StatusCode,
             Is.EqualTo(missingPack ? HttpStatusCode.NotFound : HttpStatusCode.Forbidden));
+        Assert.That(InstallWorkflow.RecoveryMessage(failure), Does.Contain("retry").And.Not.Contain("reinstall"));
         Assert.That(plan.UpdateRoute, Is.EqualTo(missingPack ? FullSourceUpdateRoute.Direct : (FullSourceUpdateRoute?)null));
         Assert.That(log, Does.Not.Contain(LocalizationService.Default.Message("Install.Preparation.PreparingStock")));
         Assert.That(RequestedFiles(fixture), Has.None.EqualTo($"build-{build}/release.json"));
@@ -354,6 +356,30 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(log, Has.One.EqualTo(LocalizationService.Default.Message("Install.Preparation.OlderBuild").English));
         Assert.That(fixture.DescriptorReads, Is.All.EqualTo(RELEASE_ID));
         Assert.That(RequestedFiles(fixture), Has.None.Contain("update-"));
+    }
+
+    [TestCase("201")]
+    [TestCase("204")]
+    public async Task ReconstructionFailurePreservesTheInstalledReleaseAndSuggestsRetry(string build)
+    {
+        var fixture = Create();
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        await InstallWithoutStockAsync(fixture, service);
+        var chain = new BuildChain(fixture);
+        AddTypicalBuilds(chain);
+        chain.Serve();
+        var plan = await SelectedPlan(fixture, build);
+        var failure = await Assert.ThrowsAsync<IOException>(() => service.ApplyToFolder(plan, fixture.Install, message =>
+        {
+            if (message == LocalizationService.Default.Message("Install.Progress.SourceFilesVerified"))
+                throw new IOException("Staging interrupted.");
+        }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+
+        Assert.That(plan.UpdateRoute, Is.EqualTo(build == "201" ? FullSourceUpdateRoute.Direct : FullSourceUpdateRoute.Combined));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+        Assert.That(InstallWorkflow.RecoveryMessage(failure!), Does.Contain("Staging interrupted.")
+            .And.Contain("before").And.Contain("reinstall").And.Not.Contain("invalid state"));
     }
 
     /// <summary>

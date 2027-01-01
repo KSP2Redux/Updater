@@ -1,6 +1,6 @@
 ﻿using Ksp2Redux.Tools.Launcher.Models;
-using Spectre.Console;
 using Ksp2Redux.Tools.Launcher.Services.Install;
+using Spectre.Console;
 
 namespace Ksp2Redux.Tools.Cli.Infrastructure;
 
@@ -16,8 +16,15 @@ public static class InstallWorkflow
             return null;
         if (failure.Data["MissingStockSource"] is Guid id)
             return $"{failure.Message} Set the folder with 'installs set {id} --stock-source <FOLDER>' and retry.";
-        return failure is InstallFailedException or FilesInUseException or InsufficientDiskSpaceException ||
-            FullSourceInstallationService.HasRecoveryGuidance(failure) ? failure.Message : null;
+        if (failure is InstallFailedException or FilesInUseException or InsufficientDiskSpaceException ||
+            FullSourceInstallationService.HasRecoveryGuidance(failure))
+            return failure.Message;
+        if (FullSourcePreparationService.FailureGuidance(failure) is not { } guidance)
+            return null;
+        string message = $"{failure.Message} {guidance.English}";
+        if (FullSourcePreparationService.FailedMirror(failure) is { } source)
+            message += $" To switch mirrors, run 'settings set --patch-source {source.GetAlternate().ToString().ToLowerInvariant()}'.";
+        return message;
     }
 
     /// <summary>

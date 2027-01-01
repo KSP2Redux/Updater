@@ -1,7 +1,6 @@
 ﻿using Ksp2Redux.Tools.Cli.Settings;
 using Spectre.Console;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
-using Microsoft.Extensions.DependencyInjection;
 using Spectre.Console.Cli;
 
 namespace Ksp2Redux.Tools.Cli.Infrastructure;
@@ -30,24 +29,7 @@ public abstract class ReduxCommand<TSettings> : AsyncCommand<TSettings>
 
         async Task<int> RunCommandAsync()
         {
-            var services = CliServiceProvider.Build(output);
-
-            // LogService writes a session header to the console from its constructor, bypassing the
-            // level gate below. That header belongs in the log file, so swallow the console copy by
-            // muting Console.Out across the one resolve that constructs it.
-            if (!settings.IsVerbose)
-            {
-                Console.SetOut(TextWriter.Null);
-            }
-
-            var log = services.GetRequiredService<ILogService>();
-            Console.SetOut(Console.Error);
-
-            // The launcher logs at Info, which is right for a session that runs for hours behind a
-            // window and far too chatty for a command that runs for seconds. Warn and above still
-            // reaches stderr, and the full log still reaches the log file either way.
-            log.MinimumLevel = settings.IsVerbose ? LogLevel.Debug : LogLevel.Warn;
-
+            var services = CliServiceProvider.Build(output, settings.IsVerbose);
             CliContext cliContext = new(services, output);
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, CliCancellation.Token);
 

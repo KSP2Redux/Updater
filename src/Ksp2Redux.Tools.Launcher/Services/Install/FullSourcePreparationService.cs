@@ -97,10 +97,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     /// <param name="space">The existing disk-space provider.</param>
     /// <param name="os">The launcher host platform.</param>
     /// <param name="validateFileStreams">The virtual filesystem stream validator, or null for native validation.</param>
+    /// <param name="log">The diagnostic log for temporary file cleanup.</param>
     public FullSourcePreparationService(IFileSystem fileSystem, ILauncherConfigService configuration,
         IManifestReleasesFeedProviderService feeds, IPatchDownloadService downloads, Func<ISteamDepotDownloader> steam,
         IZipFileService zip, IDiskSpaceService space, IOperatingSystemService os,
-        Action<string>? validateFileStreams = null)
+        Action<string>? validateFileStreams = null, ILogService? log = null)
     {
         if (fileSystem is RealFileSystem && validateFileStreams is not null)
             throw new ArgumentException("Native preparation cannot bypass Windows file stream validation.", nameof(validateFileStreams));
@@ -112,8 +113,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         _steam = steam;
         _space = space;
         _os = os;
-        _archive = new StockArchive(fileSystem, zip, availableSpace: space.GetAvailableFreeSpace);
-        _paths = new InstallTransactionEngine(fileSystem, space.GetAvailableFreeSpace, validateFileStreams: validateFileStreams);
+        _paths = new InstallTransactionEngine(fileSystem, space.GetAvailableFreeSpace, validateFileStreams: validateFileStreams)
+        {
+            CleanupLog = log is null ? null : message => log.Info(message, member: nameof(InstallTransactionEngine.CleanupLog))
+        };
+        _archive = new StockArchive(fileSystem, zip, availableSpace: space.GetAvailableFreeSpace) { CleanupLog = _paths.CleanupLog };
         _pipeline = new ReleaseRecipePipeline(fileSystem, validateFileStreams);
     }
 
@@ -261,34 +265,45 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         RecipeArtifact? legacyRecipe = null, Func<StockBaselineManifest, ManagedInstallBudget>? preflightUpdate = null,
         bool applyImmediately = false)
     {
-        plan.UpdateRoute = null;
-        AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
-        // A rolled-back first conversion can leave a catalog with stock files
-        // and no published release. The player still needs the backup choice.
-        if (legacyRecipe is null && installedRelease is null && !plan.IsFullSourceRepair)
-            await ConfirmConversionAsync(plan, installationId, release.Descriptor, reportPreparation, ct);
-        if (!hasCatalog)
+        string advice = REFRESH_RELEASE;
+        try
         {
-            plan.UpdateRoute = FullSourceUpdateRoute.Stock;
-            return await PrepareInitialInstallAsync(release with { LegacyRecipe = legacyRecipe }, installationId, ct,
-                downloadProgress, reportPreparation, prepareBackup, preflight, ownStage, applyImmediately);
+            plan.UpdateRoute = null;
+            AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
+            advice = "Install.Error.PreparationFailed";
+            // A rolled-back first conversion can leave a catalog with stock files
+            // and no published release. The player still needs the backup choice.
+            if (legacyRecipe is null && installedRelease is null && !plan.IsFullSourceRepair)
+                await ConfirmConversionAsync(plan, installationId, release.Descriptor, reportPreparation, ct);
+            if (!hasCatalog)
+            {
+                plan.UpdateRoute = FullSourceUpdateRoute.Stock;
+                return await PrepareInitialInstallAsync(release with { LegacyRecipe = legacyRecipe }, installationId, ct,
+                    downloadProgress, reportPreparation, prepareBackup, preflight, ownStage, applyImmediately);
+            }
+            var budget = preflightUpdate?.Invoke(StockBaselineManifest.FromJson(release.Descriptor.TargetManifest));
+            // The catalog we are replacing is independent of the folder supplying recipe inputs.
+            // Bind even a fallback through a different stock donor to the preflight generation.
+            string? expectedRoot = applyImmediately && ownStage && budget is not null ? InstallRoot(Entry(installationId)) : null;
+            using var inputs = ownStage && !plan.IsFullSourceRepair && budget is not null && _paths.IsNativeWindows
+                ? _paths.SelectReadPins((InstallRoot(Entry(installationId)), budget.Current.Files))
+                : null;
+            var prepared = await PrepareTargetAsync(release with { VerifiedInputs = inputs, ApplyImmediately = applyImmediately },
+                ct, downloadProgress, installationId,
+                plan.IsFullSourceRepair ? null : installedRelease, plan.IsFullSourceRepair,
+                reportPreparation: reportPreparation, ownStage: ownStage, budget: budget, plan: plan);
+            if (budget is { VerifiedBackupSource: { } folder, NewBackup: { } stock })
+                prepared = prepared with { VerifiedBackupSource = (folder, stock) };
+            if (expectedRoot is not null && budget is not null && prepared.StageLease is not null)
+                prepared = prepared with { ExpectedGeneration = (budget.InstallationId, expectedRoot, Digest(budget.Current.ToJson()), installedRelease) };
+            return (prepared, null);
         }
-        var budget = preflightUpdate?.Invoke(StockBaselineManifest.FromJson(release.Descriptor.TargetManifest));
-        // The catalog we are replacing is independent of the folder supplying recipe inputs.
-        // Bind even a fallback through a different stock donor to the preflight generation.
-        string? expectedRoot = applyImmediately && ownStage && budget is not null ? InstallRoot(Entry(installationId)) : null;
-        using var inputs = ownStage && !plan.IsFullSourceRepair && budget is not null && _paths.IsNativeWindows
-            ? _paths.SelectReadPins((InstallRoot(Entry(installationId)), budget.Current.Files))
-            : null;
-        var prepared = await PrepareTargetAsync(release with { VerifiedInputs = inputs, ApplyImmediately = applyImmediately },
-            ct, downloadProgress, installationId,
-            plan.IsFullSourceRepair ? null : installedRelease, plan.IsFullSourceRepair,
-            reportPreparation: reportPreparation, ownStage: ownStage, budget: budget, plan: plan);
-        if (budget is { VerifiedBackupSource: { } folder, NewBackup: { } stock })
-            prepared = prepared with { VerifiedBackupSource = (folder, stock) };
-        if (expectedRoot is not null && budget is not null && prepared.StageLease is not null)
-            prepared = prepared with { ExpectedGeneration = (budget.InstallationId, expectedRoot, Digest(budget.Current.ToJson()), installedRelease) };
-        return (prepared, null);
+        catch (Exception failure) when (legacyRecipe is null && failure is not OperationCanceledException)
+        {
+            // Legacy rollback reports its own outcome. Only the underlying cause can add advice there.
+            failure.Data[PREPARATION_ADVICE] ??= advice;
+            throw;
+        }
     }
 
     private async Task<AuthorityRelease> ResolveSelectedPlanAsync(InstallPlan plan, CancellationToken ct)
@@ -774,6 +789,52 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         }
     }
 
+    private const string PREPARATION_ADVICE = "ReleasePreparationAdvice";
+    private const string REFRESH_RELEASE = "Install.Error.RefreshRelease";
+
+    // The legacy status explains which files are live. A failed transfer can still be retried.
+    internal static void MarkLegacyInstallPreserved(Exception failure)
+    {
+        if (failure.Data[PREPARATION_ADVICE] is not REFRESH_RELEASE && FindRecoveryCause(failure) is (null, null))
+            failure.Data[FullSourceInstallationService.RECOVERY_GUIDANCE] = true;
+    }
+
+    /// <summary>Find the failed source when switching to the other public mirror can help.</summary>
+    /// <param name="failure">The error from reading a feed or installing a release.</param>
+    /// <returns>The failed source, or null if switching mirrors is unavailable.</returns>
+    public static PatchDownloadSource? FailedMirror(Exception? failure) =>
+        FindRecoveryCause(failure).Download is PatchDownloadException { CanSwitchSource: true } download
+            ? download.DownloadSource : null;
+
+    /// <summary>Choose retry advice for the launcher and CLI without replacing the original error.</summary>
+    /// <param name="failure">The error reported by the install plan.</param>
+    /// <returns>The applicable guidance, or null for errors handled by the caller.</returns>
+    public static LogMessage? FailureGuidance(Exception failure)
+    {
+        var (specific, download) = FindRecoveryCause(failure);
+        if (specific is not null)
+            return specific == failure ? null : specific.ToLogMessage();
+        if (download is not null)
+            return Loc.Message("Install.Error.DownloadRetry");
+        return failure.Data[PREPARATION_ADVICE] is string key ? Loc.Message(key) : null;
+    }
+
+    private static (Exception? Specific, Exception? Download) FindRecoveryCause(Exception? failure)
+    {
+        // A pack transfer can fail inside reconstruction. Specific recovery instructions
+        // still take precedence over an outer download error, even when a mirror exists.
+        Exception? download = null;
+        for (Exception? cause = failure; cause is not null; cause = cause.InnerException)
+        {
+            if (FullSourceInstallationService.HasRecoveryGuidance(cause))
+                return (cause, null);
+            // Keep the first mirror decision even if a transport exception wraps it.
+            if (download is not PatchDownloadException && cause is (PatchDownloadException or HttpRequestException or HttpIOException))
+                download = cause;
+        }
+        return (null, download);
+    }
+
     private async Task<(StockBaselineManifest Target, string?[] Packs)> ReconstructDuringDownloadAsync(
         int[] requiredPacks, string stages, Func<CancellationToken, Action<int, string>, Task<string?[]>> download,
         Func<CancellationToken, Func<int, long, string>, StockBaselineManifest> reconstruct, CancellationToken ct)
@@ -1254,7 +1315,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             release.Channel == channel).ToArray();
         if (matches.Length == 0)
             throw Loc.Message("Install.Release.Unavailable", releaseId, ReleaseChannels.DisplayName(channel))
-                .ToException(message => new InvalidDataException(message));
+                .ToException(message => new InvalidDataException(message) { Data = { [PREPARATION_ADVICE] = REFRESH_RELEASE } });
         if (matches.Length != 1)
             throw new InvalidDataException("The requested release and channel do not identify one fresh configured-authority entry.");
         AuthorityRelease selected = await ReadDescriptorAsync(matches[0], ct);
@@ -1864,7 +1925,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
     {
         string storage = At(CacheRoot(), "downloads");
         string patches = At(storage, "patches");
-        CreateDirectory(patches);
+        try
+        {
+            CreateDirectory(patches);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+        {
+            throw PatchDownloadService.CacheAccessFailure(storage, failure);
+        }
         string completed = At(patches, $"{sha256.ToUpperInvariant()}.patch");
         foreach (string path in new[] { completed, completed + ".partial", completed + ".tmp" })
         {

@@ -14,6 +14,38 @@ public partial class InstallTransactionEngineTest
 {
     private const int LinuxStreamingAssetsMode = 493;
 
+    [TestCase(true), TestCase(false), Platform("Linux,MacOsX")]
+    public void NativeCleanupReportsOneBatchAcrossWorkersEvenWhenLoggingFails(bool logUnavailable)
+    {
+        using var fixture = new NativeLinuxFixture();
+        var fs = fixture.FileSystem;
+        string source = fs.Path.Combine(fixture.Root, "source");
+        var files = Enumerable.Range(0, 96).ToDictionary(index => $"StreamingAssets/{index}.bin", index => $"file {index}");
+        foreach (var file in files)
+            LinuxPut(fs, source, file.Key, file.Value);
+        var manifest = LinuxManifest("cleanup", files);
+        var messages = new List<string>();
+        var engine = new InstallTransactionEngine(fs)
+        {
+            CleanupLog = message =>
+            {
+                if (messages.Count == 0)
+                    Assert.That(fs.Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories).Count(), Is.EqualTo(files.Count));
+                messages.Add(message);
+                if (logUnavailable)
+                    throw new IOException("Diagnostic stream closed.");
+            }
+        };
+
+        engine.DiscardVerifiedSourceTree(source, manifest, CancellationToken.None);
+        engine.DiscardVerifiedSourceTree(source, manifest, CancellationToken.None);
+
+        Assert.That(fs.Directory.Exists(source), Is.False);
+        Assert.That(messages, Has.Count.EqualTo(2));
+        Assert.That(messages[0], Does.StartWith("Starting cleanup").And.Contain(source));
+        Assert.That(messages[1], Does.EndWith($"removedFiles={files.Count} removedBytes={manifest.TotalBytes} complete=True"));
+    }
+
     [TestCase("Game", "GAME/cache", true)]
     [TestCase("Spill\u00e5", "Spilla\u030a", true)]
     [TestCase("Game", "GameBackups", false)]

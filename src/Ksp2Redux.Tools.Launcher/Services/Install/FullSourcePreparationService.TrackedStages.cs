@@ -214,13 +214,20 @@ public partial class FullSourcePreparationService
 
     private bool TryRetireStageArchive(string path, StockBaselineManifest stock, CancellationToken ct)
     {
+        using var audit = _paths.TrackCleanup("stage-archive", path);
         try
         {
             _paths.ValidateControlledPath(path);
             if (_fs.Directory.Exists(path))
                 return false;
-            if (!_fs.File.Exists(path))
+            var archive = _fs.FileInfo.New(path);
+            if (!archive.Exists)
+            {
+                audit.Complete = true;
                 return true;
+            }
+            long length = archive.Length;
+            audit.Start();
             bool nativeUnix = _fs is RealFileSystem && _os.IsNativeUnix();
             var original = nativeUnix ? StockArchive.LinuxIdentity(path) : default;
             // Only the current canonical format is written beside a stage. Avoid accepting a
@@ -244,12 +251,16 @@ public partial class FullSourcePreparationService
                     current.DeviceMajor != original.DeviceMajor || current.DeviceMinor != original.DeviceMinor)
                     return false;
                 _fs.File.Delete(path);
+                audit.Removed(length);
                 StockArchive.FlushLinuxDirectory(_fs, parent);
+                audit.Complete = true;
                 return true;
             }
             _archive.VerifyAsync(path, stock, ct).GetAwaiter().GetResult();
             _paths.ValidateControlledPath(path);
             _fs.File.Delete(path);
+            audit.Removed(length);
+            audit.Complete = true;
             return true;
         }
         catch (Exception error) when (IsArchiveReadFailure(error))

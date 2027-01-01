@@ -40,22 +40,25 @@ internal sealed class LegacyRestoreScope : IDisposable
     /// <inheritdoc />
     public void Dispose() => Active.Value = _previous;
 
-    internal bool TryConsumeFile(string path)
+    internal bool TryConsumeFile(string path, out long length)
     {
+        length = 0;
         // ZIP validation and extraction can both take minutes. A player may have
         // replaced a file in the meantime, even with one of exactly the same size.
         if (!_files.Remove(Relative(path), out var expected) || !_fs.File.Exists(path))
             return false;
         CacheService.RejectLink(_fs.FileInfo.New(path));
         using var input = _fs.File.OpenRead(path);
-        return input.Length == expected.Length && Convert.ToHexString(SHA256.HashData(input)) == expected.Sha256;
+        length = input.Length;
+        return length == expected.Length && Convert.ToHexString(SHA256.HashData(input)) == expected.Sha256;
     }
 
-    internal void Require(string path, bool directory)
+    internal long Require(string path, bool directory)
     {
         // Deleting an original does not grant permission to delete its replacement.
-        if (directory ? _directories.Contains(Relative(path)) : TryConsumeFile(path))
-            return;
+        long length = 0;
+        if (directory ? _directories.Contains(Relative(path)) : TryConsumeFile(path, out length))
+            return length;
         string relative = Relative(path);
         var loc = LocalizationService.Default;
         throw loc.Message("Install.Error.UnownedPaths", loc.Message("Install.Error.UnexpectedInInstall"), _root, $"'{relative}'")
@@ -436,6 +439,7 @@ public partial class FullSourceInstallationService
     private bool TryRetireLegacyFiles(string directory, StockBaselineManifest manifest,
         Func<StockBaselineFile, bool>? canDiscard = null)
     {
+        using var audit = _engine.TrackCleanup("legacy-snapshot", directory);
         var listings = new InstallTransactionEngine.StablePathListings();
         try
         {
@@ -460,6 +464,7 @@ public partial class FullSourceInstallationService
             if (_fs.Directory.EnumerateFileSystemEntries(directory).Any())
                 return false;
             _fs.Directory.Delete(directory);
+            audit.Complete = true;
             return true;
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -474,12 +479,15 @@ public partial class FullSourceInstallationService
             try
             {
                 var info = _fs.FileInfo.New(path);
-                if (!info.Exists || canDiscard?.Invoke(file) == false ||
-                    ObserveFile(path, file.Path, CancellationToken.None, listings: listings) != file)
+                if (!info.Exists || canDiscard?.Invoke(file) == false)
+                    return;
+                audit.Start();
+                if (ObserveFile(path, file.Path, CancellationToken.None, listings: listings) != file)
                     return;
                 if (_os.IsWindows() && info.IsReadOnly)
                     info.IsReadOnly = false;
                 _fs.File.Delete(path);
+                audit.Removed(file.Length);
             }
             catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
             {

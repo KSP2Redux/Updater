@@ -62,6 +62,61 @@ public partial class InstallTransactionEngineTest
         return (fs, plan);
     }
 
+    [TestCase(false), TestCase(true)]
+    public void AbortedPreparation_ReportsOnlyDeletedBytesOnce(bool interruptCleanup)
+    {
+        var (fs, plan) = PreparationInterrupted();
+        string staged = fs.Path.Combine(WORK, "target", "00000000");
+        // A staging interruption can leave just a prefix of the verified source.
+        fs.File.WriteAllBytes(staged, fs.File.ReadAllBytes(staged)[..3]);
+        var messages = new List<string>();
+        var engine = new InstallTransactionEngine(fs, _ => long.MaxValue, (name, after) =>
+        {
+            if (interruptCleanup && name == "cleanup-prepared-file" && after)
+                throw new IOException("Stopped after deleting the partial file.");
+        }, _ => { }) { CleanupLog = messages.Add };
+
+        if (interruptCleanup)
+            Assert.Throws<IOException>(() => engine.Recover(plan));
+        else
+            Assert.That(engine.Recover(plan), Is.EqualTo(InstallTransactionResult.RolledBack));
+
+        Assert.That(fs.File.Exists(staged), Is.False);
+        Assert.That(messages, Has.Count.EqualTo(2));
+        Assert.That(messages[0], Does.StartWith("Starting cleanup operation=transaction-payload").And.Contain(WORK));
+        Assert.That(messages[1], Does.EndWith($"removedFiles=1 removedBytes=3 complete={!interruptCleanup}"));
+        Assert.That(engine.Recover(plan), Is.EqualTo(InstallTransactionResult.RolledBack));
+        Assert.That(messages, Has.Count.EqualTo(2));
+        AssertGeneration(fs, plan, false);
+    }
+
+    [Test]
+    public void Cleanup_ClosesAnAnnouncedBatchWhenTheOnlyFileMovesAway()
+    {
+        var (fs, _) = Fixture();
+        string stage = fs.Path.Combine(ROOT, "temporary");
+        string moved = fs.Path.Combine(ROOT, "moved.bin");
+        Put(fs, stage, "first.bin", "first"u8.ToArray());
+        var manifest = Manifest("stage", new Dictionary<string, string> { ["first.bin"] = "first" });
+        var messages = new List<string>();
+        var engine = new InstallTransactionEngine(fs, validateFileStreams: _ => { })
+        {
+            CleanupLog = message =>
+            {
+                messages.Add(message);
+                if (messages.Count == 1)
+                    fs.File.Move(fs.Path.Combine(stage, "first.bin"), moved);
+            }
+        };
+
+        engine.DiscardVerifiedSourceTree(stage, manifest, CancellationToken.None);
+        engine.DiscardVerifiedSourceTree(stage, manifest, CancellationToken.None);
+
+        Assert.That(fs.File.ReadAllText(moved), Is.EqualTo("first"));
+        Assert.That(messages, Has.Count.EqualTo(2));
+        Assert.That(messages[1], Does.EndWith("removedFiles=0 removedBytes=0 complete=True"));
+    }
+
     private static void AssertUndo(IFileSystem fs, InstallTransactionPlan plan)
     {
         for (int index = 0; index < plan.Current.Files.Count; index++)

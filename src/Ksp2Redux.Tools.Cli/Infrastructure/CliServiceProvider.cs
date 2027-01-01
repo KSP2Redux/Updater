@@ -27,8 +27,9 @@ public static class CliServiceProvider
     /// Builds the container holding the launcher services the commands need.
     /// </summary>
     /// <param name="output">The writer the commands and the dialog stand in report through.</param>
+    /// <param name="verbose">Include debug messages in the file and on stderr.</param>
     /// <returns>The service provider for a CLI session.</returns>
-    public static IServiceProvider Build(CliOutput output)
+    public static IServiceProvider Build(CliOutput output, bool verbose = false)
     {
         ServiceCollection services = new();
 
@@ -43,7 +44,11 @@ public static class CliServiceProvider
         services.AddSingleton<IEnvironmentProvider>(SystemEnvironmentProvider.Instance);
         services.AddSingleton<IEnvironmentVariableProvider>(SystemEnvironmentProvider.Instance);
         services.AddSingleton<ILogService>(provider => new LogService(
-            provider.GetRequiredService<IFileSystem>(), SystemEnvironmentProvider.Instance, logFilePrefix: LogService.CLI_LOG_PREFIX));
+            provider.GetRequiredService<IFileSystem>(), SystemEnvironmentProvider.Instance,
+            logFilePrefix: LogService.CLI_LOG_PREFIX, consoleMinimumLevel: verbose ? LogLevel.Debug : LogLevel.Warn)
+        {
+            MinimumLevel = verbose ? LogLevel.Debug : LogLevel.Info
+        });
 
         // Nothing sets a language here, so the services the launcher shares with the CLI keep writing English.
         services.AddSingleton<ILocalizationService>(LocalizationService.Default);
@@ -57,7 +62,8 @@ public static class CliServiceProvider
             provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<ILauncherConfigService>(),
             provider.GetRequiredService<IManifestReleasesFeedProviderService>(), provider.GetRequiredService<IPatchDownloadService>(),
             () => provider.GetRequiredService<ISteamDepotDownloader>(), provider.GetRequiredService<IZipFileService>(),
-            provider.GetRequiredService<IDiskSpaceService>(), provider.GetRequiredService<IOperatingSystemService>()));
+            provider.GetRequiredService<IDiskSpaceService>(), provider.GetRequiredService<IOperatingSystemService>(),
+            log: provider.GetRequiredService<ILogService>()));
         services.AddSingleton<IFullSourceInstallationService, FullSourceInstallationService>();
         services.AddSingleton<ICacheService, CacheService>();
         services.AddSingleton<IDiskSpaceService, DiskSpaceService>();

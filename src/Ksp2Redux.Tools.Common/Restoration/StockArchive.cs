@@ -31,6 +31,7 @@ public partial class StockArchive
     private readonly int _largeArchivePinBufferBytes;
     private readonly Func<string, long?> _availableSpace;
     private readonly bool _compressEntries;
+    internal Action<string>? CleanupLog { get; init; }
 
     /// <summary>
     /// Construct the shared archive primitive using the canonical filesystem and ZIP abstractions.
@@ -385,7 +386,9 @@ public partial class StockArchive
             {
                 try
                 {
-                    DeleteOwnedTree(staging);
+                    using var audit = new CleanupAudit(CleanupLog, "stock-restore", staging);
+                    DeleteOwnedTree(staging, audit);
+                    audit.Complete = true;
                 }
                 catch (Exception cleanupFailure)
                 {
@@ -863,10 +866,14 @@ public partial class StockArchive
 
     private void CleanupFile(string path, Exception failure)
     {
+        using var audit = new CleanupAudit(CleanupLog, "stage-archive", path);
         try
         {
             EnsureSafePath(path, false, true);
+            long? length = audit.StartFile(_fileSystem, path);
             _fileSystem.File.Delete(path);
+            audit.Removed(length);
+            audit.Complete = true;
         }
         catch (Exception cleanupFailure)
         {
@@ -875,7 +882,7 @@ public partial class StockArchive
         }
     }
 
-    private void DeleteOwnedTree(string path)
+    private void DeleteOwnedTree(string path, CleanupAudit audit)
     {
         EnsureSafePath(path, true);
         foreach (string entry in _fileSystem.Directory.EnumerateFileSystemEntries(path))
@@ -883,7 +890,9 @@ public partial class StockArchive
             FileAttributes attributes = _fileSystem.File.GetAttributes(entry);
             if ((attributes & FileAttributes.Directory) == 0)
             {
+                long? length = audit.StartFile(_fileSystem, entry);
                 _fileSystem.File.Delete(entry);
+                audit.Removed(length);
             }
             else if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
@@ -891,7 +900,7 @@ public partial class StockArchive
             }
             else
             {
-                DeleteOwnedTree(entry);
+                DeleteOwnedTree(entry, audit);
             }
         }
         _fileSystem.Directory.Delete(path);

@@ -13,6 +13,39 @@ namespace Ksp2Redux.Tools.Common.Transactions;
 
 public partial class InstallTransactionEngine
 {
+    internal Action<string>? CleanupLog { get; init; }
+
+    internal CleanupAudit TrackCleanup(string operation, string root) => new(CleanupLog, operation, root);
+
+    // Reuse the required validation walk. A failed recursive delete has no reliable partial count.
+    internal void DeleteValidatedDirectory(string path, CleanupAudit audit, Action<IFileSystem, string> delete)
+    {
+        int count = 0;
+        long bytes = 0;
+        foreach (var child in _fileSystem.DirectoryInfo.New(path).EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
+        {
+            ValidateControlledPath(child.FullName);
+            if (CleanupLog is null || child is not IFileInfo file)
+                continue;
+            count++;
+            try
+            {
+                bytes += file.Length;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                audit.TotalsKnown = false;
+            }
+        }
+        if (count != 0)
+            audit.Start();
+        bool known = audit.TotalsKnown;
+        audit.TotalsKnown = false;
+        delete(_fileSystem, path);
+        audit.Removed(bytes, count);
+        audit.TotalsKnown = known;
+    }
+
     private const string RETIREMENT_INTENT = "payload-retirement.json";
     private const string RETIREMENT_CANDIDATE = "payload-retirement.pending";
     private const string RETIREMENT_COMPLETE = "payload-retirement.complete";
@@ -433,15 +466,19 @@ public partial class InstallTransactionEngine
     /// <returns>True when the stage is gone and the caller can release its receipt.</returns>
     internal bool TryDiscardTrackedStage(string root, StockBaselineManifest manifest, CancellationToken ct)
     {
+        using var audit = TrackCleanup("tracked-stage", root);
         if (!Exists(root))
         {
             Safe(root);
+            audit.Complete = true;
             return true;
         }
         // Reject unfamiliar layouts before deleting anything. A partial last write should
         // keep its own bytes and receipt without stranding the rest of the release.
         ulong? mount = RetirementMount(root);
         var observed = ObserveRetirementTree(root, manifest, true, ct, expectedMount: mount);
+        if (observed.Count != 0)
+            audit.Start();
         bool complete = true;
         using var files = new FileWorkProgress(InstallProgressMessages.RemovingTemporarySourceFiles, observed.Count);
         foreach (StockBaselineFile file in observed)
@@ -452,7 +489,10 @@ public partial class InstallTransactionEngine
             Mutate("retirement-delete-file", () =>
             {
                 if (Matches(path, file, expectedMount: mount))
+                {
                     _fileSystem.File.Delete(path);
+                    audit.Removed(file.Length);
+                }
                 else
                     complete = false;
             });
@@ -460,6 +500,7 @@ public partial class InstallTransactionEngine
         }
         if (complete)
             DeleteRetirementDirectories(root, manifest, ct, expectedMount: mount);
+        audit.Complete = complete;
         return complete;
     }
 
@@ -472,9 +513,11 @@ public partial class InstallTransactionEngine
     internal void DiscardVerifiedSourceTree(string root, StockBaselineManifest manifest, CancellationToken ct,
         bool allowMissing = true, Action? beforeRemovingRoot = null)
     {
+        using var audit = TrackCleanup("source-tree", root);
         if (allowMissing && !Exists(root))
         {
             Safe(root);
+            audit.Complete = true;
             return;
         }
         // The caller's durable contract is also the retry inventory. A failed copy or removal can leave
@@ -482,7 +525,7 @@ public partial class InstallTransactionEngine
         var observed = ObserveRetirementTree(root, manifest, allowMissing, ct);
         using var pins = SelectReadPins((root, observed));
         VerifyFiles(root, observed, ct, InstallProgressMessages.VerifyingTemporaryFilesForCleanup, pins: pins);
-        DeleteRetirementTree(root, manifest, observed, ct, pins, beforeRemovingRoot);
+        DeleteRetirementTree(root, manifest, observed, ct, pins, audit, beforeRemovingRoot);
     }
 
     // A bind mount can have exactly the expected names, device and bytes while belonging to another tree.
@@ -562,20 +605,24 @@ public partial class InstallTransactionEngine
     private void DeleteRetirementWork(InstallTransactionPlan plan, IReadOnlyList<StockBaselineFile> observed, CancellationToken ct,
         ReadPins? pins)
     {
+        using var audit = TrackCleanup("transaction-payload", plan.TransactionRoot);
         using var files = new FileWorkProgress(InstallProgressMessages.RemovingRollbackData,
             observed.Count(file => file.Path.Contains('/')));
         foreach (string directory in PAYLOAD_DIRECTORIES)
         {
             string prefix = directory + "/";
             var blobs = observed.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
-            DeleteRetirementFiles(plan.TransactionRoot, blobs, files, ct, pins);
+            DeleteRetirementFiles(plan.TransactionRoot, blobs, files, ct, pins, audit);
             DeleteRetirementDirectory(Work(plan, directory), ct);
         }
+        audit.Complete = true;
     }
 
     private void DeleteRetirementFiles(string root, IReadOnlyList<StockBaselineFile> observed, FileWorkProgress files,
-        CancellationToken ct, ReadPins? pins)
+        CancellationToken ct, ReadPins? pins, CleanupAudit audit)
     {
+        if (observed.Count != 0)
+            audit.Start();
         // Join all readers and writers before removing directories or recording completion.
         if ((IsNativeWindows || IsNativeLinux) && observed.Count >= 64)
         {
@@ -605,17 +652,25 @@ public partial class InstallTransactionEngine
         void DeleteFile(StockBaselineFile file)
         {
             using var item = files.BeginFile();
-            DeleteRetirementFile(At(root, file.Path), file, ct, pins);
+            DeleteRetirementFile(At(root, file.Path), file, ct, pins, audit);
             item.Complete();
         }
     }
 
     private void DeleteRetirementTree(string root, StockBaselineManifest manifest, IReadOnlyList<StockBaselineFile> observed,
-        CancellationToken ct, ReadPins? pins, Action? beforeRemovingRoot = null)
+        CancellationToken ct, ReadPins? pins)
+    {
+        using var audit = TrackCleanup("source-tree", root);
+        DeleteRetirementTree(root, manifest, observed, ct, pins, audit, null);
+    }
+
+    private void DeleteRetirementTree(string root, StockBaselineManifest manifest, IReadOnlyList<StockBaselineFile> observed,
+        CancellationToken ct, ReadPins? pins, CleanupAudit audit, Action? beforeRemovingRoot)
     {
         using var files = new FileWorkProgress(InstallProgressMessages.RemovingTemporarySourceFiles, observed.Count);
-        DeleteRetirementFiles(root, observed, files, ct, pins);
+        DeleteRetirementFiles(root, observed, files, ct, pins, audit);
         DeleteRetirementDirectories(root, manifest, ct, beforeRemovingRoot);
+        audit.Complete = true;
     }
 
     private void DeleteRetirementDirectories(string root, StockBaselineManifest manifest, CancellationToken ct,
@@ -635,7 +690,7 @@ public partial class InstallTransactionEngine
         DeleteRetirementDirectory(root, ct, expectedMount);
     }
 
-    private void DeleteRetirementFile(string path, StockBaselineFile expected, CancellationToken ct, ReadPins? pins = null)
+    private void DeleteRetirementFile(string path, StockBaselineFile expected, CancellationToken ct, ReadPins? pins, CleanupAudit audit)
     {
         ct.ThrowIfCancellationRequested();
         if (!Exists(path))
@@ -647,6 +702,7 @@ public partial class InstallTransactionEngine
         {
             RequireMutationMatch(path, expected, pins);
             _fileSystem.File.Delete(path);
+            audit.Removed(expected.Length);
         });
     }
 

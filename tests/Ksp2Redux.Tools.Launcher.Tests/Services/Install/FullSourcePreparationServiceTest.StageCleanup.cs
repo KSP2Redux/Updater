@@ -9,6 +9,7 @@ using Ksp2Redux.Tools.Common.ReleasePreparation;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Tests.Transactions;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,6 +21,66 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services.Install;
 
 public partial class FullSourcePreparationServiceTest
 {
+    [Test, Platform("Linux")]
+    public async Task MissingVerifiedBundleStopsBeforeApplyAndReportsCleanup()
+    {
+        using var native = new NativeLinuxFixture("-missing-source");
+        var fs = native.FileSystem;
+        string stockRoot = At(fs, native.Root, "stock");
+        string next = At(fs, native.Root, "next");
+        string artifact = At(fs, native.Root, "artifact");
+        var data = new Dictionary<string, byte[]> { ["KSP2_x64.exe"] = "original"u8.ToArray() };
+        // Exceed the reader cache so reconstruction has to reopen the first verified bundle.
+        var random = new Random(3195);
+        for (int index = 0; index < 20; index++)
+        {
+            var bytes = new byte[262144];
+            random.NextBytes(bytes);
+            data[index == 0 ? BUNDLE : $"{BUNDLE}.{index:D2}"] = bytes;
+        }
+        var stock = PutManifest(fs, stockRoot, "original", data);
+        foreach (byte[] bytes in data.Values.Skip(1))
+            bytes[131072] ^= 1;
+        var target = PutManifest(fs, next, RELEASE_ID, data);
+        var baseline = new ReleaseRecipeSourceTree(stockRoot, stock, data.Keys.Skip(1)
+            .Select(path => new ReleaseRecipeSource(path, BundleRecipeSourceKind.RawFile)).ToArray());
+        var publication = new ReleaseRecipePipeline(fs).Publish(next, target, [baseline], artifact);
+        var fixture = new Fixture(fs, native.Root, stockRoot, stock, target, artifact, publication);
+        fixture.Os.Setup(os => os.IsWindows()).Returns(false);
+        fixture.Os.Setup(os => os.IsLinux()).Returns(true);
+        fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockSourceFolder = stockRoot;
+        string source = At(fs, stockRoot, BUNDLE);
+        string moved = At(fs, native.Root, "outside-stage");
+        var plan = await SelectedPlan(fixture);
+        using var services = (ServiceProvider)Services(fixture);
+        var service = services.GetRequiredService<IInstallPlanService>();
+        var failure = await Assert.ThrowsAsync<FileNotFoundException>(() =>
+            service.ApplyToFolder(plan, fixture.Install, message =>
+            {
+                if (message == LocalizationService.Default.Message("Install.Progress.SourceFilesVerified"))
+                    fs.File.Move(source, moved);
+                Assert.That(message, Is.Not.EqualTo(LocalizationService.Default.Message("Install.Preparation.ApplyingRelease")));
+            }, (_, _) => { }, (_, _) => { }, CancellationToken.None));
+
+        Assert.That(failure!.FileName, Is.EqualTo(source));
+        Assert.That(FullSourcePreparationService.FailureGuidance(failure)?.English,
+            Does.Contain("before the release was applied").And.Contain("reinstall").And.Not.Contain("unrelated"));
+        Assert.That(FullSourcePreparationService.FailureGuidance(new FileNotFoundException()), Is.Null);
+        string[] stageLog = fixture.CleanupMessages.Where(message => message.Contains("operation=tracked-stage")).ToArray();
+        Assert.That(stageLog, Has.Length.EqualTo(2));
+        Assert.That(stageLog[0], Does.StartWith("Starting cleanup").And.Contain("stages"));
+        string summary = stageLog[1];
+        Assert.That(summary, Does.Contain(At(fs, fixture.Storage, "full-source-preparation-v1/stages")));
+        Assert.That(summary, Does.EndWith("removedFiles=1 removedBytes=8 complete=False"));
+        TestContext.Out.WriteLine(failure);
+        TestContext.Out.WriteLine(summary);
+        Assert.That(fs.File.ReadAllText(At(fs, fixture.Install, "mods/user.txt")), Is.EqualTo("unknown user bytes retained"));
+        fs.File.Move(moved, source);
+        AssertTree(fs, stockRoot, stock);
+        AssertTree(fs, fixture.Install, stock);
+    }
+
     [TestCase("cancel")]
     [TestCase("fresh")]
     [TestCase("retry")]
@@ -155,6 +216,28 @@ public partial class FullSourcePreparationServiceTest
         {
             fs.Directory.Delete(root, true);
         }
+    }
+
+    [Test]
+    public async Task InlineUpdateReportsPreparationFailureBeforeReconstructingFiles()
+    {
+        var fixture = Create();
+        var pipeline = new ReleaseRecipePipeline(fixture.Fs, _ => { });
+        var baseline = new ReleaseRecipeSourceTree(fixture.StockRoot, fixture.Stock, [new(BUNDLE, BundleRecipeSourceKind.RawFile)]);
+        var current = new StockBaselineManifest("previous", fixture.Stock.Provenance, fixture.Stock.Files, fixture.Stock.Directories);
+        var installed = PublishPinnedUpdate(fixture, pipeline, baseline, At(fixture.Fs, fixture.Root, "frozen-target"), current, false);
+        var plan = await SelectedPlan(fixture);
+        var failure = await Assert.ThrowsAsync<IOException>(async () =>
+            await fixture.Preparation.FetchOwnedSelectedPlanAsync(plan, fixture.Entry.Id, true, installed,
+                CancellationToken.None, (_, _) => { }, message =>
+                {
+                    if (message == LocalizationService.Default.Message("Install.Preparation.DirectUpdate"))
+                        throw new IOException("Could not start staging.");
+                }));
+
+        Assert.That(plan.UpdateRoute, Is.EqualTo(FullSourceUpdateRoute.Direct));
+        Assert.That(FullSourcePreparationService.FailureGuidance(failure!)?.English, Does.Contain("before the release was applied"));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
     }
 
     private static FullSourceReleaseIdentity PublishPinnedUpdate(Fixture fixture, ReleaseRecipePipeline pipeline,
@@ -418,8 +501,9 @@ public partial class FullSourcePreparationServiceTest
             if (name == "engine-apply" && !after)
                 fixture.Fs.File.WriteAllBytes(path, changed);
         });
-        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await coordinator.ApplyAsync(fixture.Entry.Id, target, stock, false, _ => { }, CancellationToken.None));
+        Assert.That(FullSourcePreparationService.FailureGuidance(failure!), Is.Null);
         Assert.That(fixture.Fs.File.ReadAllBytes(path), Is.EqualTo(changed));
         Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, ".redux-transaction.active")), Is.False);
 
@@ -520,10 +604,18 @@ public partial class FullSourcePreparationServiceTest
                 }));
 
         Assert.That(stage, Is.Not.Null);
+        var removed = fixture.Target.Files.Where(file => state == "changed" && file.Path != WEM).ToArray();
         if (state == "empty")
+        {
             Assert.That(fs.Directory.Exists(stage!), Is.False);
+            Assert.That(fixture.CleanupMessages.Where(message => message.Contains(stage!)), Is.Empty);
+        }
         else
+        {
+            Assert.That(fixture.CleanupMessages, Does.Contain(
+                $"Cleanup operation=tracked-stage root=\"{stage}\" removedFiles={removed.Length} removedBytes={removed.Sum(file => file.Length)} complete=False"));
             Assert.That(fs.File.ReadAllText(changed!), Is.EqualTo("keep me"));
+        }
         if (state == "changed")
             Assert.That(fs.File.Exists(At(fs, stage!, BUNDLE)), Is.False);
         AssertTree(fs, fixture.Install, fixture.Stock);
@@ -843,6 +935,9 @@ public partial class FullSourcePreparationServiceTest
 
         Assert.That(fixture.Fs.Directory.Exists(target.SourceRoot), Is.False);
         Assert.That(fixture.Fs.File.Exists(zip), Is.EqualTo(state != "exact"));
+        int removed = state == "exact" ? 1 : 0;
+        Assert.That(fixture.CleanupMessages, Does.Contain(
+            $"Cleanup operation=stage-archive root=\"{zip}\" removedFiles={removed} removedBytes={removed * archiveBytes.Length} complete={state == "exact"}"));
         if (state != "exact")
             Assert.That(fixture.Fs.File.ReadAllBytes(zip), Is.EqualTo(archiveBytes));
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);

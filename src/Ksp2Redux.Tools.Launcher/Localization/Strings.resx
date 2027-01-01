@@ -207,6 +207,14 @@ https://ksp2redux.org</value>
     <value>Could not copy to the clipboard. Try again.</value>
     <comment>Short message at the bottom of the window when copying the install log or the diagnostic info failed.</comment>
   </data>
+  <data name="Home.InstallLog.Report" xml:space="preserve">
+    <value>Report issue</value>
+    <comment>Button in the install log that opens a new issue on GitHub.</comment>
+  </data>
+  <data name="Home.InstallLog.Report.Tooltip" xml:space="preserve">
+    <value>Open a GitHub issue. Use Settings &gt; Copy Diagnostic Info to include recent logs. Review them before posting.</value>
+    <comment>Tooltip for reporting an installation error. Nothing is uploaded automatically.</comment>
+  </data>
   <data name="Home.InstallLog.Title" xml:space="preserve">
     <value>INSTALL LOG</value>
     <comment>Small heading over the install log on the Home tab, written in capitals like the Settings section headings.</comment>
@@ -746,6 +754,16 @@ If some of your saves were already replaced, the saves you had before are in the
 doesn't look like a folder that holds only KSP2, so nothing was deleted. Deleting removes the whole folder, so it needs {1} with KSP2_x64_Data beside it, and no other programs or lots of other files. Delete it by hand if you are sure, or remove the profile if it points at the wrong place.</value>
     <comment>Message box text. {0} = the folder path, shown on its own first line. {1} = the game executable file name. KSP2_x64_Data is a folder name. Shown when the game is missing, or when the folder is a drive root or holds other programs or files.</comment>
   </data>
+  <data name="Settings.UninstallKsp2.SteamLibrary" xml:space="preserve">
+    <value>{0}
+
+This folder is part of a shared Steam library. Deleting it could remove other games. Select KSP2's own folder, or remove just the launcher profile to leave all files in place.</value>
+    <comment>Refusal to uninstall a game from a shared Steam folder. {0} = the folder path.</comment>
+  </data>
+  <data name="Settings.UninstallKsp2.FolderChanged" xml:space="preserve">
+    <value>The launcher stopped because {0} no longer looks like a standalone copy of KSP2. Check the profile's game folder before uninstalling.</value>
+    <comment>Reason shown if the folder no longer qualifies for direct deletion after confirmation. {0} = the folder path.</comment>
+  </data>
   <data name="Settings.UninstallKsp2.Missing.Title" xml:space="preserve">
     <value>KSP2 Already Gone</value>
     <comment>Title of a Yes/No box shown when the game folder of the profile no longer exists.</comment>
@@ -1201,6 +1219,18 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <value>Error updating Redux: {0}</value>
     <comment>Line in the install log. {0} = the reason.</comment>
   </data>
+  <data name="Install.Error.DownloadRetry" xml:space="preserve">
+    <value>Check your connection and retry the download. If the problem persists, check that the release is still available.</value>
+    <comment>Advice after a failed download, including when the user declines another mirror.</comment>
+  </data>
+  <data name="Install.Error.RefreshRelease" xml:space="preserve">
+    <value>Refresh the release list and select an available build.</value>
+    <comment>Advice when the selected release is no longer available, including at final verification.</comment>
+  </data>
+  <data name="Install.Error.PreparationFailed" xml:space="preserve">
+    <value>Preparation stopped before the release was applied. Check that the game files are accessible and retry. If the problem persists, reinstall Redux from a clean copy of KSP2.</value>
+    <comment>Shown when preparation fails before applying the release.</comment>
+  </data>
   <data name="Home.Log.InvalidState" xml:space="preserve">
     <value>Redux may be in an invalid state, try uninstalling and reinstalling</value>
     <comment>Line in the install log after an unexpected error.</comment>
@@ -1298,7 +1328,13 @@ Without updating you cannot install new Redux versions.</value>
   </data>
   <data name="Link.Failed.Message" xml:space="preserve">
     <value>Couldn't open the link: {0}</value>
-    <comment>Message box text. {0} = the reason, in English.</comment>
+    <comment>Message box text when there is no clipboard. {0} = the web address.</comment>
+  </data>
+  <data name="Link.Failed.Copy" xml:space="preserve">
+    <value>Couldn't open your browser. Copy this link to the clipboard?
+
+{0}</value>
+    <comment>Message box text when a link could not be opened. {0} = the web address.</comment>
   </data>
   <data name="Config.SaveFailed.Title" xml:space="preserve">
     <value>Couldn't Save Settings</value>
@@ -1571,6 +1607,10 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
   <data name="Download.CouldNotDownload" xml:space="preserve">
     <value>Could not download a verified patch part from {0}.</value>
     <comment>Error shown when downloading a patch part failed every time. {0} = the download service name.</comment>
+  </data>
+  <data name="Download.CacheAccessFailed" xml:space="preserve">
+    <value>Could not access the download cache at '{0}'. {1} Close any app using the file, check write permissions and free space, then retry.</value>
+    <comment>Local file error while saving a download. {0} is the cache folder and {1} is the operating system error.</comment>
   </data>
   <!-- Bundle conversion -->
   <data name="Bundles.NoShaderBundles" xml:space="preserve">

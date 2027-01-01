@@ -71,6 +71,8 @@ public partial class FullSourcePreparationServiceTest
         internal readonly string StockRoot;
         internal readonly StockBaselineManifest Stock;
         internal readonly StockBaselineManifest Target;
+        internal readonly Mock<ILogService> Diagnostics = new();
+        internal IEnumerable<string> CleanupMessages => Diagnostics.Invocations.Select(call => (string)call.Arguments[0]!);
         internal readonly Ksp2InstallEntry Entry;
         internal readonly LauncherConfig Config;
         internal readonly Mock<ILauncherConfigService> Configuration = new();
@@ -166,7 +168,7 @@ public partial class FullSourcePreparationServiceTest
             Provider = providerFactory?.Invoke(Configuration.Object) ?? Transport.Object;
             Downloads = new PatchDownloadService(fs, Provider, Mock.Of<ILogService>(), Space.Object);
             Preparation = new FullSourcePreparationService(fs, Configuration.Object, Provider, Downloads,
-                () => Steam.Object, new ZipFileService(fs), Space.Object, Os.Object, fs is MockFileSystem ? _ => { } : null);
+                () => Steam.Object, new ZipFileService(fs), Space.Object, Os.Object, fs is MockFileSystem ? _ => { } : null, Diagnostics.Object);
         }
 
         internal ReleaseManifest Feed() => SuppliedFeed ?? new() { SchemaVersion = 3, Channel = FullPlayer?.Channel ?? FeedChannel, GeneratedAt = DateTime.UtcNow, Patches = [Patch] };
@@ -190,7 +192,10 @@ public partial class FullSourcePreparationServiceTest
             Configuration.Object, new ZipFileService(Fs), Space.Object, Preparation, Os.Object, Mock.Of<ILogService>(),
             Mock.Of<IGameProcessService>(), new InstallFileLockService(Fs, Os.Object), fault,
             new InstallTransactionEngine(Fs, Space.Object.GetAvailableFreeSpace, engineFault,
-                validateFileStreams: Fs is MockFileSystem ? _ => { } : null), bootConfig);
+                validateFileStreams: Fs is MockFileSystem ? _ => { } : null)
+            {
+                CleanupLog = message => Diagnostics.Object.Info(message)
+            }, bootConfig);
 
         internal HttpResponseMessage Response(string url, long offset, string? artifactRoot = null, string? filename = null)
         {
@@ -574,7 +579,11 @@ public partial class FullSourcePreparationServiceTest
             release.TrySetResult();
         }
         if (outcome == "failure")
-            await Assert.ThrowsAsync<PatchDownloadException>(async () => await preparation);
+        {
+            var failure = await Assert.ThrowsAsync<PatchDownloadException>(async () => await preparation);
+            Assert.That(FullSourcePreparationService.FailureGuidance(failure!)?.English,
+                Does.Contain("retry").And.Not.Contain("reinstall"));
+        }
         if (outcome == "cancel")
             await Assert.CatchAsync<OperationCanceledException>(async () => await preparation);
         if (outcome != "success")
@@ -588,6 +597,11 @@ public partial class FullSourcePreparationServiceTest
         try
         {
             AssertTree(fs, prepared.SourceRoot, target);
+            // Two identical packs share one cache file. Count it once alongside the other packs and marker.
+            string downloads = At(fs, fixture.Storage, "full-source-preparation-v1/downloads/patches");
+            Assert.That(fixture.CleanupMessages, Does.Contain(
+                $"Cleanup operation=downloads root=\"{downloads}\" removedFiles=4 removedBytes={fixture.Patch.Size + 4} complete=True"));
+            Assert.That(fs.Directory.EnumerateFiles(downloads, "*.patch"), Is.Empty);
         }
         finally
         {

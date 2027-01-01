@@ -4,6 +4,7 @@ using System.IO.Abstractions;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
+using Ksp2Redux.Tools.Common.Models;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Common.Transactions;
@@ -11,6 +12,7 @@ using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Game;
+using Ksp2Redux.Tools.Launcher.Services.Steam;
 using Testably.Abstractions;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Install;
@@ -77,9 +79,12 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         _zip = zipFileService;
         _boundary = operationBoundary;
         _cleanup = cleanup;
+        _engine = engine ?? new InstallTransactionEngine(fileSystem, diskSpace.GetAvailableFreeSpace)
+        {
+            CleanupLog = message => log.Info(message, member: nameof(InstallTransactionEngine.CleanupLog))
+        };
         _archive = new StockArchive(fileSystem, zipFileService, availableSpace: diskSpace.GetAvailableFreeSpace,
-            compressEntries: operatingSystem.IsWindows());
-        _engine = engine ?? new InstallTransactionEngine(fileSystem, diskSpace.GetAvailableFreeSpace);
+            compressEntries: operatingSystem.IsWindows()) { CleanupLog = _engine.CleanupLog };
     }
 
     /// <inheritdoc />
@@ -360,10 +365,11 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         }
         catch (Exception failure) when (snapshot is not null || !applying || failure is InsufficientDiskSpaceException)
         {
+            bool restored = false;
             if (snapshot is { } saved)
             {
-                if (await Task.Run(() => RestoreLegacySnapshot(entry, saved.Path, saved.Manifest, saved.ModLocations, log)) &&
-                    entry.LastInstalledVersion != previousVersion)
+                restored = await Task.Run(() => RestoreLegacySnapshot(entry, saved.Path, saved.Manifest, saved.ModLocations, log));
+                if (restored && entry.LastInstalledVersion != previousVersion)
                 {
                     entry.LastInstalledVersion = previousVersion;
                     _configuration.TrySave();
@@ -378,13 +384,17 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 wrapped.Data[RECOVERY_GUIDANCE] = true;
                 throw wrapped;
             }
-            failure.Data[RECOVERY_GUIDANCE] = true;
+            if (restored)
+                FullSourcePreparationService.MarkLegacyInstallPreserved(failure);
+            else
+                failure.Data[RECOVERY_GUIDANCE] = true;
             throw;
         }
     }
 
     private void ClearLegacyArtifacts(string root, bool preserveRedux)
     {
+        using var audit = _engine.TrackCleanup("legacy-artifacts", root);
         if (!preserveRedux)
         {
             string redux = At(root, "Redux");
@@ -400,32 +410,41 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 {
                     if ((hasConfig && string.Equals(child, config, RootComparison)) ||
                         (hasCore && string.Equals(child, core, RootComparison))) continue;
-                    RemoveLegacyConversionArtifact(redux, _fs.Path.GetFileName(child));
+                    RemoveLegacyConversionArtifact(redux, _fs.Path.GetFileName(child), audit);
                 }
             }
             else
             {
-                RemoveLegacyConversionArtifact(root, "Redux");
+                RemoveLegacyConversionArtifact(root, "Redux", audit);
             }
         }
         foreach (string relative in new[] { "pm_cache", "prepatched.nodelete", "pm_summary.log" })
-            RemoveLegacyConversionArtifact(root, relative);
+            RemoveLegacyConversionArtifact(root, relative, audit);
+        audit.Complete = true;
     }
 
-    private void RemoveLegacyConversionArtifact(string root, string relative)
+    private void RemoveLegacyConversionArtifact(string root, string relative, CleanupAudit audit)
     {
         string path = At(root, relative);
         _engine.ValidateControlledPath(path);
         if (_fs.Directory.Exists(path))
         {
+            if (LegacyRestoreScope.Current is null)
+            {
+                _engine.DeleteValidatedDirectory(path, audit, static (fs, directory) => CacheService.DeleteRestoreDirectory(fs, directory));
+                return;
+            }
+            // A snapshot authorizes each removal separately and already verifies its length.
             foreach (string child in _fs.Directory.EnumerateFileSystemEntries(path, "*", SearchOption.AllDirectories))
                 _engine.ValidateControlledPath(child);
-            CacheService.DeleteRestoreDirectory(_fs, path);
+            CacheService.DeleteRestoreDirectory(_fs, path, audit);
         }
         else if (_fs.File.Exists(path))
         {
-            LegacyRestoreScope.Current?.Require(path, directory: false);
+            audit.Start();
+            long? length = LegacyRestoreScope.Current?.Require(path, directory: false) ?? audit.StartFile(_fs, path);
             _fs.File.Delete(path);
+            audit.Removed(length);
         }
     }
 
@@ -1308,7 +1327,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     /// <param name="failure">The installation failure.</param>
     /// <returns>True if the launcher should omit generic reinstallation advice, false otherwise.</returns>
     public static bool HasRecoveryGuidance(Exception failure) =>
-        failure.Data[RECOVERY_GUIDANCE] is true || failure.Data["MissingStockSource"] is Guid;
+        failure.Data[RECOVERY_GUIDANCE] is true || failure.Data["MissingStockSource"] is Guid ||
+        failure is SteamSignInException || ReleaseManifestValidator.NeedsNewerLauncher(failure);
 
     internal static InvalidDataException ManagedFileMismatch(string message)
     {
@@ -1776,10 +1796,14 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     if (handle is null)
                         output.Dispose();
                     _engine.ValidateControlledPath(target);
+                    using var audit = _engine.TrackCleanup("partial-source", target);
+                    long? length = audit.StartFile(_fs, target);
                     if (handle is not null)
                         StockArchive.RequireLinuxFileIdentity(handle, target);
                     _fs.File.Delete(target);
+                    audit.Removed(length);
                     StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(target)!);
+                    audit.Complete = true;
                 }
                 catch (Exception cleanupFailure) when (cleanupFailure is IOException or InvalidDataException or UnauthorizedAccessException)
                 {

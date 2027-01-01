@@ -16,6 +16,7 @@ public partial class FullSourcePreparationService
         string root = BaselineRoot(contract);
         if (!_fs.Directory.Exists(root))
             return;
+        using var audit = _paths.TrackCleanup("baseline-cache", root);
         try
         {
             RequireCacheChild(root, "baselines");
@@ -23,7 +24,11 @@ public partial class FullSourcePreparationService
             {
                 string path = At(root, file.Path);
                 if (await MatchesAsync(path, file, CancellationToken.None))
+                {
+                    audit.Start();
                     _fs.File.Delete(path);
+                    audit.Removed(file.Length);
+                }
             }
             foreach (string relative in contract.Directories.Reverse())
             {
@@ -35,6 +40,7 @@ public partial class FullSourcePreparationService
             if (!_fs.Directory.EnumerateFileSystemEntries(root).Any())
             {
                 _fs.Directory.Delete(root);
+                audit.Complete = true;
                 return;
             }
         }
@@ -47,19 +53,26 @@ public partial class FullSourcePreparationService
 
     private void DiscardUsedDownloads(string?[] paths, RecipeArtifact artifact)
     {
+        string parent = At(CacheRoot(), "downloads/patches");
+        using var audit = _paths.TrackCleanup("downloads", parent);
+        bool complete = true;
+
         void DiscardDownload(string? path, string digest)
         {
-            string parent = At(CacheRoot(), "downloads/patches");
             if (path != At(parent, digest.ToUpperInvariant() + ".patch"))
                 return;
             try
             {
                 _paths.ValidateControlledPath(path);
+                // Several packs or combined updates can share one cached file.
+                long? length = audit.StartFile(_fs, path);
                 _fs.File.Delete(path);
+                audit.Removed(length);
             }
             catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 // A busy verified download may remain cached.
+                complete = false;
             }
         }
 
@@ -71,6 +84,7 @@ public partial class FullSourcePreparationService
             if (paths[index] is { } path)
                 DiscardDownload(path, artifact.Manifest.Packs[index].Sha256);
         }
+        audit.Complete = complete;
     }
 
     // Caches written before boot.config left every contract are named by the digest of a contract that listed it.
@@ -98,17 +112,20 @@ public partial class FullSourcePreparationService
 
     private void DeleteTrash(string path)
     {
+        using var audit = _paths.TrackCleanup("cache-trash", path);
         try
         {
             _paths.ValidateControlledPath(path);
             if (!_fs.Directory.Exists(path))
             {
+                long? length = audit.StartFile(_fs, path);
                 _fs.File.Delete(path);
+                audit.Removed(length);
+                audit.Complete = true;
                 return;
             }
-            foreach (string child in _fs.Directory.EnumerateFileSystemEntries(path, "*", SearchOption.AllDirectories))
-                _paths.ValidateControlledPath(child);
-            _fs.Directory.Delete(path, true);
+            _paths.DeleteValidatedDirectory(path, audit, static (fs, directory) => fs.Directory.Delete(directory, true));
+            audit.Complete = true;
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -185,8 +202,16 @@ public partial class FullSourcePreparationService
                     _fs.Directory.Move(twin, root);
                     // The file is in no contract, and the player's own copy is no cache content.
                     string bootConfig = At(root, BootConfigFile.RELATIVE_PATH);
-                    if (_fs.File.Exists(bootConfig))
+                    var file = _fs.FileInfo.New(bootConfig);
+                    if (file.Exists)
+                    {
+                        using var audit = _paths.TrackCleanup("baseline-cache", root);
+                        long length = file.Length;
+                        audit.Start();
                         _fs.File.Delete(bootConfig);
+                        audit.Removed(length);
+                        audit.Complete = true;
+                    }
                     return true;
                 }
                 catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
