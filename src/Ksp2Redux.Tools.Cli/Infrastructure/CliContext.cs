@@ -32,6 +32,9 @@ public sealed class CliContext
     private readonly ILogService _log;
     private readonly IServiceProvider _services;
 
+    // Once a command hands off the launcher it must never write shared settings or change an install again.
+    internal Action? ReleaseLauncherReservation { get; set; }
+
     /// <summary>
     /// Initializes the context by resolving the launcher services the commands need.
     /// </summary>

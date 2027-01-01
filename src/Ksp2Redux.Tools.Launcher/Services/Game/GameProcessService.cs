@@ -81,17 +81,19 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
 
     /// <inheritdoc />
     public Task<bool> WaitForStartAsync(string installRoot, TimeSpan timeout, CancellationToken cancellationToken) =>
-        WaitForGameAsync(() => IsRunning(installRoot), timeout, cancellationToken);
+        WaitForStartAsync(() => IsRunning(installRoot), timeout, cancellationToken);
 
-    /// <summary>Wait for the native Mac player or its early exit, whichever happens first.</summary>
+    /// <summary>Wait for game detection or the tracked player's early exit, whichever happens first.</summary>
     /// <param name="games">The launcher's game process detector.</param>
-    /// <param name="player">The native child. The CLI wrapper uses exec to preserve its process id.</param>
+    /// <param name="player">The tracked child process.</param>
     /// <param name="installRoot">The game folder protected by the startup reservation.</param>
     /// <param name="timeout">How long to wait for process detection.</param>
+    /// <param name="nativeMac">Wait one poll before accepting a native macOS start.</param>
     /// <param name="cancellationToken">Cancels observation without killing the player.</param>
     /// <returns>Whether the player appeared, and the exit code if it closed during startup.</returns>
-    public static async Task<(bool Appeared, int? ExitCode)> WaitForNativeMacStartAsync(
-        IGameProcessService games, Process player, string installRoot, TimeSpan timeout, CancellationToken cancellationToken)
+    public static async Task<(bool Appeared, int? ExitCode)> WaitForTrackedStartAsync(
+        IGameProcessService games, Process player, string installRoot, TimeSpan timeout, bool nativeMac,
+        CancellationToken cancellationToken)
     {
         using var watch = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var token = watch.Token;
@@ -99,11 +101,16 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
         {
             var exited = player.WaitForExitAsync(token);
             var detected = DetectAsync();
-            var first = await Task.WhenAny(exited, detected);
+            var first = await Task.WhenAny(exited, detected).WaitAsync(timeout, token);
             cancellationToken.ThrowIfCancellationRequested();
             if (first == exited) await exited;
             if (player.HasExited) return (false, player.ExitCode);
             return (await detected, null);
+        }
+        catch (TimeoutException)
+        {
+            // Bound the whole handoff, including a slow process list or the initial macOS delay.
+            return (false, null);
         }
         finally
         {
@@ -114,29 +121,47 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
         {
             // macOS can show the executable in ps briefly before rejecting it. Let the child
             // survive one polling interval before accepting a positive observation.
-            await Task.Delay(StartPollInterval, token);
+            if (nativeMac)
+                await Task.Delay(StartPollInterval, token);
             return await games.WaitForStartAsync(installRoot, timeout, token);
         }
     }
 
     public Task<bool> WaitForStartAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
-        WaitForGameAsync(() => FindGame().Count > 0, timeout, cancellationToken);
+        WaitForStartAsync(() => FindGame().Count > 0, timeout, cancellationToken);
 
     public Task WaitForExitAsync(CancellationToken cancellationToken) =>
-        WaitForGameAsync(() => FindGame().Count > 0, null, cancellationToken);
+        WaitForGameAsync(() => FindGame().Count > 0, starting: false, cancellationToken);
 
-    private async Task<bool> WaitForGameAsync(Func<bool> isRunning, TimeSpan? startTimeout, CancellationToken cancellationToken)
+    private async Task<bool> WaitForStartAsync(Func<bool> isRunning, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        bool starting = startTimeout.HasValue;
-        var waited = starting ? Stopwatch.StartNew() : null;
+        // A zero timeout requests one immediate observation.
+        if (timeout <= TimeSpan.Zero)
+            return await Task.Run(isRunning, cancellationToken);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            await WaitForGameAsync(isRunning, starting: true, deadline.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    private async Task WaitForGameAsync(Func<bool> isRunning, bool starting, CancellationToken cancellationToken)
+    {
         int failures = 0;
         while (true)
         {
             try
             {
-                // Keep ps off the UI thread. Only a successful poll can confirm a start or exit.
-                if (await Task.Run(isRunning, cancellationToken) == starting)
-                    return true;
+                // A process query already in progress can outlive the startup deadline.
+                if (await Task.Run(isRunning, cancellationToken).WaitAsync(cancellationToken) == starting)
+                    return;
                 failures = 0;
             }
             catch (IOException failure) when (operatingSystem.IsMacOS() && failures < 2)
@@ -144,8 +169,6 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
                 failures++;
                 log.Warn($"Could not check for KSP2 on macOS: {failure.Message}");
             }
-            if (startTimeout is { } timeout && waited!.Elapsed >= timeout)
-                return false;
             await Task.Delay(starting ? StartPollInterval : ExitPollInterval, cancellationToken);
         }
     }

@@ -14,6 +14,51 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services;
 
 public class GameProcessServiceTest
 {
+    [Test]
+    public async Task StartupDeadlineIncludesAStalledProcessCheck()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new GameProcessService(Mock.Of<IOperatingSystemService>(os => os.IsMacOS()),
+            Mock.Of<IWineRuntimeService>(), Mock.Of<ILogService>(), new MockFileSystem())
+        {
+            FindMacPlayers = () =>
+            {
+                release.Task.GetAwaiter().GetResult();
+                return [(123, true)];
+            }
+        };
+        try
+        {
+            var started = service.WaitForStartAsync("/game", TimeSpan.FromMilliseconds(150), CancellationToken.None);
+            Assert.That(await started.WaitAsync(TimeSpan.FromSeconds(5)), Is.False);
+        }
+        finally
+        {
+            release.SetResult();
+        }
+    }
+
+    [Test]
+    public async Task TrackedStartupStopsWaitingForAStalledPollWithoutStoppingThePlayer()
+    {
+        var games = new Mock<IGameProcessService>();
+        var stalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken observation = default;
+        games.Setup(service => service.WaitForStartAsync("/game", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, TimeSpan _, CancellationToken token) =>
+            {
+                observation = token;
+                return stalled.Task.WaitAsync(token);
+            });
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        var result = await GameProcessService.WaitForTrackedStartAsync(games.Object, player, "/game",
+            TimeSpan.FromMilliseconds(100), nativeMac: false, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(result.Appeared, Is.False);
+        Assert.That(result.ExitCode, Is.Null);
+        Assert.That(observation.IsCancellationRequested, Is.True);
+        Assert.That(player.HasExited, Is.False);
+    }
+
     [Test, Platform("MacOsX")]
     public async Task NativeMacPlayerIsRecognisedByPsAndStoppedWithoutWine()
     {

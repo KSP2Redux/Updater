@@ -462,8 +462,17 @@ public partial class FullSourceInstallationServiceTest
             It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
         using var output = new StringWriter();
         Dictionary<string, string> before = LiveUseSnapshot(fixture);
-        int result = await new LaunchCommand().RunWithContextAsync(Context(fixture, output), new LaunchSettings { NoBanner = true });
+        int result = await new LaunchCommand().RunWithContextAsync(Context(fixture, output),
+            new LaunchSettings { NoBanner = true, ShouldWait = true });
         Assert.That(result, Is.EqualTo(startFails ? ExitCode.LAUNCH_FAILED : ExitCode.SUCCESS));
+        if (!startFails)
+        {
+            fixture.GameProcesses.Verify(service => service.WaitForStartAsync(fixture.Install,
+                TimeSpan.FromMinutes(2), It.IsAny<CancellationToken>()), Times.Once);
+            using var response = JsonDocument.Parse(output.ToString());
+            Assert.That(response.RootElement.GetProperty("waited").GetBoolean(), Is.False);
+            Assert.That(response.RootElement.TryGetProperty("exitCode", out _), Is.False);
+        }
         LiveUseUnchanged(fixture, before);
         Generation(fixture, await Apply(fixture, target: fixture.Target3, initial: false));
     }

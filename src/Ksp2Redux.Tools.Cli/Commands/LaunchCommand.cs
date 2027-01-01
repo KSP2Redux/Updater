@@ -17,6 +17,7 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
     private const string DEFAULT_STEAM_APP_ID = "954850";
     private const string GAME_OUTPUT_LOG = "game-output.log";
     private const string NATIVE_MAC_RUNTIME = "native";
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
 
     protected override bool ChangesConfig => true;
 
@@ -200,23 +201,30 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             handedOff = true;
             if (runtime == NATIVE_MAC_RUNTIME || lease is not null)
             {
-                bool appeared;
-                int? earlyExit = null;
-                if (runtime == NATIVE_MAC_RUNTIME)
-                    (appeared, earlyExit) = await GameProcessService.WaitForNativeMacStartAsync(
-                        context.GameProcesses, process, installRoot, TimeSpan.FromSeconds(30), cancellationToken);
-                else
-                    appeared = await context.GameProcesses.WaitForStartAsync(installRoot,
-                        TimeSpan.FromSeconds(runtime is null ? 30 : 120), cancellationToken);
-                // Release before an optional session wait. Mutation now checks the observed game process.
-                lease?.Dispose();
-                if (earlyExit is not null and not 0)
-                    return context.Output.Fail(ExitCode.LAUNCH_FAILED,
-                        $"KSP2.app closed during startup (exit code {earlyExit}). " +
-                        $"Check {startInfo.Environment["REDUX_GAME_OUTPUT"]} and whether macOS blocked the app. Try repairing the install.");
-                if (!appeared && earlyExit is null)
-                    context.Output.Detail("The startup reservation expired before KSP2 appeared. A later external start cannot be excluded.");
+                bool native = runtime == NATIVE_MAC_RUNTIME;
+                try
+                {
+                    var (appeared, earlyExit) = await GameProcessService.WaitForTrackedStartAsync(
+                        context.GameProcesses, process, installRoot, StartupTimeout, native, cancellationToken);
+                    // After detection the normal running-game checks protect the install. If detection
+                    // timed out, a waiting command can still hold just this game's lease until exit.
+                    if (appeared)
+                        lease?.Dispose();
+                    if (native && earlyExit is not null and not 0)
+                        return context.Output.Fail(ExitCode.LAUNCH_FAILED,
+                            $"KSP2.app closed during startup (exit code {earlyExit}). " +
+                            $"Check {startInfo.Environment["REDUX_GAME_OUTPUT"]} and whether macOS blocked the app. Try repairing the install.");
+                    if (!appeared && earlyExit is null)
+                        context.Output.Detail("The startup reservation expired before KSP2 appeared. A later external start cannot be excluded.");
+                }
+                catch (IOException failure) when (settings.ShouldWait)
+                {
+                    context.Output.Detail($"Could not confirm startup. Waiting for the launched process to exit. {failure.Message}");
+                }
             }
+            // No shared writes remain. Release the launcher before reporting the result or
+            // honoring a request to wait for the exit code.
+            context.ReleaseLauncherReservation?.Invoke();
             context.Output.Heading($"Started {description} (pid {process.Id}).");
             if (detail is not null)
             {
@@ -274,7 +282,7 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
             };
             context.GameProcesses.Start(startInfo);
             handedOff = true;
-            if (lease is not null && !await context.GameProcesses.WaitForStartAsync(root, TimeSpan.FromSeconds(120), cancellationToken))
+            if (lease is not null && !await context.GameProcesses.WaitForStartAsync(root, StartupTimeout, cancellationToken))
                 context.Output.Detail("The startup reservation expired before KSP2 appeared. A later Steam start cannot be excluded.");
         }
         catch (OperationCanceledException)
@@ -292,6 +300,7 @@ public sealed class LaunchCommand : ReduxCommand<LaunchSettings>
                 $"Could not open Steam: {e.Message} Make sure Steam is installed and try again.");
         }
 
+        context.ReleaseLauncherReservation?.Invoke();
         context.Output.Heading($"Asked Steam to run app {appId}.");
         context.Output.Payload(
             new { ok = true, steamAppId = appId, waited = false },

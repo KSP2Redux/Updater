@@ -605,8 +605,8 @@ public partial class HomeTabViewModel : ViewModelBase
             bool started;
             int? earlyExit = null;
             if (nativePlayer is not null)
-                (started, earlyExit) = await GameProcessService.WaitForNativeMacStartAsync(
-                    _gameProcessService, nativePlayer, root, startTimeout, token);
+                (started, earlyExit) = await GameProcessService.WaitForTrackedStartAsync(
+                    _gameProcessService, nativePlayer, root, startTimeout, nativeMac: true, token);
             else
                 started = launchLease is null
                     ? await _gameProcessService.WaitForStartAsync(startTimeout, token)

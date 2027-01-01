@@ -12,6 +12,6 @@ public sealed class LaunchSettings : BaseInstallSettings
     /// Gets a value indicating whether to block until the game exits.
     /// </summary>
     [CommandOption("--wait")]
-    [Description("Block until the game exits rather than returning once it starts.")]
+    [Description("Wait for a directly launched game to exit and report its exit code. Steam launches return after startup or timeout.")]
     public bool ShouldWait { get; init; }
 }
