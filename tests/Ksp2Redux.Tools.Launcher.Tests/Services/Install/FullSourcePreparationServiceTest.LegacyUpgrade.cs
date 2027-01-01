@@ -208,6 +208,7 @@ public partial class FullSourcePreparationServiceTest
         await Upgrade();
         Assert.That(oneScan, Is.Positive);
         Assert.That(beforeTransaction - prepared, Is.EqualTo(oneScan));
+        Assert.That(fixture.CleanupMessages, Has.Some.StartsWith("Cleanup operation=legacy-snapshot ").And.Contains("complete=True"));
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
     }
 

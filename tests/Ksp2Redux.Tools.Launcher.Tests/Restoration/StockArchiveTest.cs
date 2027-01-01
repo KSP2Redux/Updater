@@ -596,9 +596,14 @@ public class StockArchiveTest
         intercepted.SetupGet(candidate => candidate.FileInfo).Returns(fs.FileInfo);
         intercepted.SetupGet(candidate => candidate.Path).Returns(fs.Path);
         intercepted.SetupGet(candidate => candidate.FileStream).Returns(streams.Object);
+        var log = new List<string>();
         var failing = new StockArchive(intercepted.Object, new ZipFileService(fs),
-            availableSpace: _ => fault == "space" ? 0 : long.MaxValue);
+            availableSpace: _ => fault == "space" ? 0 : long.MaxValue) { CleanupLog = log.Add };
         await Assert.ThatAsync(async () => await failing.RestoreToNewDirectoryAsync(ARCHIVE, manifest, RESTORED, cancellation.Token), Throws.Exception);
+        if (fault == "cancel-during-copy")
+            Assert.That(log, Has.Some.StartsWith("Cleanup operation=stock-restore ").And.EndsWith("removedFiles=1 removedBytes=0 complete=True"));
+        else
+            Assert.That(log, Is.Empty);
         Assert.That(fs.Directory.Exists(RESTORED), Is.False);
         Assert.That(fs.Directory.EnumerateFileSystemEntries(ROOT, ".stock-*"), Is.Empty);
         Assert.That(fs.File.ReadAllBytes(ARCHIVE), Is.EqualTo(old));
@@ -749,9 +754,15 @@ public class StockArchiveTest
         intercepted.SetupGet(candidate => candidate.FileInfo).Returns(fs.FileInfo);
         intercepted.SetupGet(candidate => candidate.Path).Returns(fs.Path);
         intercepted.SetupGet(candidate => candidate.FileStream).Returns(fs.FileStream);
-        var failing = new StockArchive(intercepted.Object, new ZipFileService(fs), availableSpace: _ => long.MaxValue);
+        var log = new List<string>();
+        var failing = new StockArchive(intercepted.Object, new ZipFileService(fs), availableSpace: _ => long.MaxValue)
+        {
+            CleanupLog = log.Add
+        };
         IOException? failure = await Assert.ThrowsAsync<IOException>(async () => await failing.CreateAsync(SOURCE, ARCHIVE, manifest));
         Assert.That(failure!.Message, Is.EqualTo("Injected rename publication failure"));
+        Assert.That(log, Has.Some.StartsWith("Cleanup operation=stage-archive ").And.Contains(".stock-archive-")
+            .And.EndsWith($"removedFiles={(cleanupFails ? 0 : 1)} removedBytes={(cleanupFails ? 0 : old.Length)} complete={!cleanupFails}"));
         Assert.That(fs.File.ReadAllBytes(ARCHIVE), Is.EqualTo(old));
         if (cleanupFails)
         {

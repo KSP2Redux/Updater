@@ -113,11 +113,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         _steam = steam;
         _space = space;
         _os = os;
-        _archive = new StockArchive(fileSystem, zip, availableSpace: space.GetAvailableFreeSpace);
         _paths = new InstallTransactionEngine(fileSystem, space.GetAvailableFreeSpace, validateFileStreams: validateFileStreams)
         {
-            CleanupLog = message => log?.Info(message)
+            CleanupLog = log is null ? null : message => log.Info(message)
         };
+        _archive = new StockArchive(fileSystem, zip, availableSpace: space.GetAvailableFreeSpace) { CleanupLog = _paths.CleanupLog };
         _pipeline = new ReleaseRecipePipeline(fileSystem, validateFileStreams);
     }
 

@@ -22,7 +22,10 @@ public partial class FullSourcePreparationService
         var token = stop.Token;
         string archivePath = stage + ".zip";
         _paths.ValidateControlledPath(archivePath);
-        var archive = new StockArchive(_fs, _zip, availableSpace: _space.GetAvailableFreeSpace, compressEntries: _os.IsWindows());
+        var archive = new StockArchive(_fs, _zip, availableSpace: _space.GetAvailableFreeSpace, compressEntries: _os.IsWindows())
+        {
+            CleanupLog = _paths.CleanupLog
+        };
         var targetTask = reconstruct(token);
         var archiveTask = Task.Run(async () =>
         {
@@ -103,12 +106,19 @@ public partial class FullSourcePreparationService
 
     internal async Task DiscardPreparedArchiveAsync(string stage, PreparedStockArchive archive)
     {
+        using var audit = _paths.TrackCleanup("stage-archive", archive.Pin.Path);
         ValidatePreparedArchivePath(stage, archive);
         if (!_fs.File.Exists(archive.Pin.Path))
+        {
+            audit.Complete = true;
             return;
+        }
+        audit.Start();
         if (await ObserveArchiveAsync(archive.Pin.Path, CancellationToken.None) != archive.Pin)
             throw new InvalidDataException("The unpublished recovery ZIP changed. Evidence retained.");
         _paths.ValidateControlledPath(archive.Pin.Path);
         _fs.File.Delete(archive.Pin.Path);
+        audit.Removed(archive.Pin.Length);
+        audit.Complete = true;
     }
 }

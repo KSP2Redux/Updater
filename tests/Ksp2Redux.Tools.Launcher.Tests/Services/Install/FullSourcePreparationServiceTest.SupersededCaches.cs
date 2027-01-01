@@ -30,6 +30,7 @@ public class FullSourcePreparationServiceSupersededCachesTest
 
     private MockFileSystem _fs = null!;
     private FullSourcePreparationService _service = null!;
+    private readonly Mock<ILogService> _diagnostics = new();
 
     /// <summary>
     /// Create a service over an empty launcher storage.
@@ -38,6 +39,7 @@ public class FullSourcePreparationServiceSupersededCachesTest
     public void SetUp()
     {
         _fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Windows));
+        _diagnostics.Invocations.Clear();
         _fs.Directory.CreateDirectory(STORAGE);
         var configuration = new Mock<ILauncherConfigService>();
         configuration.SetupGet(service => service.Config).Returns(new LauncherConfig());
@@ -48,7 +50,7 @@ public class FullSourcePreparationServiceSupersededCachesTest
         diskSpace.Setup(service => service.GetAvailableFreeSpace(It.IsAny<string>())).Returns(long.MaxValue);
         _service = new FullSourcePreparationService(_fs, configuration.Object, Mock.Of<IManifestReleasesFeedProviderService>(),
             Mock.Of<IPatchDownloadService>(), () => Mock.Of<ISteamDepotDownloader>(), new ZipFileService(_fs),
-            diskSpace.Object, os.Object, _ => { });
+            diskSpace.Object, os.Object, _ => { }, _diagnostics.Object);
     }
 
     private static string Digest(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
@@ -119,6 +121,8 @@ public class FullSourcePreparationServiceSupersededCachesTest
         _service.PruneSupersededBaselines(_contract);
 
         Assert.That(_fs.Directory.Exists(older), Is.False);
+        Assert.That(_diagnostics.Invocations.Select(call => call.Arguments[0]),
+            Has.Some.StartsWith("Cleanup operation=cache-trash ").And.EndsWith($"removedFiles=2 removedBytes={BOOT_BYTES.Length + 1} complete=True"));
         Assert.That(_fs.Directory.Exists(current), Is.True);
         Assert.That(_fs.Directory.Exists(otherContract), Is.True, "A tree of another contract stays.");
         Assert.That(_fs.Directory.Exists(otherBoot), Is.True, "A name that does not match the tree's boot.config stays.");
@@ -333,6 +337,8 @@ public class FullSourcePreparationServiceSupersededCachesTest
         Assert.That(_fs.Directory.Exists(twin), Is.False, "The rename into the trash folder is atomic.");
         Assert.That(_fs.Directory.EnumerateDirectories(trash).Count(), Is.EqualTo(1));
         Assert.That(_fs.Directory.EnumerateFiles(trash, "*", SearchOption.AllDirectories).Any(), Is.True);
+        Assert.That(_diagnostics.Invocations.Select(call => call.Arguments[0]),
+            Has.Some.StartsWith("Cleanup operation=cache-trash ").And.EndsWith("removedFiles=unknown removedBytes=unknown complete=False"));
 
         _service.SweepTrash();
 

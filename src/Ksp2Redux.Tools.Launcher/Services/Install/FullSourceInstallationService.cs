@@ -77,12 +77,12 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         _zip = zipFileService;
         _boundary = operationBoundary;
         _cleanup = cleanup;
-        _archive = new StockArchive(fileSystem, zipFileService, availableSpace: diskSpace.GetAvailableFreeSpace,
-            compressEntries: operatingSystem.IsWindows());
         _engine = engine ?? new InstallTransactionEngine(fileSystem, diskSpace.GetAvailableFreeSpace)
         {
             CleanupLog = message => log.Info(message)
         };
+        _archive = new StockArchive(fileSystem, zipFileService, availableSpace: diskSpace.GetAvailableFreeSpace,
+            compressEntries: operatingSystem.IsWindows()) { CleanupLog = _engine.CleanupLog };
     }
 
     /// <inheritdoc />
@@ -1779,10 +1779,14 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                     if (handle is null)
                         output.Dispose();
                     _engine.ValidateControlledPath(target);
+                    using var audit = _engine.TrackCleanup("partial-source", target);
+                    long? length = audit.StartFile(_fs, target);
                     if (handle is not null)
                         StockArchive.RequireLinuxFileIdentity(handle, target);
                     _fs.File.Delete(target);
+                    audit.Removed(length);
                     StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(target)!);
+                    audit.Complete = true;
                 }
                 catch (Exception cleanupFailure) when (cleanupFailure is IOException or InvalidDataException or UnauthorizedAccessException)
                 {

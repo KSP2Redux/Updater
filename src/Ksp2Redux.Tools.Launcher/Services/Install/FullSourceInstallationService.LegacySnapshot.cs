@@ -436,6 +436,7 @@ public partial class FullSourceInstallationService
     private bool TryRetireLegacyFiles(string directory, StockBaselineManifest manifest,
         Func<StockBaselineFile, bool>? canDiscard = null)
     {
+        using var audit = _engine.TrackCleanup("legacy-snapshot", directory);
         var listings = new InstallTransactionEngine.StablePathListings();
         try
         {
@@ -460,6 +461,7 @@ public partial class FullSourceInstallationService
             if (_fs.Directory.EnumerateFileSystemEntries(directory).Any())
                 return false;
             _fs.Directory.Delete(directory);
+            audit.Complete = true;
             return true;
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -474,12 +476,15 @@ public partial class FullSourceInstallationService
             try
             {
                 var info = _fs.FileInfo.New(path);
-                if (!info.Exists || canDiscard?.Invoke(file) == false ||
-                    ObserveFile(path, file.Path, CancellationToken.None, listings: listings) != file)
+                if (!info.Exists || canDiscard?.Invoke(file) == false)
+                    return;
+                audit.Start();
+                if (ObserveFile(path, file.Path, CancellationToken.None, listings: listings) != file)
                     return;
                 if (_os.IsWindows() && info.IsReadOnly)
                     info.IsReadOnly = false;
                 _fs.File.Delete(path);
+                audit.Removed(file.Length);
             }
             catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
             {

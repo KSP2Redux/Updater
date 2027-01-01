@@ -65,8 +65,10 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(failure!.FileName, Is.EqualTo(source));
         Assert.That(FullSourcePreparationService.FailureGuidance(failure), Is.EqualTo("Home.Log.PreparationFailed"));
         Assert.That(FullSourcePreparationService.FailureGuidance(new FileNotFoundException()), Is.EqualTo("Home.Log.InvalidState"));
-        Assert.That(fixture.Diagnostics.Invocations, Has.Count.EqualTo(1));
-        string summary = (string)fixture.Diagnostics.Invocations.Single().Arguments[0]!;
+        string[] stageLog = fixture.CleanupMessages.Where(message => message.Contains("operation=tracked-stage")).ToArray();
+        Assert.That(stageLog, Has.Length.EqualTo(2));
+        Assert.That(stageLog[0], Does.StartWith("Starting cleanup").And.Contain("stages"));
+        string summary = stageLog[1];
         Assert.That(summary, Does.Contain(At(fs, fixture.Storage, "full-source-preparation-v1/stages")));
         Assert.That(summary, Does.EndWith("removedFiles=1 removedBytes=8 complete=False"));
         TestContext.Out.WriteLine(failure);
@@ -578,12 +580,17 @@ public partial class FullSourcePreparationServiceTest
 
         Assert.That(stage, Is.Not.Null);
         var removed = fixture.Target.Files.Where(file => state == "changed" && file.Path != WEM).ToArray();
-        string summary = $"Cleanup root=\"{stage}\" removedFiles={removed.Length} removedBytes={removed.Sum(file => file.Length)} complete={state == "empty"}";
-        Assert.That(fixture.Diagnostics.Invocations.Select(call => call.Arguments[0]), Does.Contain(summary));
         if (state == "empty")
+        {
             Assert.That(fs.Directory.Exists(stage!), Is.False);
+            Assert.That(fixture.CleanupMessages.Where(message => message.Contains(stage!)), Is.Empty);
+        }
         else
+        {
+            Assert.That(fixture.CleanupMessages, Does.Contain(
+                $"Cleanup operation=tracked-stage root=\"{stage}\" removedFiles={removed.Length} removedBytes={removed.Sum(file => file.Length)} complete=False"));
             Assert.That(fs.File.ReadAllText(changed!), Is.EqualTo("keep me"));
+        }
         if (state == "changed")
             Assert.That(fs.File.Exists(At(fs, stage!, BUNDLE)), Is.False);
         AssertTree(fs, fixture.Install, fixture.Stock);
@@ -903,6 +910,9 @@ public partial class FullSourcePreparationServiceTest
 
         Assert.That(fixture.Fs.Directory.Exists(target.SourceRoot), Is.False);
         Assert.That(fixture.Fs.File.Exists(zip), Is.EqualTo(state != "exact"));
+        int removed = state == "exact" ? 1 : 0;
+        Assert.That(fixture.CleanupMessages, Does.Contain(
+            $"Cleanup operation=stage-archive root=\"{zip}\" removedFiles={removed} removedBytes={removed * archiveBytes.Length} complete={state == "exact"}"));
         if (state != "exact")
             Assert.That(fixture.Fs.File.ReadAllBytes(zip), Is.EqualTo(archiveBytes));
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);

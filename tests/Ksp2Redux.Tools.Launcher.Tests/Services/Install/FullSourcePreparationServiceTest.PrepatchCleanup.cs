@@ -22,8 +22,8 @@ public partial class FullSourcePreparationServiceTest
 
         Assert.That(fs.Directory.Exists(stage), Is.False);
         var copied = fixture.Stock.Files.TakeWhile(file => file != changed).ToArray();
-        string summary = $"Cleanup root=\"{stage}\" removedFiles={copied.Length} removedBytes={copied.Sum(file => file.Length)} complete=True";
-        Assert.That(fixture.Diagnostics.Invocations.Select(call => call.Arguments[0]), Does.Contain(summary));
+        string summary = $"Cleanup operation=source-tree root=\"{stage}\" removedFiles={copied.Length} removedBytes={copied.Sum(file => file.Length)} complete=True";
+        Assert.That(fixture.CleanupMessages, Does.Contain(summary));
         Assert.That(fs.File.ReadAllBytes(At(fs, fixture.StockRoot, first.Path)), Is.EqualTo(original));
     }
 
@@ -86,6 +86,9 @@ public partial class FullSourcePreparationServiceTest
         Put(fs, cache, changed, [123]);
         Put(fs, cache, "private.txt", [12]);
         await fixture.Preparation.RetireCachedInputsAsync(fixture.Stock, null);
+        var removed = fixture.Stock.Files.Where(file => file.Path != changed).ToArray();
+        Assert.That(fixture.CleanupMessages, Does.Contain(
+            $"Cleanup operation=baseline-cache root=\"{cache}\" removedFiles={removed.Length} removedBytes={removed.Sum(file => file.Length)} complete=False"));
         Assert.That(fs.File.ReadAllBytes(At(fs, cache, changed)), Is.EqualTo(new byte[] { 123 }));
         Assert.That(fs.File.ReadAllBytes(At(fs, cache, "private.txt")), Is.EqualTo(new byte[] { 12 }));
         Assert.That(fs.Directory.GetFiles(cache, "*", SearchOption.AllDirectories), Has.Length.EqualTo(2));

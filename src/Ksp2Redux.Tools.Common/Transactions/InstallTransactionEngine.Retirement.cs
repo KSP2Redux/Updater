@@ -15,22 +15,7 @@ public partial class InstallTransactionEngine
 {
     internal Action<string>? CleanupLog { get; init; }
 
-    // Parallel workers count only successful deletions. Keep partial totals on cancellation or failure.
-    private sealed class CleanupAudit(Action<string>? log, string root) : IDisposable
-    {
-        private int _files;
-        private long _bytes;
-        internal bool Complete { get; set; }
-
-        internal void Removed(long length)
-        {
-            Interlocked.Increment(ref _files);
-            Interlocked.Add(ref _bytes, length);
-        }
-
-        public void Dispose() =>
-            log?.Invoke($"Cleanup root=\"{root}\" removedFiles={_files} removedBytes={_bytes} complete={Complete}");
-    }
+    internal CleanupAudit TrackCleanup(string operation, string root) => new(CleanupLog, operation, root);
 
     private const string RETIREMENT_INTENT = "payload-retirement.json";
     private const string RETIREMENT_CANDIDATE = "payload-retirement.pending";
@@ -452,7 +437,7 @@ public partial class InstallTransactionEngine
     /// <returns>True when the stage is gone and the caller can release its receipt.</returns>
     internal bool TryDiscardTrackedStage(string root, StockBaselineManifest manifest, CancellationToken ct)
     {
-        using var audit = new CleanupAudit(CleanupLog, root);
+        using var audit = TrackCleanup("tracked-stage", root);
         if (!Exists(root))
         {
             Safe(root);
@@ -463,6 +448,8 @@ public partial class InstallTransactionEngine
         // keep its own bytes and receipt without stranding the rest of the release.
         ulong? mount = RetirementMount(root);
         var observed = ObserveRetirementTree(root, manifest, true, ct, expectedMount: mount);
+        if (observed.Count != 0)
+            audit.Start();
         bool complete = true;
         using var files = new FileWorkProgress(InstallProgressMessages.RemovingTemporarySourceFiles, observed.Count);
         foreach (StockBaselineFile file in observed)
@@ -497,7 +484,7 @@ public partial class InstallTransactionEngine
     internal void DiscardVerifiedSourceTree(string root, StockBaselineManifest manifest, CancellationToken ct,
         bool allowMissing = true, Action? beforeRemovingRoot = null)
     {
-        using var audit = new CleanupAudit(CleanupLog, root);
+        using var audit = TrackCleanup("source-tree", root);
         if (allowMissing && !Exists(root))
         {
             Safe(root);
@@ -589,7 +576,7 @@ public partial class InstallTransactionEngine
     private void DeleteRetirementWork(InstallTransactionPlan plan, IReadOnlyList<StockBaselineFile> observed, CancellationToken ct,
         ReadPins? pins)
     {
-        using var audit = new CleanupAudit(CleanupLog, plan.TransactionRoot);
+        using var audit = TrackCleanup("transaction-payload", plan.TransactionRoot);
         using var files = new FileWorkProgress(InstallProgressMessages.RemovingRollbackData,
             observed.Count(file => file.Path.Contains('/')));
         foreach (string directory in PAYLOAD_DIRECTORIES)
@@ -605,6 +592,8 @@ public partial class InstallTransactionEngine
     private void DeleteRetirementFiles(string root, IReadOnlyList<StockBaselineFile> observed, FileWorkProgress files,
         CancellationToken ct, ReadPins? pins, CleanupAudit audit)
     {
+        if (observed.Count != 0)
+            audit.Start();
         // Join all readers and writers before removing directories or recording completion.
         if ((IsNativeWindows || IsNativeLinux) && observed.Count >= 64)
         {
@@ -642,7 +631,7 @@ public partial class InstallTransactionEngine
     private void DeleteRetirementTree(string root, StockBaselineManifest manifest, IReadOnlyList<StockBaselineFile> observed,
         CancellationToken ct, ReadPins? pins)
     {
-        using var audit = new CleanupAudit(CleanupLog, root);
+        using var audit = TrackCleanup("source-tree", root);
         DeleteRetirementTree(root, manifest, observed, ct, pins, audit, null);
     }
 
