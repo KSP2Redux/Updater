@@ -283,7 +283,10 @@ public sealed class CliContext
     // so without retargeting it an install named with --install was planned and patched as the active one.
     public Ksp2InstallEntry? ResolveInstallEntry(string? selector)
     {
-        InstallService.TryLoadKsp2Install();
+        // Writers recover profiles before selecting a target. A query only needs to read
+        // the requested profile, which SetTargetInstall loads from the published state.
+        if (!ConfigService.IsReadOnly)
+            InstallService.TryLoadKsp2Install();
         var entry = FindInstallEntry(selector);
         InstallService.SetTargetInstall(entry?.Id);
         return entry;
@@ -396,7 +399,7 @@ public sealed class CliContext
     }
 
     /// <summary>
-    /// Read an installation after reconciling any configured full-source identity.
+    /// Read an installation, reconciling its full-source identity only for a reserved command.
     /// </summary>
     /// <param name="exePath">The path to KSP2_x64.exe.</param>
     /// <returns>The install, or null when it could not be read at all.</returns>
@@ -407,7 +410,8 @@ public sealed class CliContext
             FullSourceReleaseIdentity? release = null;
             string root = _fileSystem.Path.GetDirectoryName(exePath)!;
             // Reconciliation can release the catalog after a clean storefront download.
-            FullSourceInstallationService?.EnsureReady(root);
+            if (!ConfigService.IsReadOnly)
+                FullSourceInstallationService?.EnsureReady(root);
             bool hasCatalog = FullSourceInstallationService?.HasCatalog(root) == true;
             if (hasCatalog)
             {

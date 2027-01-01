@@ -79,7 +79,7 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         TryLoadKsp2Install();
     }
 
-    public void TryLoadKsp2Install()
+    private void RecoverInstallations()
     {
         foreach (Ksp2InstallEntry entry in Entries)
         {
@@ -92,6 +92,12 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
                 logService.Warn($"Installation recovery needs attention: {failure.Message}");
             }
         }
+    }
+
+    public void TryLoadKsp2Install()
+    {
+        if (!launcherConfigService.IsReadOnly)
+            RecoverInstallations();
         var path = TargetEntry?.ExePath;
         if (!string.IsNullOrWhiteSpace(path))
         {

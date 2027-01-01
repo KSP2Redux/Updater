@@ -28,9 +28,9 @@ public abstract class ReduxCommand<TSettings> : AsyncCommand<TSettings>
         var capabilities = CliCapabilities.Detect(settings.Color, settings.IsJson, settings.IsVerbose, settings.IsQuiet);
         var output = new CliOutput(results, settings.IsJson, capabilities);
 
-        async Task<int> RunCommandAsync()
+        async Task<int> RunCommandAsync(bool readOnly)
         {
-            var services = CliServiceProvider.Build(output);
+            var services = CliServiceProvider.Build(output, readOnly);
 
             // LogService writes a session header to the console from its constructor, bypassing the
             // level gate below. That header belongs in the log file, so swallow the console copy by
@@ -85,15 +85,15 @@ public abstract class ReduxCommand<TSettings> : AsyncCommand<TSettings>
     }
 
     // Reserve before loading the config. A downgrade can retire its Omni catalog and still be writing legacy files.
-    internal async Task<int> RunGuardedAsync(TSettings settings, CliOutput output, Func<IDisposable?> tryReserve, Func<Task<int>> run)
+    internal async Task<int> RunGuardedAsync(TSettings settings, CliOutput output, Func<IDisposable?> tryReserve, Func<bool, Task<int>> run)
     {
-        if (!RequiresReservation(settings)) return await run();
+        if (!RequiresReservation(settings)) return await run(true);
 
         using var reservation = tryReserve();
         if (reservation is null)
             return output.Fail(ExitCode.CONFIG_WRITE_FAILED,
                 "Close the KSP2 Redux launcher or wait for the other command to finish, then try again.");
-        return await run();
+        return await run(false);
     }
 
     /// <summary>

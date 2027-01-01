@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using System.Text.Json;
+using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -33,9 +36,9 @@ public partial class FullSourceInstallationServiceTest
         return fixture;
     }
 
-    private static async Task<Fixture> InterruptBackupRemoval()
+    private static async Task<Fixture> InterruptBackupRemoval(Fixture? existing = null)
     {
-        Fixture fixture = Create();
+        Fixture fixture = existing ?? Create();
         await Apply(fixture);
         fixture.Entry.KeepStockBackup = false;
         var service = fixture.Service((name, after) =>
@@ -46,6 +49,76 @@ public partial class FullSourceInstallationServiceTest
         await Assert.ThrowsAsync<IOException>(() => Apply(fixture, service, fixture.Target3, initial: false));
         Assert.That(Decode(fixture.Fs.File.ReadAllBytes(fixture.Head))["BackupToRemove"], Is.Not.Null);
         return fixture;
+    }
+
+    [Test]
+    public async Task CurrentAndShowReadBothProfilesWithoutFinishingAnInterruptedBackupRemoval()
+    {
+        if (OperatingSystem.IsMacOS() && !StockArchive.IsNativeUnixHost)
+            Assert.Ignore("The host cannot read native installation catalogs.");
+        var fixture = NativeFixture() with { Os = new OperatingSystemService() };
+        var fs = fixture.Fs;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(At(fs, fixture.Install, RETAINED), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var stock = FullSourceInstallationService.ObserveLinuxStockPermissions(fs,
+                new InstallTransactionEngine(fs, fixture.Space.GetAvailableFreeSpace), fixture.Stock.Stock, fixture.Stock.SourceRoot, CancellationToken.None);
+            fixture = fixture with { Stock = fixture.Stock with { Stock = stock, CurrentOwned = stock } };
+            fixture.Preparation.Setup(s => s.VerifyStockAsync(fixture.Stock, It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        }
+        await InterruptBackupRemoval(fixture);
+        var config = fixture.Configuration.Config;
+        string game = fs.Path.Combine(fixture.Root, "selected");
+        var selected = new Ksp2InstallEntry { Name = "Selected", ExePath = At(fs, game, Ksp2Install.KSP2_EXE_NAME) };
+        Put(fs, game, Ksp2Install.KSP2_EXE_NAME, "selected game");
+        string managed = At(fs, game, "KSP2_x64_Data/Managed");
+        fs.Directory.CreateDirectory(managed);
+        using (var module = TestHelpers.GenerateMockVersionID(("VERSION_TEXT", "0.2.2.0.32914"), ("DEBUG_INFO", "BUILD_INFO")).module)
+            module.Write(At(fs, managed, "Assembly-CSharp.dll"));
+        config.Ksp2Installs.Add(selected);
+        config.ActiveKsp2InstallId = selected.Id;
+        config.MaxConcurrentChunkDownloads = 0;
+        string configPath = At(fs, fixture.Storage, "redux-launcher-config.json");
+        byte[] original = JsonSerializer.SerializeToUtf8Bytes(config);
+        fs.File.WriteAllBytes(configPath, original);
+        byte[] head = fs.File.ReadAllBytes(fixture.Head);
+        byte[] archive = fs.File.ReadAllBytes(fixture.Archive);
+
+        // The project reference copies the CLI assembly alongside the test host's framework.
+        string tests = typeof(FullSourceInstallationServiceTest).Assembly.Location;
+        foreach (var (command, selector, entry, version) in new[]
+        {
+            ("current", "--install", selected, "0.2.2.0.32914"),
+            ("current", "--install", fixture.Entry, fixture.Target3.Identity.Version),
+            ("installs", "show", fixture.Entry, fixture.Target3.Identity.Version)
+        })
+        {
+            var start = new ProcessStartInfo("dotnet")
+            {
+                ArgumentList =
+                {
+                    "exec", "--runtimeconfig", fs.Path.ChangeExtension(tests, ".runtimeconfig.json"),
+                    "--depsfile", fs.Path.ChangeExtension(tests, ".deps.json"), typeof(CurrentCommand).Assembly.Location,
+                    command, selector, entry.Name, "--json", "--no-update-check"
+                },
+                Environment = { ["KSP2REDUX_LAUNCHER_STORAGE"] = fixture.Storage },
+                WorkingDirectory = fixture.Root, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
+            };
+            using var process = Process.Start(start)!;
+            var output = process.StandardOutput.ReadToEndAsync();
+            var errors = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            string result = await output;
+            Assert.That(process.ExitCode, Is.Zero, result + await errors);
+            Assert.That(JsonNode.Parse(result)!["version"]!.GetValue<string>(), Is.EqualTo(version));
+            Assert.That(fs.File.Exists(fixture.Archive), Is.True);
+            Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(archive));
+            Assert.That(fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+            Assert.That(fs.File.ReadAllBytes(configPath), Is.EqualTo(original));
+        }
+
+        fixture.Service().EnsureReady(fixture.Install);
+        Assert.That(fs.File.Exists(fixture.Archive), Is.False);
     }
 
     /// <summary>Recovery finishes the opted-out backup before cleanup pins the published generation.</summary>

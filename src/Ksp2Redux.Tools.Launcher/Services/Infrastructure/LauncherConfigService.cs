@@ -1,5 +1,7 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using System.IO.Abstractions;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Threading;
@@ -19,17 +21,19 @@ public class LauncherConfigService : ILauncherConfigService
     private bool _showingSaveFailureDialog;
 
     public LauncherConfig Config { get; set; }
+    public bool IsReadOnly { get; }
     private readonly JsonSerializerOptions StorageOptions = new() { WriteIndented = true };
 
     private const string LauncherConfigJson = "redux-launcher-config.json";
 
     public LauncherConfigService(IFileSystem fileSystem, IEnvironmentProvider environmentProvider,
-        IMessageBoxService messageBoxService, ILogService log, IOperatingSystemService? operatingSystem = null)
+        IMessageBoxService messageBoxService, ILogService log, IOperatingSystemService? operatingSystem = null, bool readOnly = false)
     {
         _fileSystem = fileSystem;
         _environmentProvider = environmentProvider;
         _messageBoxService = messageBoxService;
         _log = log;
+        IsReadOnly = readOnly;
         GetOrCreateCurrentConfig(_fileSystem, operatingSystem ?? new OperatingSystemService());
     }
 
@@ -37,7 +41,8 @@ public class LauncherConfigService : ILauncherConfigService
     private void GetOrCreateCurrentConfig(IFileSystem fileSystem, IOperatingSystemService operatingSystem)
     {
         var storageDir = GetLocalStorageDirectory();
-        _fileSystem.Directory.CreateDirectory(storageDir);
+        if (!IsReadOnly)
+            _fileSystem.Directory.CreateDirectory(storageDir);
         var configFilePath = GetConfigFilePath();
         _log.Info($"Loading launcher config from {configFilePath}");
 
@@ -48,25 +53,26 @@ public class LauncherConfigService : ILauncherConfigService
             config = JsonSerializer.Deserialize<LauncherConfig>(fileSystem.File.ReadAllText(configFilePath));
             if (config is null)
             {
-                _log.Warn($"Config file deserialized to null at {configFilePath}. A fresh config will be created.");
+                _log.Warn($"Config file deserialized to null at {configFilePath}. Using default settings.");
                 BackUpUnreadableConfig(fileSystem, configFilePath);
             }
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            _log.Info($"No launcher config at {configFilePath} yet. A fresh config will be created.");
+            _log.Info($"No launcher config at {configFilePath} yet. Using default settings.");
         }
         // Only unreadable content counts as corrupt. A file held by an antivirus scan or a sync tool
         // is still the player's config, and replacing it would lose every install profile.
         catch (JsonException ex)
         {
-            _log.Warn($"Could not deserialize launcher config at {configFilePath} ({ex.Message}). A fresh config will be created.");
+            _log.Warn($"Could not deserialize launcher config at {configFilePath} ({ex.Message}). Using default settings.");
             BackUpUnreadableConfig(fileSystem, configFilePath);
         }
 
         if (config is null)
         {
             Config = new(configFilePath);
+            if (IsReadOnly) return;
             Save();
             _log.Info("Fresh launcher config written to disk.");
         }
@@ -76,12 +82,12 @@ public class LauncherConfigService : ILauncherConfigService
             Config.StoragePath = configFilePath;
             bool didMigrate = RepairNullEntries();
             _log.Info($"Launcher config loaded. Installs={Config.Ksp2Installs.Count}, Feeds={Config.Feeds.Count}, ActiveInstall={Config.ActiveKsp2InstallId}");
-            didMigrate |= MigrateLegacySingleInstall();
+            didMigrate |= MigrateLegacySingleInstall(storageDir);
             if (operatingSystem.IsLinux())
                 didMigrate |= MigrateLinuxSteamAliases(storageDir);
             didMigrate |= MigratePublicFeeds();
             didMigrate |= ClampDownloadConcurrency();
-            if (didMigrate)
+            if (didMigrate && !IsReadOnly)
             {
                 _log.Info("Launcher config migrated to the current schema.");
                 Save();
@@ -109,6 +115,7 @@ public class LauncherConfigService : ILauncherConfigService
 
     private void BackUpUnreadableConfig(IFileSystem fileSystem, string configFilePath, bool overwrite = true)
     {
+        if (IsReadOnly) return;
         var backup = $"{configFilePath}.bak";
         try
         {
@@ -158,13 +165,32 @@ public class LauncherConfigService : ILauncherConfigService
         return true;
     }
 
-    private bool MigrateLegacySingleInstall()
+    // A profile listed by a read-only command must keep its ID until the first writer
+    // saves it. A restored old config must never adopt an earlier profile's storage.
+    private Guid LegacyProfileId(string storage, string exePath)
+    {
+        string? root = _fileSystem.Path.GetDirectoryName(exePath);
+        string? parent = string.IsNullOrEmpty(root) ? null : _fileSystem.Path.GetDirectoryName(root);
+        for (int attempt = 0; ; attempt++)
+        {
+            byte[] key = Encoding.UTF8.GetBytes($"{storage}\0{exePath}\0{attempt}");
+            var id = new Guid(SHA256.HashData(key).AsSpan(0, 16));
+            if (_fileSystem.Path.Exists(_fileSystem.Path.Combine(storage, "full-source-v1", id.ToString("N"))))
+                continue;
+            if (parent is not null && _fileSystem.Path.Exists(_fileSystem.Path.Combine(parent, $".redux-fullsource-{id:N}")))
+                continue;
+            return id;
+        }
+    }
+
+    private bool MigrateLegacySingleInstall(string storage)
     {
         var didMigrate = false;
         if (Config.Ksp2Installs.Count == 0 && !string.IsNullOrWhiteSpace(Config.Ksp2InstallPath))
         {
             var entry = new Ksp2InstallEntry
             {
+                Id = LegacyProfileId(storage, Config.Ksp2InstallPath),
                 ExePath = Config.Ksp2InstallPath,
                 ReleaseChannel = string.IsNullOrEmpty(Config.ReleaseChannel) ? "beta" : Config.ReleaseChannel,
                 LastInstalledVersion = Config.LastInstalledVersion,
@@ -239,6 +265,7 @@ public class LauncherConfigService : ILauncherConfigService
     /// <inheritdoc />
     public bool TrySave()
     {
+        if (IsReadOnly) return false;
         try
         {
             var directory = _fileSystem.Path.GetDirectoryName(Config.StoragePath);

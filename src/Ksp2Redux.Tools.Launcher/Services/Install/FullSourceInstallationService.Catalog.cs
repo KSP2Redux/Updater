@@ -531,7 +531,8 @@ public partial class FullSourceInstallationService
     private T Read<T>(string path)
     {
         _engine.ValidateControlledPath(path);
-        using FileSystemStream input = _fs.FileStream.New(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var share = _configuration.IsReadOnly ? FileShare.Read | FileShare.Delete : FileShare.Read;
+        using FileSystemStream input = _fs.FileStream.New(path, FileMode.Open, FileAccess.Read, share);
         if (input.Length > MAX_CATALOG_BYTES)
             throw new InvalidDataException("The catalog exceeds the metadata budget. Evidence retained.");
         var bytes = new byte[(int)input.Length];

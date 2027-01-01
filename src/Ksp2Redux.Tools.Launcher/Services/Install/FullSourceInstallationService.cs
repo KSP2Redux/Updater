@@ -194,13 +194,20 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private Catalog ReadPublished(Guid installationId)
     {
         Ksp2InstallEntry entry = Entry(installationId);
+        // A diagnostic reader can use the atomically published head without creating a
+        // coordinator lock or publishing a migrated catalog under another launcher.
+        if (_configuration.IsReadOnly)
+        {
+            EnsureSupported();
+            return ReadPublished(entry, persistMigration: false);
+        }
         using FileSystemStream lease = Lock(entry);
         return ReadPublished(entry);
     }
 
-    private Catalog ReadPublished(Ksp2InstallEntry entry)
+    private Catalog ReadPublished(Ksp2InstallEntry entry, bool persistMigration = true)
     {
-        Catalog catalog = ReadCatalog(entry) ?? throw new InvalidDataException("The full-source catalog is absent.");
+        Catalog catalog = ReadCatalog(entry, persistMigration) ?? throw new InvalidDataException("The full-source catalog is absent.");
         if (catalog.Pending is not null || Exists(_fs.Path.Combine(Root(entry), ".redux-transaction.active")))
             throw new IOException("Installation recovery must finish before reading its published identity.");
         return catalog;
