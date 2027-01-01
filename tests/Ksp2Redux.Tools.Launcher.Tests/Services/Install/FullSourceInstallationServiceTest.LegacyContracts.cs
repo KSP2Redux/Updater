@@ -96,6 +96,28 @@ public partial class FullSourceInstallationServiceTest
             Is.EqualTo(StockBaselineManifest.FromJson(Convert.FromBase64String(head["Ownership"]!.GetValue<string>())).ToJson()));
     }
 
+    [Test]
+    public async Task ReadOnlyInspectionCanReadAnOldCatalogWithoutPublishingItsMigration()
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        WriteLegacyRecords(fixture);
+        byte[] before = fixture.Fs.File.ReadAllBytes(fixture.Head);
+        string coordinatorLock = At(fixture.Fs, fixture.Fs.Path.GetDirectoryName(fixture.Head)!, "coordinator.lock");
+        fixture.Fs.File.Delete(coordinatorLock);
+        var config = Mock.Get(fixture.Configuration);
+        config.SetupGet(service => service.IsReadOnly).Returns(true);
+
+        var observed = fixture.Service().GetPublishedIdentity(fixture.Entry.Id);
+
+        Assert.That(observed?.Version, Is.EqualTo(fixture.Target2.Identity.Version));
+        Assert.That(fixture.Fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(before));
+        Assert.That(fixture.Fs.File.Exists(coordinatorLock), Is.False);
+        config.SetupGet(service => service.IsReadOnly).Returns(false);
+        fixture.Service().GetPublishedIdentity(fixture.Entry.Id);
+        ExpectCatalogMigrated(fixture);
+    }
+
     /// <summary>
     /// A catalog and last journal written before boot.config left the contracts are migrated when read, and the
     /// installation still launches, updates, repairs and uninstalls.

@@ -296,6 +296,82 @@ public partial class FullSourceInstallationServiceTest
         await Task.CompletedTask;
     }
 
+    [Test]
+    public async Task LiveUse_DowngradeCanPatchUnderItsOwnLockWhileASecondCallerCannot()
+    {
+        Fixture fixture = Create();
+        var service = fixture.Service();
+        await Apply(fixture, service);
+        var state = new InstallationStateService(fixture.Fs, new ZipFileService(fixture.Fs), service);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task downgrade = service.UninstallToStockWithMessagesAsync(fixture.Entry.Id, _ => { }, CancellationToken.None,
+            fixture.Install, async _ =>
+            {
+                entered.SetResult();
+                await resume.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                state.EnsureLegacyMutationAllowed(fixture.Install);
+            });
+        try
+        {
+            await Task.WhenAny(entered.Task, downgrade).WaitAsync(TimeSpan.FromSeconds(10));
+            if (!entered.Task.IsCompleted) await downgrade;
+            Assert.That(entered.Task.IsCompleted, Is.True);
+            Assert.Throws<IOException>(() => state.EnsureLegacyMutationAllowed(fixture.Install));
+            Assert.Throws<IOException>(() => state.AcquireLaunchLease(fixture.Install)?.Dispose());
+        }
+        finally
+        {
+            resume.TrySetResult();
+            await downgrade;
+        }
+        Assert.DoesNotThrow(() => state.EnsureLegacyMutationAllowed(fixture.Install));
+    }
+
+    [Test]
+    public void LiveUse_UndetectedPlayerStillReservesTheLegacyGameUntilExit()
+    {
+        Fixture fixture = Create();
+        var (_, guard) = Installs(fixture);
+        using (fixture.Service().AcquireLaunchLease(fixture.Install))
+        {
+            Assert.Throws<IOException>(() => guard.EnsureLegacyMutationAllowed(fixture.Install));
+            Assert.DoesNotThrow(() => guard.EnsureLegacyMutationAllowed(fixture.Stock.SourceRoot));
+        }
+        Assert.DoesNotThrow(() => guard.EnsureLegacyMutationAllowed(fixture.Install));
+    }
+
+    [Test]
+    public void LiveUse_ASecondLauncherCannotChangeARunningLegacyGame()
+    {
+        Fixture fixture = Create();
+        var (_, guard) = Installs(fixture);
+        fixture.GameProcesses.Setup(service => service.IsRunning(fixture.Install)).Returns(true);
+        Assert.Throws<IOException>(() => guard.EnsureLegacyMutationAllowed(fixture.Install));
+        Assert.DoesNotThrow(() => guard.EnsureLegacyMutationAllowed(fixture.Stock.SourceRoot));
+        fixture.GameProcesses.Setup(service => service.IsRunning(fixture.Install)).Returns(false);
+        Assert.DoesNotThrow(() => guard.EnsureLegacyMutationAllowed(fixture.Install));
+    }
+
+    [Test]
+    public async Task LiveUse_OpeningASecondLauncherLeavesTheRunningGamesBootSettingsAlone()
+    {
+        Fixture fixture = Create();
+        await Apply(fixture, target: WithBootSettings(fixture, fixture.Target2, new() { ["enable-directstorage"] = "True" }));
+        var (installs, _) = Installs(fixture);
+        fixture.GameProcesses.Setup(service => service.IsRunning(fixture.Install)).Returns(true);
+        string path = At(fixture.Fs, fixture.Install, BOOT);
+        var initial = fixture.Fs.File.ReadAllText(path);
+        installs.TryLoadKsp2Install();
+        installs.ApplyActiveInstallBootConfig();
+        Assert.That(fixture.Fs.File.ReadAllText(path), Is.EqualTo(initial));
+        Assert.Throws<IOException>(() => fixture.Service().AcquireLaunchLease(fixture.Install)?.Dispose());
+        Assert.That(fixture.Fs.File.ReadAllText(path), Is.EqualTo(initial));
+        fixture.GameProcesses.Setup(service => service.IsRunning(fixture.Install)).Returns(false);
+        installs.ApplyActiveInstallBootConfig();
+        Assert.That(fixture.Fs.File.ReadAllText(path), Does.Contain("enable-directstorage=True"));
+    }
+
     /// <summary>
     /// Healthy identity and status reads still work while the game uses its installation.
     /// </summary>
@@ -386,8 +462,17 @@ public partial class FullSourceInstallationServiceTest
             It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
         using var output = new StringWriter();
         Dictionary<string, string> before = LiveUseSnapshot(fixture);
-        int result = await new LaunchCommand().RunWithContextAsync(Context(fixture, output), new LaunchSettings { NoBanner = true });
+        int result = await new LaunchCommand().RunWithContextAsync(Context(fixture, output),
+            new LaunchSettings { NoBanner = true, ShouldWait = true });
         Assert.That(result, Is.EqualTo(startFails ? ExitCode.LAUNCH_FAILED : ExitCode.SUCCESS));
+        if (!startFails)
+        {
+            fixture.GameProcesses.Verify(service => service.WaitForStartAsync(fixture.Install,
+                TimeSpan.FromMinutes(2), It.IsAny<CancellationToken>()), Times.Once);
+            using var response = JsonDocument.Parse(output.ToString());
+            Assert.That(response.RootElement.GetProperty("waited").GetBoolean(), Is.False);
+            Assert.That(response.RootElement.TryGetProperty("exitCode", out _), Is.False);
+        }
         LiveUseUnchanged(fixture, before);
         Generation(fixture, await Apply(fixture, target: fixture.Target3, initial: false));
     }

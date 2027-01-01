@@ -27,8 +27,9 @@ public static class CliServiceProvider
     /// Builds the container holding the launcher services the commands need.
     /// </summary>
     /// <param name="output">The writer the commands and the dialog stand in report through.</param>
+    /// <param name="readOnly">Skip configuration writes and installation recovery when running without a reservation.</param>
     /// <returns>The service provider for a CLI session.</returns>
-    public static IServiceProvider Build(CliOutput output)
+    public static IServiceProvider Build(CliOutput output, bool readOnly)
     {
         ServiceCollection services = new();
 
@@ -47,7 +48,8 @@ public static class CliServiceProvider
 
         // Nothing sets a language here, so the services the launcher shares with the CLI keep writing English.
         services.AddSingleton<ILocalizationService>(LocalizationService.Default);
-        services.AddSingleton<ILauncherConfigService, LauncherConfigService>();
+        services.AddSingleton<ILauncherConfigService>(provider =>
+            ActivatorUtilities.CreateInstance<LauncherConfigService>(provider, readOnly));
         services.AddSingleton<IAssemblyService, ExecutingAssemblyService>();
         services.AddSingleton<IModuleDefinitionService, ModuleDefinitionService>();
         services.AddSingleton<IOperatingSystemService, OperatingSystemService>();

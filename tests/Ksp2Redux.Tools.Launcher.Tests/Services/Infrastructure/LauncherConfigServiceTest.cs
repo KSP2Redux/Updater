@@ -58,6 +58,68 @@ public class LauncherConfigServiceTest
         StoragePath = "/appdata/Ksp2Redux/redux-launcher-config.json"
     };
     
+    [TestCase(null)]
+    [TestCase("null")]
+    [TestCase("{broken")]
+    [TestCase("{\"Ksp2Installs\":[null],\"Ksp2InstallPath\":\"/game/KSP2_x64.exe\"}")]
+    public void InspectionDoesNotCreateReplaceOrBackUpConfig(string? original)
+    {
+        var fs = new MockFileSystem();
+        var environment = new Mock<IEnvironmentProvider>();
+        string storage = fs.Path.GetFullPath("appdata");
+        environment.Setup(ep => ep.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)).Returns(storage);
+        string path = fs.Path.Combine(storage, "Ksp2Redux", "redux-launcher-config.json");
+        if (original is not null)
+        {
+            fs.Directory.CreateDirectory(fs.Path.GetDirectoryName(path)!);
+            fs.File.WriteAllText(path, original);
+        }
+
+        var service = new LauncherConfigService(fs, environment.Object, Mock.Of<IMessageBoxService>(), Mock.Of<ILogService>(), readOnly: true);
+
+        if (original?.Contains("Ksp2InstallPath") == true)
+            Assert.That(service.Config.Ksp2Installs.Single().ExePath, Is.EqualTo("/game/KSP2_x64.exe"));
+        Assert.That(service.TrySave(), Is.False);
+        Assert.That(fs.File.Exists(path + ".bak"), Is.False);
+        if (original is null)
+            Assert.That(fs.File.Exists(path), Is.False);
+        else
+            Assert.That(fs.File.ReadAllText(path), Is.EqualTo(original));
+    }
+
+    [Test]
+    public void LegacyProfileIdWorksAcrossQueriesAndTheFirstSaveWithoutReusingOldStorage()
+    {
+        var fs = new MockFileSystem();
+        var environment = new Mock<IEnvironmentProvider>();
+        string storage = fs.Path.GetFullPath("appdata");
+        environment.Setup(ep => ep.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)).Returns(storage);
+        LauncherConfigService Open(bool readOnly = true) =>
+            new(fs, environment.Object, Mock.Of<IMessageBoxService>(), Mock.Of<ILogService>(), readOnly: readOnly);
+        var folder = fs.Path.Combine(storage, "Ksp2Redux");
+        fs.Directory.CreateDirectory(folder);
+        string path = fs.Path.Combine(folder, "redux-launcher-config.json");
+        string game = fs.Path.GetFullPath("games");
+        string original = System.Text.Json.JsonSerializer.Serialize(new { Ksp2InstallPath = fs.Path.Combine(game, "Game", "KSP2_x64.exe") });
+        fs.File.WriteAllText(path, original);
+
+        Guid id = Open().Config.Ksp2Installs.Single().Id;
+        Assert.That(Open().Config.ActiveKsp2InstallId, Is.EqualTo(id));
+        Assert.That(fs.File.ReadAllText(path), Is.EqualTo(original));
+        Assert.That(Open(readOnly: false).Config.Ksp2Installs.Single().Id, Is.EqualTo(id));
+        fs.Directory.CreateDirectory(fs.Path.Combine(folder, "full-source-v1", id.ToString("N")));
+        Assert.That(Open().Config.Ksp2Installs.Single().Id, Is.EqualTo(id));
+
+        // Restoring a much older config must not claim an existing catalog or working directory.
+        fs.File.WriteAllText(path, original);
+        Guid other = Open().Config.Ksp2Installs.Single().Id;
+        Assert.That(other, Is.Not.EqualTo(id));
+        fs.Directory.CreateDirectory(fs.Path.Combine(game, $".redux-fullsource-{other:N}"));
+        Guid fresh = Open().Config.Ksp2Installs.Single().Id;
+        Assert.That(fresh, Is.Not.EqualTo(other).And.Not.EqualTo(id));
+        Assert.That(Open(readOnly: false).Config.Ksp2Installs.Single().Id, Is.EqualTo(fresh));
+    }
+
     // ctor
     [Test]
     [Description("""

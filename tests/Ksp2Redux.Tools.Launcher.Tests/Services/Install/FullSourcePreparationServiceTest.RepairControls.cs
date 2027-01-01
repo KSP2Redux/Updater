@@ -60,6 +60,35 @@ public partial class FullSourcePreparationServiceTest
     }
 
     [AvaloniaTest]
+    public async Task WineOnlySuggestsRepairForAManagedMismatchAndClearsItOnRetry()
+    {
+        var runtime = new WineRuntime(WineRuntimeKind.Bundled, "Wine", "/runtime/wine/bin/wine", "/runtime", "/prefix");
+        var wine = new Mock<IWineRuntimeService>();
+        wine.Setup(w => w.Detect()).Returns(runtime);
+        wine.Setup(w => w.IsRosettaInstalled()).Returns(true);
+        wine.Setup(w => w.CreateLaunchInfo(runtime, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns(new ProcessStartInfo("wine"));
+        var state = new Mock<IInstallationStateService>();
+        state.SetupSequence(s => s.AcquireLaunchLease(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Throws(new IOException("temporary error"))
+            .Throws(FullSourceInstallationService.ManagedFileMismatch("changed file"))
+            .Returns(Mock.Of<IDisposable>());
+        var (_, home, _, _, messages, _, processes) = await RepairControlsAsync(true, wine: wine.Object, launchState: state.Object);
+        string guidance = LocalizationService.Default["Home.Repair.FilesChanged"];
+        await home.LaunchGame();
+        Assert.That(home.IsRepairSuggested, Is.False);
+        await home.LaunchGame();
+        Assert.That(home.IsRepairSuggested, Is.True);
+        messages.Verify(service => service.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(),
+            It.Is<string>(text => text.Contains("Wine") && text.Contains(guidance)), ButtonEnum.Ok, It.IsAny<Icon>(),
+            It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Once);
+        processes.Verify(service => service.Start(It.IsAny<ProcessStartInfo>()), Times.Never);
+        await home.LaunchGame();
+        processes.Verify(service => service.Start(It.IsAny<ProcessStartInfo>()), Times.Once);
+        Assert.That(home.IsRepairSuggested, Is.False);
+    }
+
+    [AvaloniaTest]
     public async Task RepairControls_OfferSettingsActionAndSuggestRepairAfterManagedFileMismatch()
     {
         var (fixture, home, settings, navigation, messages, plans, processes) = await RepairControlsAsync(installedAvailable: true);
@@ -183,7 +212,7 @@ public partial class FullSourcePreparationServiceTest
     private static async Task<(Fixture Fixture, HomeTabViewModel Home, SettingsTabViewModel Settings,
         Mock<ITabNavigatorService> Navigator, Mock<IMessageBoxService> Messages, List<InstallPlan> Plans,
         Mock<IGameProcessService> Processes)> RepairControlsAsync(bool installedAvailable, ISteamDialogService? stockDialog = null,
-            bool legacyTarget = false, bool restoreStock = false)
+            bool legacyTarget = false, bool restoreStock = false, IWineRuntimeService? wine = null, IInstallationStateService? launchState = null)
     {
         Fixture fixture = Create();
         fixture.Entry.KeepStockBackup = stockDialog is null;
@@ -222,9 +251,10 @@ public partial class FullSourcePreparationServiceTest
         var processes = new Mock<IGameProcessService>();
         var navigation = new Mock<ITabNavigatorService>();
         IInstallationStateService state = services.GetRequiredService<IInstallationStateService>();
+        var host = wine is null ? fixture.Os.Object : Mock.Of<IOperatingSystemService>(s => s.IsMacOS() && s.IsNativeMacOS());
         var home = new HomeTabViewModel(installs, fixture.Configuration.Object, feeds, planService.Object,
-            Mock.Of<IUpdateService>(), fixture.Os.Object, messages.Object, services.GetRequiredService<IEnvironmentProvider>(),
-            fixture.Fs, Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), processes.Object, state, steamDialogs: stockDialog);
+            Mock.Of<IUpdateService>(), host, messages.Object, services.GetRequiredService<IEnvironmentProvider>(),
+            fixture.Fs, Mock.Of<ILogService>(), wine ?? Mock.Of<IWineRuntimeService>(), processes.Object, launchState ?? state, steamDialogs: stockDialog);
         home.SelectedVersion = new GameVersionViewModel(feed.GetAllVersions().Single(version => version.BuildNumber == "201"));
         home.RefreshMainButtonState();
         var settings = new SettingsTabViewModel(fixture.Fs, fixture.Configuration.Object, installs, navigation.Object, home,

@@ -38,6 +38,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly IKsp2DetectorService _ksp2DetectorService;
     private readonly ISteamDialogService _steamDialogs;
     private readonly IKsp2InstallService _ksp2InstallService;
+    private readonly IFullSourceInstallationService? _fullSource;
     private readonly IMessageBoxService _messageBoxService;
     private readonly IWindowPlacementService _windowPlacementService;
     private readonly ILogService _log;
@@ -70,7 +71,7 @@ public partial class MainWindowViewModel : ViewModelBase
         IReleasesFeedService releasesFeedService, ITabNavigatorService tabNavigatorService, IFileSystem fileSystem,
         INewsService newsService, IManifestReleasesFeedProviderService manifestReleasesFeedProviderService, IUpdateService updateService,
         IKsp2DetectorService ksp2DetectorService, IMessageBoxService messageBoxService, IWindowPlacementService windowPlacementService, ILogService log,
-        ISteamDialogService steamDialogs, ILocalizationService localization)
+        ISteamDialogService steamDialogs, ILocalizationService localization, IFullSourceInstallationService? fullSource = null)
     {
         _localization = localization;
         _steamDialogs = steamDialogs;
@@ -85,6 +86,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _ksp2DetectorService = ksp2DetectorService;
         _messageBoxService = messageBoxService;
         _ksp2InstallService = ksp2InstallService;
+        _fullSource = fullSource;
         _log = log;
 
         _updateService = updateService;
@@ -101,7 +103,8 @@ public partial class MainWindowViewModel : ViewModelBase
         _localization.LanguageChanged += (_, _) =>
             Dispatcher.UIThread.Post(() => _ = LoadNews().ContinueWith(LogErrors));
         ksp2InstallService.TryLoadKsp2Install();
-        ksp2InstallService.ApplyActiveInstallBootConfig();
+        if (!NeedsLegacyRecovery(ksp2InstallService.ActiveEntry))
+            ksp2InstallService.ApplyActiveInstallBootConfig();
 
         HomeTab = homeTab;
         CommunityTab = communityTab;
@@ -201,6 +204,19 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task InitializeAsync()
     {
         _log.Info("MainWindow initializing.");
+        // The executable or entire game folder can be missing during a rollback. Use the
+        // configured profiles and offer recovery even if the update and feed services are offline.
+        var interrupted = _ksp2InstallService.Entries.Where(NeedsLegacyRecovery).ToArray();
+        if (interrupted.Length != 0)
+        {
+            await _mainWindowOpened.Task;
+            await HomeTab.RunBlockingOperationAsync(async () =>
+            {
+                foreach (var entry in interrupted)
+                    await OfferLegacyRecoveryAsync(entry);
+                _ksp2InstallService.TryLoadKsp2Install();
+            });
+        }
         // Not awaited: Steam can take seconds to answer and nothing below depends on it.
         _ = SettingsTab.ResumeSteamSessionAsync();
 
@@ -241,13 +257,77 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>Unblocks the startup prompts. Call once the main window is shown.</summary>
     public void OnMainWindowOpened() => _mainWindowOpened.TrySetResult();
 
+    private bool NeedsLegacyRecovery(Ksp2InstallEntry? entry)
+    {
+        if (entry is null || _fullSource is null) return false;
+        try
+        {
+            return _fullSource.HasPendingLegacyUpgrade(entry.Id);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            _log.Error($"Could not check recovery information for {entry.Name}.", failure);
+            return true;
+        }
+    }
+
+    private async Task OfferLegacyRecoveryAsync(Ksp2InstallEntry entry)
+    {
+        string root = _fileSystem.Path.GetDirectoryName(entry.ExePath) ?? entry.ExePath;
+        string location = root;
+        var result = new List<string>();
+        try
+        {
+            await _fullSource!.RecoverLegacyUpgradeAsync(entry.Id, root, async snapshot =>
+            {
+                location = snapshot;
+                var answer = await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Install.LegacyRecovery.Title"],
+                    _localization.Format("Install.LegacyRecovery.Offer", entry.Name, root, snapshot),
+                    ButtonEnum.YesNo, Icon.Question, windowStartupLocation: WindowStartupLocation.CenterOwner);
+                if (answer != ButtonResult.Yes) return false;
+                HomeTab.InstallPhase = new(_localization["Install.LegacyRecovery.Restoring"]);
+                HomeTab.IsProgressVisible = true;
+                HomeTab.IsInstallLogVisible = true;
+                return true;
+            }, message =>
+            {
+                _log.Info(message.English);
+                result.Add(message.Localized);
+            });
+            if (result.Count != 0)
+                await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Install.LegacyRecovery.Result"],
+                    string.Join("\n", result), windowStartupLocation: WindowStartupLocation.CenterOwner);
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException or
+            NotSupportedException or FilesInUseException or ArgumentException)
+        {
+            _log.Error($"Could not recover the installation at {root}.", failure);
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Install.LegacyRecovery.Result"],
+                _localization.Format("Install.LegacyRecovery.Failed", entry.Name, location, failure.Message),
+                ButtonEnum.Ok, Icon.Warning, windowStartupLocation: WindowStartupLocation.CenterOwner);
+        }
+        finally
+        {
+            HomeTab.IsInstallLogVisible = false;
+            HomeTab.IsProgressVisible = false;
+            HomeTab.InstallPhase = null;
+        }
+    }
+
     private void SwitchToNewerStableIfPending()
     {
         if (_launcherConfigService.Config.AutoSwitchedToStable ||
             _ksp2InstallService.ActiveEntry is not { ReleaseChannel: ReleaseChannels.SNAPSHOT } entry ||
-            _ksp2InstallService.Ksp2 is not { Distribution: Distribution.Redux, GameVersion: { } installed } ||
+            NeedsLegacyRecovery(entry) ||
+            _ksp2InstallService.Ksp2 is not { Distribution: Distribution.Redux, GameVersion: { } installed } install ||
             !_releasesFeedService.ReleasesFeed.TryGetValue(ReleaseChannels.STABLE, out var feed) ||
-            feed.GetLatestVersion()?.IsNewerThan(installed) != true)
+            feed.GetLatestVersion() is not { } latest || !latest.IsNewerThan(installed))
+            return;
+
+        // Follow the picker for early builds with a stale embedded version and managed games
+        // that would need an explicit switch back to a legacy patch.
+        var plan = feed.GetFullSourcePlan(latest);
+        if (install.IsInstalledVersion(latest, plan) || install.RequiresExplicitSelection(latest, plan))
             return;
 
         _launcherConfigService.Config.AutoSwitchedToStable = true;
@@ -322,6 +402,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private async Task CheckActiveInstallWarnings()
     {
+        if (NeedsLegacyRecovery(_ksp2InstallService.ActiveEntry)) return;
         var ksp2 = _ksp2InstallService.ClaimActiveInstallForFirstCheckThisSession();
         if (ksp2 is null) return;
 

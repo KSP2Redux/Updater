@@ -20,6 +20,11 @@ public class Ksp2InstallEntry
     public List<string> FullSourceUnownedDirectories { get; set; } = [];
 
     public bool KeepStockBackup { get; set; }
+
+    /// <summary>Gets or sets whether the player explicitly chose a backup policy for this profile.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool StockBackupChoiceMade { get; set; }
+
     public string? StockSourceFolder { get; set; }
 
     // Keep the picker result out of configuration saves until the operation verifies it and succeeds.

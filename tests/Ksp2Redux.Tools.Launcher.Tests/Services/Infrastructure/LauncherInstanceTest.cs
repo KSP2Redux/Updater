@@ -12,7 +12,7 @@ public class LauncherInstanceTest
 
     private Task<int> Run<T>(ReduxCommand<T> command, T settings, Func<Task<int>>? action = null) where T : BaseSettings =>
         command.RunGuardedAsync(settings, new CliOutput(new StringWriter(), isJson: true),
-            () => LauncherInstance.TryReserve(_name), action ?? (() => Task.FromResult(ExitCode.SUCCESS)));
+            () => LauncherInstance.TryReserve(_name), _ => action?.Invoke() ?? Task.FromResult(ExitCode.SUCCESS));
 
     [Test]
     public async Task InstallHoldsTheMarkerAcrossAwaitButAllowsReaders()

@@ -64,6 +64,9 @@ public record FullSourcePreparedTarget(FullSourceReleaseIdentity Identity, Stock
     // The ordinary feed-selected installer owns this prepared stage for a single apply.
     internal bool MayConsumeSource { get; init; }
 
+    // A first install can choose a different policy after the coordinator acquired its profile lease.
+    internal bool? ConfirmedStockBackup { get; init; }
+
     internal PreparedStockArchive? PreparedArchive { get; init; }
     internal (string Path, StockBaselineManifest Stock)? VerifiedBackupSource { get; init; }
 
@@ -114,7 +117,10 @@ public record FullSourceStockPreparation(StockBaselineManifest Stock, string Sou
     StockBaselineManifest CurrentOwned, IReadOnlyList<string> RetainedUnownedFiles,
     IReadOnlyList<string> UnownedDirectories, Guid? InstallationId = null,
     FullSourceReleaseIdentity? Release = null, FeedInfo? AuthorityFeed = null, StockBaselineFile? ExistingArchive = null,
-    StockArchiveSources? RecoverySources = null);
+    StockArchiveSources? RecoverySources = null)
+{
+    internal bool? ConfirmedStockBackup { get; init; }
+}
 
 /// <summary>
 /// The release and storefront authentication boundary used by both launcher interfaces.
@@ -306,6 +312,20 @@ public record FullSourceInstallationStatus(Guid InstallationId, StockBaselineMan
 /// </summary>
 public interface IFullSourceInstallationService
 {
+    /// <summary>Check for an unfinished upgrade of a legacy profile without inspecting game files.</summary>
+    /// <param name="installationId">The configured profile identity.</param>
+    /// <returns>True when the profile still has a recovery record.</returns>
+    bool HasPendingLegacyUpgrade(Guid installationId);
+
+    /// <summary>Resolve the transaction, then offer to restore the previous game if the upgrade did not commit.</summary>
+    /// <param name="installationId">The configured profile identity.</param>
+    /// <param name="expectedInstallRoot">The folder shown to the player.</param>
+    /// <param name="confirm">Ask the player about the saved copy at the supplied path.</param>
+    /// <param name="log">Report the outcome and any retained files.</param>
+    /// <returns>True if a recovery record was resolved. Declining leaves it in place.</returns>
+    Task<bool> RecoverLegacyUpgradeAsync(Guid installationId, string expectedInstallRoot, Func<string, Task<bool>> confirm,
+        Action<LogMessage> log);
+
     /// <summary>
     /// Retire verified disposable transaction payloads under exclusive coordination.
     /// </summary>

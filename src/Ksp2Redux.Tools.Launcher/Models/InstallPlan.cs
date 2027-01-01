@@ -34,8 +34,15 @@ public class InstallPlan
     internal bool RestoreManagedStock { get; set; }
 
     // CacheBytes is separate only when the cache and the game use different volumes.
-    internal readonly record struct OmniConversion(long InstallBytes, long CacheBytes, bool KeepStockBackup);
-    internal Func<OmniConversion, Task<bool>>? ConfirmConversionAsync { get; set; }
+    internal readonly record struct OmniConversion(long WithoutBackupBytes, long WithBackupBytes, long CacheBytes, bool KeepStockBackup)
+    {
+        internal long InstallBytes => KeepStockBackup ? WithBackupBytes : WithoutBackupBytes;
+    }
+
+    // A declined dialog returns null. Choosing to skip the backup is a confirmed install.
+    internal Func<OmniConversion, Task<bool?>>? ConfirmConversionAsync { get; set; }
+    internal Func<long, Task<bool?>>? ConfirmExistingBackupAsync { get; set; }
+    internal bool? ConfirmedStockBackup { get; set; }
 
     internal GameVersion? TargetVersion { get; set; }
 

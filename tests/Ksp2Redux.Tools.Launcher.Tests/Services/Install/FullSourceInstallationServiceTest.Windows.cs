@@ -23,7 +23,10 @@ public partial class FullSourceInstallationServiceTest
     private Fixture NativeFixture(bool legacyGame = false)
     {
         var fs = new RealFileSystem();
-        _temporaryWindowsRoot = fs.Path.Combine(fs.Path.GetTempPath(), $"coordinator-{Guid.NewGuid():N}");
+        string temp = fs.Path.GetTempPath();
+        if (OperatingSystem.IsMacOS() && temp.StartsWith("/var/", StringComparison.Ordinal))
+            temp = "/private" + temp;
+        _temporaryWindowsRoot = fs.Path.Combine(temp, $"coordinator-{Guid.NewGuid():N}");
         return Create(fs, _temporaryWindowsRoot, legacyGame: legacyGame);
     }
 

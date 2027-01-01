@@ -514,17 +514,20 @@ public partial class HomeTabViewModel : ViewModelBase
         }
     }
 
-    private async Task<IDisposable?> AcquireLaunchLeaseAsync(string root, CancellationToken cancellationToken)
+    private async Task<IDisposable?> AcquireLaunchLeaseAsync(Ksp2Install install, CancellationToken cancellationToken)
     {
         bool finished = false;
         try
         {
-            return await Task.Run(() =>
+            var lease = await Task.Run(() =>
             {
                 using var clock = InstallProgressLocalization.CreateClock(line => _log.Info(line.English), Report, _localization);
                 using var scope = clock.Enter();
-                return _installationStateService.AcquireLaunchLease(root, cancellationToken);
+                return _installationStateService.AcquireLaunchLease(install.InstallDir, cancellationToken);
             }, cancellationToken);
+            if (_repairSuggestedExe == install.ExePath)
+                _repairSuggestedExe = null;
+            return lease;
         }
         finally
         {
@@ -552,10 +555,8 @@ public partial class HomeTabViewModel : ViewModelBase
             string root = install.InstallDir;
             if (!_operatingSystemService.IsMacOS())
                 _ksp2InstallService.ApplyActiveInstallBootConfig();
-            using IDisposable? lease = await AcquireLaunchLeaseAsync(root, cancellationToken);
+            using IDisposable? lease = await AcquireLaunchLeaseAsync(install, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if (_repairSuggestedExe == install.ExePath)
-                _repairSuggestedExe = null;
             if (_operatingSystemService.IsMacOS())
             {
                 using var player = _gameProcessService.StartTracked(startInfo)
@@ -576,17 +577,21 @@ public partial class HomeTabViewModel : ViewModelBase
         catch (Exception ex)
         {
             _log.Error(failureLog, ex);
-            string message = failureMessage(ex);
-            if (FullSourceInstallationService.IsManagedFileMismatch(ex))
-            {
-                _repairSuggestedExe = install.ExePath;
-                if (CanRepair(install))
-                    message += $"{_environmentProvider.NewLine}{_environmentProvider.NewLine}{_localization["Home.Repair.FilesChanged"]}";
-            }
-            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"], message,
-                windowStartupLocation: WindowStartupLocation.CenterOwner);
+            await ShowLaunchFailureAsync(install, ex, failureMessage(ex));
             return false;
         }
+    }
+
+    private Task ShowLaunchFailureAsync(Ksp2Install install, Exception failure, string message)
+    {
+        if (FullSourceInstallationService.IsManagedFileMismatch(failure))
+        {
+            _repairSuggestedExe = install.ExePath;
+            if (CanRepair(install))
+                message += $"{_environmentProvider.NewLine}{_environmentProvider.NewLine}{_localization["Home.Repair.FilesChanged"]}";
+        }
+        return _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"], message,
+            windowStartupLocation: WindowStartupLocation.CenterOwner);
     }
 
     private async Task TrackRunningGame(TimeSpan startTimeout, string root, IDisposable? launchLease, Process? nativePlayer = null)
@@ -600,8 +605,8 @@ public partial class HomeTabViewModel : ViewModelBase
             bool started;
             int? earlyExit = null;
             if (nativePlayer is not null)
-                (started, earlyExit) = await GameProcessService.WaitForNativeMacStartAsync(
-                    _gameProcessService, nativePlayer, root, startTimeout, token);
+                (started, earlyExit) = await GameProcessService.WaitForTrackedStartAsync(
+                    _gameProcessService, nativePlayer, root, startTimeout, nativeMac: true, token);
             else
                 started = launchLease is null
                     ? await _gameProcessService.WaitForStartAsync(startTimeout, token)
@@ -708,7 +713,7 @@ public partial class HomeTabViewModel : ViewModelBase
 
             var startInfo = _wineRuntimeService.CreateLaunchInfo(runtime, ksp2.ExePath, ksp2.InstallDir!, launchArguments);
             _ksp2InstallService.ApplyActiveInstallBootConfig();
-            using IDisposable? lease = await AcquireLaunchLeaseAsync(ksp2.InstallDir!, cancellationToken);
+            using IDisposable? lease = await AcquireLaunchLeaseAsync(ksp2, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             _log.Info($"Launching KSP2 through {runtime.DisplayName} ({runtime.WineBinary}).");
             _gameProcessService.Start(startInfo);
@@ -721,12 +726,8 @@ public partial class HomeTabViewModel : ViewModelBase
         {
             _log.Error($"Failed to launch KSP2 through {runtime.DisplayName}.", ex);
             UpdateMainButtonState();
-            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Home.LaunchFailed.Title"],
-                _localization.Format("Home.LaunchFailed.Wine", runtime.DisplayName, ex.UserMessage()),
-                windowStartupLocation: WindowStartupLocation.CenterOwner);
-            return;
+            await ShowLaunchFailureAsync(ksp2, ex, _localization.Format("Home.LaunchFailed.Wine", runtime.DisplayName, ex.UserMessage()));
         }
-
     }
 
     [RelayCommand]
@@ -1287,22 +1288,14 @@ public partial class HomeTabViewModel : ViewModelBase
         }
     }
 
-    private async Task<bool> ConfirmConversionAsync(string version, InstallPlan.OmniConversion estimate, CancellationToken ct)
+    private Task<bool?> ConfirmConversionAsync(InstallPlan.OmniConversion estimate, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        string gameSpace = DiskCapacity.Format(estimate.InstallBytes);
-        string space = estimate.CacheBytes > 0
-            ? _localization.Format("Install.FirstConversion.SeparateCache", gameSpace, DiskCapacity.Format(estimate.CacheBytes))
-            : _localization.Format("Install.FirstConversion.Space", gameSpace);
-        string recovery = estimate.KeepStockBackup
-            ? _localization["Install.FirstConversion.WithBackup"]
-            : _localization["Install.FirstConversion.WithoutBackup"] + "\n\n" +
-              _localization.Format("Install.FirstConversion.EnableBackup", _localization["Settings.StockBackup.Label"]);
-        var answer = await _messageBoxService.ShowMessageBoxAsOwnedAsync(
-            _localization["Install.FirstConversion.Title"],
-            _localization.Format("Install.FirstConversion.Message", version, space, recovery),
-            ButtonEnum.YesNo, Icon.Question, windowStartupLocation: WindowStartupLocation.CenterOwner);
-        return answer == ButtonResult.Yes;
+        string Space(long bytes) => estimate.CacheBytes > 0
+            ? _localization.Format("Install.FirstConversion.SeparateCache", DiskCapacity.Format(bytes), DiskCapacity.Format(estimate.CacheBytes))
+            : _localization.Format("Install.FirstConversion.Space", DiskCapacity.Format(bytes));
+
+        return _messageBoxService.ShowStockBackupChoiceAsOwnedAsync(estimate.KeepStockBackup,
+            Space(estimate.WithoutBackupBytes), Space(estimate.WithBackupBytes), ct);
     }
 
     private async Task RunPlanOnInstall(InstallPlan plan, string installDir)
@@ -1322,9 +1315,25 @@ public partial class HomeTabViewModel : ViewModelBase
         bool finished = false;
         if (plan.IsFullSource || plan.RestoreManagedStock)
             InstallPhase = new("");
-        if (plan.FullSourceVersion is { } version && !plan.IsFullSourceRepair)
-            plan.ConfirmConversionAsync = estimate => Dispatcher.UIThread.InvokeAsync(
-                () => ConfirmConversionAsync(version, estimate, operation.Token));
+        if (plan.IsFullSource)
+            plan.ConfirmExistingBackupAsync = size => Dispatcher.UIThread.InvokeAsync(
+                () => _messageBoxService.ShowExistingStockBackupChoiceAsOwnedAsync(size, operation.Token));
+        if (plan.FullSourceVersion is not null && !plan.IsFullSourceRepair)
+        {
+            // Choosing a stock folder retries this same plan. Only ask again if the profile
+            // or the terms shown in the dialog changed. A later install starts fresh.
+            (InstallPlan.OmniConversion Estimate, bool? Answer)? previous = null;
+            plan.ConfirmConversionAsync = estimate => Dispatcher.UIThread.InvokeAsync(async () =>
+            {
+                if (previous is { } choice && choice.Estimate == estimate &&
+                    sourceProfile is not null && sourceProfile.Id == entryId &&
+                    ReferenceEquals(sourceProfile, _ksp2InstallService.TargetEntry))
+                    return choice.Answer;
+                bool? answer = await ConfirmConversionAsync(estimate, operation.Token);
+                previous = (estimate, answer);
+                return answer;
+            });
+        }
         try
         {
             while (true)
@@ -1353,6 +1362,7 @@ public partial class HomeTabViewModel : ViewModelBase
             if (plan.UpdateRoute is { } route)
                 LastInstallAttempt = (entryId, $"{attempt}, route={route}");
             plan.ConfirmConversionAsync = null;
+            plan.ConfirmExistingBackupAsync = null;
             if (sourceProfile is not null) sourceProfile.PendingStockSourceFolder = null;
             finished = true;
             InstallPhase = null;

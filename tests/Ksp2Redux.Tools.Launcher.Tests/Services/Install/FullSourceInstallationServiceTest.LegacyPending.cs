@@ -487,6 +487,7 @@ public partial class FullSourceInstallationServiceTest
         var state = new InstallationStateService(fixture.Fs, new ZipFileService(fixture.Fs));
         string config = fixture.Fs.Path.Combine(fixture.Storage, "early-update.json");
         fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockBackupChoiceMade = true;
         fixture.Fs.File.WriteAllText(config, JsonSerializer.Serialize(fixture.Configuration.Config));
 
         var interrupted = fixture.Service((step, after) =>

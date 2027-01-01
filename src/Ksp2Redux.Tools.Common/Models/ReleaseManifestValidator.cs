@@ -129,7 +129,7 @@ public static class ReleaseManifestValidator
             throw new InvalidDataException("The release manifest has no patch list.");
 
         var releases = new HashSet<string>(StringComparer.Ordinal);
-        var versions = new HashSet<string>(StringComparer.Ordinal);
+        var omniByVersion = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var patch in manifest.Patches)
         {
             if (patch is null || patch.Requires is null)
@@ -140,7 +140,11 @@ public static class ReleaseManifestValidator
                 throw new InvalidDataException("Hosted Omni descriptors require release manifest schema 4.");
             // Legacy base and delta routes may share a version. A recipe must be unambiguous
             // by version in the picker and by release ID during repair.
-            if (patch.ReleaseId is { } releaseId && (!releases.Add(releaseId) || !versions.Add(patch.Version)))
+            bool omni = patch.ReleaseId is not null;
+            if (string.IsNullOrWhiteSpace(patch.Version))
+                throw new InvalidDataException("A release patch has no version.");
+            if ((patch.ReleaseId is { } releaseId && !releases.Add(releaseId)) ||
+                (!omniByVersion.TryAdd(patch.Version, omni) && (omni || omniByVersion[patch.Version])))
                 throw new InvalidDataException("The release feed repeats an Omni release ID or version.");
             if (manifest.SchemaVersion == 1 && patch.Chunks is not null)
                 throw new InvalidDataException("Chunked patches require release manifest schema 2.");

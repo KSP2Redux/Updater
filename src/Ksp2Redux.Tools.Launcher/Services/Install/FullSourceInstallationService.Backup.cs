@@ -39,7 +39,7 @@ public partial class FullSourceInstallationService
         return "present (size matches, checksum unchecked)";
     }
 
-    private Catalog FinishBackupRemoval(Ksp2InstallEntry entry, Catalog catalog)
+    private Catalog FinishBackupRemoval(Ksp2InstallEntry entry, Catalog catalog, bool? confirmedStockBackup = null)
     {
         if (catalog.BackupToRemove is not { } archived)
             return catalog;
@@ -48,6 +48,14 @@ public partial class FullSourceInstallationService
         if (Exists(archived.Path))
         {
             RequireBackupPin(archived, CancellationToken.None);
+            // A previous launcher may have committed the release with an inferred opt-out.
+            // Reattach its verified ZIP before startup recovery can discard it without consent.
+            if (confirmedStockBackup ?? (entry.KeepStockBackup || !entry.StockBackupChoiceMade))
+            {
+                var retained = catalog with { Archive = archived, BackupOmitted = false, BackupToRemove = null };
+                Write(HeadPath(entry), retained, "catalog-backup-retained", catalog);
+                return retained;
+            }
             _fs.File.Delete(archived.Path);
             StockArchive.FlushLinuxDirectory(_fs, Root(entry));
         }

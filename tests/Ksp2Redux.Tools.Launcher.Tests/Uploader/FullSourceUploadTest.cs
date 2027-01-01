@@ -77,6 +77,39 @@ public class FullSourceUploadTest
         Assert.That(feed.Patches, Is.EqualTo(new[] { release, other }));
     }
 
+    [TestCase("internal")]
+    [TestCase("beta")]
+    public void RetryingAnInlineReleaseWithTheSameHostedDescriptorKeepsTheOriginalDate(string channel)
+    {
+        const string prefix = RELEASES + "recipe-v0.2.9.0.3/";
+        string primary = channel == "beta" ? "https://r2.test/beta/3/" : prefix;
+        var inline = Inline(3, channel, prefix + "release.json");
+        inline = inline with { FullSource = inline.FullSource! with { R2ArtifactUrl = primary + "release.json" } };
+        var original = Feed(channel, 3, inline);
+        var feed = JsonSerializer.Deserialize<ReleaseManifest>(JsonSerializer.Serialize(original))!;
+        var hosted = FullSourceReleaseReference.Create(inline, primary + "descriptor.json", prefix + "descriptor.json").Entry;
+        var retry = Upload(hosted with { ReleasedAt = hosted.ReleasedAt.AddDays(1) }, channel);
+
+        Assert.That(retry.AddTo(feed, 2), Is.Empty);
+        var published = Published(feed);
+        Assert.That(published.Patches, Is.EqualTo(new[] { hosted }));
+        Assert.That(retry.AddTo(published, 2), Is.Empty);
+        Assert.That(published.Patches, Is.EqualTo(new[] { hosted }));
+
+        var changed = inline with { FullSource = inline.FullSource! with { BootConfigSettings = null } };
+        foreach (var conflict in new[]
+        {
+            FullSourceReleaseReference.Create(changed, primary + "descriptor.json", prefix + "descriptor.json").Entry,
+            hosted with { Label = "different" }, hosted with { ChecksumSha256 = new string('9', 64) },
+            hosted with { Omni = hosted.Omni! with { GitHubDescriptorUrl = RELEASES + "another/descriptor.json" } },
+            hosted with { Omni = hosted.Omni! with { R2DescriptorUrl = "https://elsewhere.test/descriptor.json" } }
+        })
+        {
+            Assert.Throws<InvalidDataException>(() => Upload(conflict, channel).AddTo(original, 2));
+            Assert.That(original.Patches.Single(), Is.SameAs(inline));
+        }
+    }
+
     [Test]
     public void InlineDescriptor_MovesToItsOwnReleaseWithoutLosingAnything()
     {

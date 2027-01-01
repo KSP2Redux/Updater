@@ -31,7 +31,7 @@ public interface ICacheRestore : IDisposable
 public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFileService,
     IInstallationStateService installationStateService) : ICacheService
 {
-    private const string UNINSTALL_TEMP = "UninstallTemp";
+    internal const string UNINSTALL_TEMP = "UninstallTemp";
     private const string CONFIG = "Redux/Config";
     private const string BUNDLE_CONVERSION = "Redux/BundleConversion";
     internal const string CORE_CONFIG = "Redux/config.json";

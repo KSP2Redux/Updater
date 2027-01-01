@@ -7,7 +7,14 @@
 * Offers one mirror switch per refresh and avoids guessing the installed release channel while offline.
 * Shows the preview number and source revision in Settings, About, the startup log and copied diagnostics.
 * Checks that the original game can be restored before downloading a Stable or Snapshot patch to replace an Omni build.
-* Asks before the first switch to Omni. The prompt explains the backup choice, how to switch back and how much space you need on each drive.
+* Lets you choose whether to keep a backup of the original game files before installation. The free space estimate updates as you choose. The launcher remembers your choice for that profile after a successful install.
+* Asks before removing an existing original game backup if you never chose a preference. Unattended updates keep it until you decide.
+* Leaves pending recovery work and saved settings untouched when you check an installation with the CLI.
+* Offers to restore your previous installation on restart if an upgrade from an older build was interrupted.
+* Cleans up the temporary working copy immediately when preparation stops or fails, including on Linux and macOS.
+* Lets you reopen the launcher after startup while a script using `launch --wait` waits for a directly launched game to exit.
+* Keeps Snapshot selected when switching to Stable would install the same or an older early build.
+* Offers Repair after a failed game file check when launching with Wine. Retries brief interruptions while checking whether KSP2 is running on macOS.
 * Includes the install type, backup status and availability of the original game folder in copied diagnostics. Reports the current selection and the last update attempt separately.
 * Explains whether the launcher is applying a direct Omni update, combining several updates or rebuilding from original files.
 * Shows progress within large files while rebuilding and verifying the game, and counts files while preparing a rollback.

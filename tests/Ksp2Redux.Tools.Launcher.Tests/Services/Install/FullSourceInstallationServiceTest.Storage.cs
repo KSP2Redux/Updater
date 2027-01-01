@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using System.Text.Json;
+using Ksp2Redux.Tools.Cli.Commands;
 using Ksp2Redux.Tools.Common.Restoration;
 using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Common.Transactions;
 using Ksp2Redux.Tools.Launcher.Models;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
@@ -33,11 +36,12 @@ public partial class FullSourceInstallationServiceTest
         return fixture;
     }
 
-    private static async Task<Fixture> InterruptBackupRemoval()
+    private static async Task<Fixture> InterruptBackupRemoval(Fixture? existing = null)
     {
-        Fixture fixture = Create();
+        Fixture fixture = existing ?? Create();
         await Apply(fixture);
         fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockBackupChoiceMade = true;
         var service = fixture.Service((name, after) =>
         {
             if (name == "catalog-ownership:publish" && after)
@@ -46,6 +50,140 @@ public partial class FullSourceInstallationServiceTest
         await Assert.ThrowsAsync<IOException>(() => Apply(fixture, service, fixture.Target3, initial: false));
         Assert.That(Decode(fixture.Fs.File.ReadAllBytes(fixture.Head))["BackupToRemove"], Is.Not.Null);
         return fixture;
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task WithoutAnExplicitChoiceAnUnattendedInstallKeepsItsExistingBackup(bool repair)
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        byte[] archive = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+        fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockBackupChoiceMade = false;
+
+        await Apply(fixture, target: repair ? fixture.Target2 : fixture.Target3, initial: false, repair: repair);
+
+        Preserved(fixture, archive);
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
+        Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)!.ArchiveFailure, Is.Null);
+        Assert.That(Decode(fixture.Fs.File.ReadAllBytes(fixture.Head))["Archive"], Is.Not.Null);
+    }
+
+    [Test]
+    public async Task ExistingBackupChoice_InterruptedOptOutMustBeConfirmedAgainAfterRollback()
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        byte[] archive = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+        fixture.Entry.KeepStockBackup = false;
+        int requests = 0;
+        Task Update(FullSourceInstallationService service) => service.ApplyWithMessagesAsync(fixture.Entry.Id,
+            fixture.Target3, null, false, _ => { }, CancellationToken.None, fixture.Install, confirmExistingBackup: size =>
+            {
+                requests++;
+                Assert.That(size, Is.EqualTo(archive.LongLength));
+                return Task.FromResult<bool?>(false);
+            });
+
+        await Assert.ThrowsAsync<IOException>(() => Update(fixture.Service((name, after) =>
+        {
+            if (name == "operation-ready:publish" && after)
+                throw new IOException("Interrupted before changing the installed game.");
+        })));
+        Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)!.Release, Is.EqualTo(fixture.Target2.Identity));
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
+        Preserved(fixture, archive);
+        await Update(fixture.Service());
+        Assert.That(requests, Is.EqualTo(2));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.True);
+    }
+
+    [Test]
+    public async Task AnOlderPendingRemovalDoesNotDiscardAnUnconfirmedBackupAtStartup()
+    {
+        var fixture = await InterruptBackupRemoval();
+        var archive = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+        fixture.Entry.StockBackupChoiceMade = false;
+        fixture.Service().EnsureReady(fixture.Install);
+        var head = Decode(fixture.Fs.File.ReadAllBytes(fixture.Head));
+        Assert.That(head["BackupToRemove"], Is.Null);
+        Assert.That(head["Archive"], Is.Not.Null);
+        Preserved(fixture, archive);
+        var restarted = fixture.Service();
+        Assert.That(restarted.Reconcile(fixture.Entry.Id)!.Release, Is.EqualTo(fixture.Target3.Identity));
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
+    }
+
+    [Test]
+    public async Task CurrentAndShowReadBothProfilesWithoutFinishingAnInterruptedBackupRemoval()
+    {
+        if (OperatingSystem.IsMacOS() && !StockArchive.IsNativeUnixHost)
+            Assert.Ignore("The host cannot read native installation catalogs.");
+        var fixture = NativeFixture() with { Os = new OperatingSystemService() };
+        var fs = fixture.Fs;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(At(fs, fixture.Install, RETAINED), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var stock = FullSourceInstallationService.ObserveLinuxStockPermissions(fs,
+                new InstallTransactionEngine(fs, fixture.Space.GetAvailableFreeSpace), fixture.Stock.Stock, fixture.Stock.SourceRoot, CancellationToken.None);
+            fixture = fixture with { Stock = fixture.Stock with { Stock = stock, CurrentOwned = stock } };
+            fixture.Preparation.Setup(s => s.VerifyStockAsync(fixture.Stock, It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        }
+        await InterruptBackupRemoval(fixture);
+        var config = fixture.Configuration.Config;
+        string game = fs.Path.Combine(fixture.Root, "selected");
+        var selected = new Ksp2InstallEntry { Name = "Selected", ExePath = At(fs, game, Ksp2Install.KSP2_EXE_NAME) };
+        Put(fs, game, Ksp2Install.KSP2_EXE_NAME, "selected game");
+        string managed = At(fs, game, "KSP2_x64_Data/Managed");
+        fs.Directory.CreateDirectory(managed);
+        using (var module = TestHelpers.GenerateMockVersionID(("VERSION_TEXT", "0.2.2.0.32914"), ("DEBUG_INFO", "BUILD_INFO")).module)
+            module.Write(At(fs, managed, "Assembly-CSharp.dll"));
+        config.Ksp2Installs.Add(selected);
+        config.ActiveKsp2InstallId = selected.Id;
+        config.MaxConcurrentChunkDownloads = 0;
+        string configPath = At(fs, fixture.Storage, "redux-launcher-config.json");
+        byte[] original = JsonSerializer.SerializeToUtf8Bytes(config);
+        fs.File.WriteAllBytes(configPath, original);
+        byte[] head = fs.File.ReadAllBytes(fixture.Head);
+        byte[] archive = fs.File.ReadAllBytes(fixture.Archive);
+
+        // The project reference copies the CLI assembly alongside the test host's framework.
+        string tests = typeof(FullSourceInstallationServiceTest).Assembly.Location;
+        foreach (var (command, selector, entry, version) in new[]
+        {
+            ("current", "--install", selected, "0.2.2.0.32914"),
+            ("current", "--install", fixture.Entry, fixture.Target3.Identity.Version),
+            ("installs", "show", fixture.Entry, fixture.Target3.Identity.Version)
+        })
+        {
+            var start = new ProcessStartInfo("dotnet")
+            {
+                ArgumentList =
+                {
+                    "exec", "--runtimeconfig", fs.Path.ChangeExtension(tests, ".runtimeconfig.json"),
+                    "--depsfile", fs.Path.ChangeExtension(tests, ".deps.json"), typeof(CurrentCommand).Assembly.Location,
+                    command, selector, entry.Name, "--json", "--no-update-check"
+                },
+                Environment = { ["KSP2REDUX_LAUNCHER_STORAGE"] = fixture.Storage },
+                WorkingDirectory = fixture.Root, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
+            };
+            using var process = Process.Start(start)!;
+            var output = process.StandardOutput.ReadToEndAsync();
+            var errors = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            string result = await output;
+            Assert.That(process.ExitCode, Is.Zero, result + await errors);
+            Assert.That(JsonNode.Parse(result)!["version"]!.GetValue<string>(), Is.EqualTo(version));
+            Assert.That(fs.File.Exists(fixture.Archive), Is.True);
+            Assert.That(fs.File.ReadAllBytes(fixture.Archive), Is.EqualTo(archive));
+            Assert.That(fs.File.ReadAllBytes(fixture.Head), Is.EqualTo(head));
+            Assert.That(fs.File.ReadAllBytes(configPath), Is.EqualTo(original));
+        }
+
+        fixture.Service().EnsureReady(fixture.Install);
+        Assert.That(fs.File.Exists(fixture.Archive), Is.False);
     }
 
     /// <summary>Recovery finishes the opted-out backup before cleanup pins the published generation.</summary>

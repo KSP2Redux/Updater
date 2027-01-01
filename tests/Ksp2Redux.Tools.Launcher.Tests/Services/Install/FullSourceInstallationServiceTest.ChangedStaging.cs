@@ -180,6 +180,7 @@ public partial class FullSourceInstallationServiceTest
         var fixture = Create();
         await Apply(fixture);
         fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockBackupChoiceMade = true;
         var interrupted = fixture.Service((step, after) =>
         {
             if (step == "operation-ready:publish" && after)
@@ -205,6 +206,7 @@ public partial class FullSourceInstallationServiceTest
         await Apply(fixture);
         Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.True);
         fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockBackupChoiceMade = true;
         await Apply(fixture, target: fixture.Target3, initial: false);
         Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
         Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)!.ArchiveFailure, Is.Null);

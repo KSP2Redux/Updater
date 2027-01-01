@@ -49,6 +49,14 @@ public sealed class CliMessageBoxService : IMessageBoxService
     public Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync(string? folderOnlyMessage = null) => Task.FromResult(ButtonResult.Cancel);
 
     /// <inheritdoc />
+    public Task<bool?> ShowStockBackupChoiceAsOwnedAsync(bool keep, string withoutBackup, string withBackup, CancellationToken ct) =>
+        Task.FromResult<bool?>(null);
+
+    /// <inheritdoc />
+    public Task<bool?> ShowExistingStockBackupChoiceAsOwnedAsync(long bytes, CancellationToken ct) =>
+        Task.FromResult<bool?>(null);
+
+    /// <inheritdoc />
     // Snackbars only confirm launcher actions the CLI never runs, and every CLI command reports its own
     // result, so there is nothing to add here.
     public void ShowSnackbar(string message)

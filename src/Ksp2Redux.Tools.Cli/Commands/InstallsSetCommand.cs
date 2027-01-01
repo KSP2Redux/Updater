@@ -113,7 +113,11 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
             entry.SteamAppId = steamAppId;
         }
 
-        if (keepStockBackup is { } keep) entry.KeepStockBackup = keep;
+        if (keepStockBackup is { } keep)
+        {
+            entry.KeepStockBackup = keep;
+            entry.StockBackupChoiceMade = true;
+        }
         if (stockSource is not null) entry.StockSourceFolder = stockSource;
         service.NotifyInstallChanged(entry.Id);
 
@@ -121,7 +125,7 @@ public sealed class InstallsSetCommand : ReduxCommand<InstallsSetSettings>
                 e.Id == entry.Id
                 && (exePath is null || e.ExePath == exePath)
                 && (graphicsJobs is null || e.DisableGraphicsJobs == !graphicsJobs)
-                && (keepStockBackup is null || e.KeepStockBackup == keepStockBackup)
+                && (keepStockBackup is null || (e.StockBackupChoiceMade && e.KeepStockBackup == keepStockBackup))
                 && (stockSource is null || e.StockSourceFolder == stockSource)
                 && (arguments is null || e.LaunchArguments == arguments)
                 && (steamLaunch is null || e.LaunchThroughSteam == steamLaunch)

@@ -150,7 +150,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         {
             if (fullSource is FullSourceInstallationService service)
                 return service.ApplyWithMessagesAsync(id, target, stock, installPlan.IsFullSourceRepair, log, ct, install,
-                    () => BackUpSaves(install, log, ct));
+                    () => BackUpSaves(install, log, ct), installPlan.ConfirmExistingBackupAsync);
             BackUpSaves(install, log, ct);
             return fullSource!.ApplyAsync(id, target, stock, installPlan.IsFullSourceRepair, patchLog, ct, install);
         }
@@ -258,7 +258,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 return;
             }
             Func<StockBaselineManifest, ManagedInstallBudget>? preflightUpdate = hasCatalog && fullSource is FullSourceInstallationService managed
-                ? target => managed.PreflightManagedInstall(entry.Id, install, installedRelease, target, installPlan.IsFullSourceRepair, ct)
+                ? target => managed.PreflightManagedInstall(entry.Id, install, installedRelease, target, installPlan.IsFullSourceRepair, ct,
+                    installPlan.ConfirmedStockBackup)
                 : null;
             var (prepared, stock) = preparation is FullSourcePreparationService production
                 ? await production.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log, preflight,

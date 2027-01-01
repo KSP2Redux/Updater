@@ -14,6 +14,51 @@ namespace Ksp2Redux.Tools.Launcher.Tests.Services;
 
 public class GameProcessServiceTest
 {
+    [Test]
+    public async Task StartupDeadlineIncludesAStalledProcessCheck()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new GameProcessService(Mock.Of<IOperatingSystemService>(os => os.IsMacOS()),
+            Mock.Of<IWineRuntimeService>(), Mock.Of<ILogService>(), new MockFileSystem())
+        {
+            FindMacPlayers = () =>
+            {
+                release.Task.GetAwaiter().GetResult();
+                return [(123, true)];
+            }
+        };
+        try
+        {
+            var started = service.WaitForStartAsync("/game", TimeSpan.FromMilliseconds(150), CancellationToken.None);
+            Assert.That(await started.WaitAsync(TimeSpan.FromSeconds(5)), Is.False);
+        }
+        finally
+        {
+            release.SetResult();
+        }
+    }
+
+    [Test]
+    public async Task TrackedStartupStopsWaitingForAStalledPollWithoutStoppingThePlayer()
+    {
+        var games = new Mock<IGameProcessService>();
+        var stalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken observation = default;
+        games.Setup(service => service.WaitForStartAsync("/game", It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, TimeSpan _, CancellationToken token) =>
+            {
+                observation = token;
+                return stalled.Task.WaitAsync(token);
+            });
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        var result = await GameProcessService.WaitForTrackedStartAsync(games.Object, player, "/game",
+            TimeSpan.FromMilliseconds(100), nativeMac: false, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(result.Appeared, Is.False);
+        Assert.That(result.ExitCode, Is.Null);
+        Assert.That(observation.IsCancellationRequested, Is.True);
+        Assert.That(player.HasExited, Is.False);
+    }
+
     [Test, Platform("MacOsX")]
     public async Task NativeMacPlayerIsRecognisedByPsAndStoppedWithoutWine()
     {
@@ -53,6 +98,46 @@ public class GameProcessServiceTest
             if (!player.HasExited) player.Kill();
             player.WaitForExit(5000);
         }
+    }
+
+    [Test]
+    public async Task MacGameTrackingRetriesTransientProcessListErrors()
+    {
+        int attempt = 0;
+        var service = new GameProcessService(Mock.Of<IOperatingSystemService>(os => os.IsMacOS()),
+            Mock.Of<IWineRuntimeService>(), Mock.Of<ILogService>(), new MockFileSystem())
+        {
+            FindMacPlayers = () => ++attempt switch
+            {
+                1 or 3 or 5 => throw new IOException("ps failed"),
+                2 or 4 => [(123, true)],
+                _ => []
+            }
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Assert.That(await service.WaitForStartAsync("/game", TimeSpan.FromSeconds(5), timeout.Token), Is.True);
+        Assert.That(await service.WaitForStartAsync(TimeSpan.FromSeconds(5), timeout.Token), Is.True);
+        await service.WaitForExitAsync(timeout.Token);
+        Assert.That(attempt, Is.EqualTo(6));
+    }
+
+    [Test]
+    public async Task FailedMacInspectionCannotSignalExitOrBypassGuards()
+    {
+        int attempts = 0;
+        var service = new GameProcessService(Mock.Of<IOperatingSystemService>(os => os.IsMacOS()),
+            Mock.Of<IWineRuntimeService>(), Mock.Of<ILogService>(), new MockFileSystem())
+        {
+            FindMacPlayers = () => { attempts++; throw new IOException("ps is unavailable"); }
+        };
+        Assert.That(service.IsRunning(), Is.True);
+        Assert.Throws<IOException>(() => service.IsRunning("/game"));
+        Assert.That(attempts, Is.EqualTo(2));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAsync<IOException>(() => service.WaitForExitAsync(timeout.Token));
+        Assert.That(attempts, Is.InRange(4, 6));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        await Assert.CatchAsync<OperationCanceledException>(() => service.WaitForStartAsync(TimeSpan.FromSeconds(10), cancellation.Token));
     }
 
     [Test]

@@ -2,6 +2,7 @@ using Ksp2Redux.Tools.BundleConversion.Bundles;
 using System.Collections.Concurrent;
 using System.IO.Abstractions;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -461,6 +462,80 @@ public partial class InstallTransactionEngine
         if (complete)
             DeleteRetirementDirectories(root, manifest, ct, expectedMount: mount);
         return complete;
+    }
+
+    // Directory.CreateDirectory succeeds even for an existing folder. Ownership of a new scratch
+    // directory must come from exclusive creation, never from its name or an earlier absence check.
+    internal void CreateWorkingDirectory(string path)
+    {
+        ValidateControlledPath(path);
+        if (IsNativeWindows)
+        {
+            if (!CreateWindowsDirectory($@"\\?\{path}", IntPtr.Zero))
+                throw new IOException($"Could not create a new working directory at '{path}'.",
+                    new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
+        }
+        else if (IsNativeLinux)
+        {
+            if (CreateUnixDirectory(path, 0x1ff) != 0)
+                throw new IOException($"Could not create a new working directory at '{path}'.",
+                    new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
+        }
+        else
+        {
+            RequireAbsent(path);
+            _fileSystem.Directory.CreateDirectory(path);
+        }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateDirectoryW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static safe extern bool CreateWindowsDirectory(string path, IntPtr security);
+
+    [DllImport("libc", EntryPoint = "mkdir", SetLastError = true)]
+    private static safe extern int CreateUnixDirectory(string path, int mode);
+
+    // Only for a freshly created or exclusively restored tree, while the caller still owns its
+    // preparation lease. Bind cleanup to this directory object, including across a failed rename.
+    internal Action<StockBaselineManifest> BindWorkingCopyCleanup(string root)
+    {
+        ulong? mount = RetirementMount(root);
+        RequireDirectory(root, mount);
+        var identity = WorkingDirectoryIdentity(root);
+        return layout =>
+        {
+            if (!Exists(root)) return;
+            RequireDirectory(root, mount);
+            if (identity is null || WorkingDirectoryIdentity(root) != identity)
+                throw new InvalidDataException("The working directory was replaced. Its contents were preserved.");
+            // Check names, links and mount boundaries only. A cancelled patch can legitimately
+            // contain partial files, so never read or hash their contents for this cleanup.
+            var observed = ObserveRetirementTree(root, layout, true, CancellationToken.None, expectedMount: mount);
+            var listings = new StablePathListings();
+            foreach (var file in observed)
+            {
+                string path = At(root, file.Path);
+                Safe(path, listings, expectedMount: mount);
+                _fileSystem.File.Delete(path);
+            }
+            DeleteRetirementDirectories(root, layout, CancellationToken.None, expectedMount: mount);
+        };
+    }
+
+    private (ulong Mount, ulong Inode, WindowsFileIdentity Windows)? WorkingDirectoryIdentity(string path)
+    {
+        if (IsNativeLinux)
+        {
+            var status = StockArchive.LinuxIdentity(path);
+            return (status.Mount, status.Inode, default);
+        }
+        if (!IsNativeWindows)
+            return (0, (ulong)_fileSystem.Directory.GetCreationTimeUtc(path).Ticks, default);
+        using var handle = OpenPath($@"\\?\{path}", 0, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        // Lack of file IDs on this volume disables fast cleanup, not the installation.
+        if (handle.IsInvalid || !WindowsFileIdentity.TryGet(handle, out var identity))
+            return null;
+        return (0, 0, identity);
     }
 
     /// <summary>Discard a disposable source tree that the caller has independently identified and locked.</summary>

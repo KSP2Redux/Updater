@@ -12,6 +12,9 @@ public interface ILauncherConfigService
     /// </summary>
     LauncherConfig Config { get; }
 
+    /// <summary>Inspect profiles without persisting migrations or running installation recovery.</summary>
+    bool IsReadOnly { get; }
+
     /// <summary>
     /// Occurs after configuration persistence.
     /// </summary>

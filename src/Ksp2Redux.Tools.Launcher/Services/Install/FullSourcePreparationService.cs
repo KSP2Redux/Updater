@@ -51,6 +51,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         // Every Omni release the same feed lists in this channel.
         internal IReadOnlyList<AuthorityRelease> Listed { get; init; } = [];
         internal RecipeArtifact? LegacyRecipe { get; init; }
+        internal bool? ConfirmedStockBackup { get; init; }
         internal InstallTransactionEngine.ReadPins? VerifiedInputs { get; init; }
         internal long? StockScanStarted { get; init; }
         internal bool ApplyImmediately { get; init; }
@@ -225,11 +226,13 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             bool cached = prepatch is not null && await CanReusePrepatchAsync(prepatch,
                 ReleaseRecipePipeline.GetRecipeInputContract(recipe.Manifest, prepatch), log, ct);
             var space = EstimateConversionSpace(installationId, descriptor, prepatch, ct, recipe.Manifest, restoreGrowth,
-                legacyZipBytes, rollbackBytes, cached);
+                legacyZipBytes, rollbackBytes, cached, offerChoice: plan.ConfirmConversionAsync is not null && !Entry(installationId).StockBackupChoiceMade);
+            await ConfirmConversionAsync(plan, installationId, descriptor, log, ct, space);
+            if (plan.ConfirmedStockBackup is { } keep)
+                space = space with { KeepStockBackup = keep };
             if (space.CacheBytes > 0)
                 DiskSpaceService.Check(_space, At(CacheRoot(), "stages"), space.CacheBytes, "Install.Disk.Download", log);
             DiskSpaceService.Check(_space, InstallRoot(Entry(installationId)), space.InstallBytes, "Install.Disk.Install", log);
-            await ConfirmConversionAsync(plan, installationId, descriptor, log, ct, space);
             return recipe;
         }
         finally
@@ -242,16 +245,25 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         Action<LogMessage>? log, CancellationToken ct, InstallPlan.OmniConversion? legacySpace = null)
     {
         ct.ThrowIfCancellationRequested();
-        bool keepBackup = Entry(id).KeepStockBackup;
+        var entry = Entry(id);
+        plan.ConfirmedStockBackup = null;
+        if (!entry.StockBackupChoiceMade && plan.ConfirmConversionAsync is { } confirm)
+        {
+            // Ask before the long stock scan or legacy uninstall. The choice belongs to this
+            // operation until the release commits, even if another setting is saved meanwhile.
+            string path = entry.ExePath;
+            var estimate = legacySpace ?? EstimateConversionSpace(id, descriptor,
+                ReleaseManifestValidator.GetPrepatchBaseline(descriptor), ct, offerChoice: true);
+            bool? keep = await confirm(estimate);
+            ct.ThrowIfCancellationRequested();
+            var current = _configuration.Config.Ksp2Installs.SingleOrDefault(profile => profile.Id == id);
+            if (keep is null || !ReferenceEquals(entry, current) || entry.ExePath != path ||
+                entry.KeepStockBackup != estimate.KeepStockBackup || entry.StockBackupChoiceMade)
+                throw new OperationCanceledException(ct);
+            plan.ConfirmedStockBackup = keep;
+        }
+        bool keepBackup = plan.ConfirmedStockBackup ?? entry.KeepStockBackup;
         log?.Invoke(Loc.Message(keepBackup ? "Install.FirstConversion.WithBackup" : "Install.FirstConversion.WithoutBackup"));
-        if (plan.ConfirmConversionAsync is not { } confirm)
-            return;
-        // On fresh stock, ask before a potentially long scan or any private patching.
-        // The exact transaction and cache growth are checked once the storefront is verified.
-        var estimate = legacySpace ?? EstimateConversionSpace(id, descriptor, ReleaseManifestValidator.GetPrepatchBaseline(descriptor), ct);
-        if (!await confirm(estimate) || Entry(id).KeepStockBackup != estimate.KeepStockBackup)
-            throw new OperationCanceledException(ct);
-        ct.ThrowIfCancellationRequested();
     }
 
     private async Task<(FullSourcePreparedTarget Target, FullSourceStockPreparation? Stock)> FetchSelectedPlanCoreAsync(
@@ -265,8 +277,14 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         AuthorityRelease release = await ResolveSelectedPlanAsync(plan, ct);
         // A rolled-back first conversion can leave a catalog with stock files
         // and no published release. The player still needs the backup choice.
-        if (legacyRecipe is null && installedRelease is null && !plan.IsFullSourceRepair)
-            await ConfirmConversionAsync(plan, installationId, release.Descriptor, reportPreparation, ct);
+        if (legacyRecipe is null)
+        {
+            plan.ConfirmedStockBackup = null;
+            if (installedRelease is null && !plan.IsFullSourceRepair)
+                await ConfirmConversionAsync(plan, installationId, release.Descriptor, reportPreparation, ct);
+        }
+        if (plan.ConfirmedStockBackup is { } keep)
+            release = release with { ConfirmedStockBackup = keep };
         if (!hasCatalog)
         {
             plan.UpdateRoute = FullSourceUpdateRoute.Stock;
@@ -317,6 +335,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             using (RecipePerformance.Measure("install-stock-admission"))
                 stock = await PrepareStockAsync(installationId, [release], ct,
                     ownStage && _paths.IsNativeWindows ? SelectInputs : null);
+            if (release.ConfirmedStockBackup is { } keep)
+                stock = stock with { ConfirmedStockBackup = keep };
             preflight?.Invoke(stock, StockBaselineManifest.FromJson(release.Descriptor.TargetManifest));
             bool recheckStock = applyImmediately && ownStage && _os.IsNativeUnix() && stock.ExistingArchive is null &&
                 stock.SourceRoot == InstallRoot(Entry(installationId)) && SameFiles(stock.Stock, stock.CurrentOwned);
@@ -505,10 +525,11 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                 !NeedsHistoricalBootSource(retention.InstallationId))
                 source = new RecipeSource(prepatch, InstallRoot(Entry(retention.InstallationId)), Projected: true);
             else if (prepatch is not null)
-                source = await PreparePrepatchSourceAsync(descriptor, prepatch, stock.Manifest, retention, stockPreparation, ct,
+                source = await PreparePrepatchSourceAsync(release, prepatch, stock.Manifest, retention, stockPreparation, ct,
                     reportPreparation, installationId, ownStage, budget, source);
             else
-                source ??= await SelectBaselineAsync(descriptor.Baselines, ct, stock.Manifest, retention?.Paths, reportPreparation, installationId);
+                source ??= await SelectBaselineAsync(descriptor.Baselines, ct, stock.Manifest, retention?.Paths, reportPreparation,
+                    installationId, release.ConfirmedStockBackup);
             try
             {
                 return await PrepareArtifactAsync(release, stock, source, markerBytes, downloadProgress, ct,
@@ -652,7 +673,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             recoveryStock is { ExistingArchive: null } && installationId is { } owner && historicalBoot is null &&
             (backup is not null
                 ? requiredPacks.Length > 0 && recoveryStock.RetainedUnownedFiles.Count == 0 && recoveryStock.UnownedDirectories.Count == 0
-                : !buildRecovery && !Entry(owner).KeepStockBackup && requiredPacks.Length > 1);
+                : !buildRecovery && !(recoveryStock.ConfirmedStockBackup ?? Entry(owner).KeepStockBackup) && requiredPacks.Length > 1);
         string?[] downloadedPacks = [];
         string?[]? bootEvidencePacks = null;
         async Task<string?[]> DownloadAsync(CancellationToken token, Action<int, string>? ready = null)
@@ -745,6 +766,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
             }
             return new FullSourcePreparedTarget(Identity(release), target, stage, release.Feed.SnapshotAuthority())
             {
+                ConfirmedStockBackup = release.ConfirmedStockBackup,
                 InstalledBaseline = installed, TargetRetention = retention,
                 BootConfigSettings = bootSettings?.ToFrozenDictionary(StringComparer.Ordinal),
                 HistoricalBootConfig = bootBytes, PreparedArchive = preparedArchive, StageLease = stageLease,
@@ -1080,7 +1102,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         try
         {
             using FileSystemStream lease = await Task.Run(Lease, ct);
-            var prepared = await SelectBaselineAsync([selected], ct, installationId: installationId);
+            var prepared = await SelectBaselineAsync([selected], ct, installationId: installationId,
+                confirmedStockBackup: authority!.ConfirmedStockBackup);
             return new FullSourceStockPreparation(prepared.Contract, prepared.Root, Ownership(prepared.Contract, entry),
                 entry.FullSourceRetainedUnownedFiles.ToArray(), entry.FullSourceUnownedDirectories.ToArray(), entry.Id,
                 Identity(authority!), authority!.Feed.SnapshotAuthority());
@@ -1333,9 +1356,10 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     internal async Task<RecipeSource> SelectBaselineAsync(IReadOnlyList<FullSourceBaselineDefinition> definitions,
         CancellationToken ct, ReleaseRecipeManifest? recipe = null, IReadOnlySet<string>? retainedTargetPaths = null,
-        Action<LogMessage>? reportPreparation = null, Guid? installationId = null)
+        Action<LogMessage>? reportPreparation = null, Guid? installationId = null, bool? confirmedStockBackup = null)
     {
-        RecipeSource source = await SelectVerifiedBaselineAsync(definitions, ct, recipe, retainedTargetPaths, reportPreparation, installationId);
+        RecipeSource source = await SelectVerifiedBaselineAsync(definitions, ct, recipe, retainedTargetPaths, reportPreparation,
+            installationId, confirmedStockBackup: confirmedStockBackup);
         // A complete cached tree proves the contract, so the tree an earlier build kept for it is no longer needed.
         if (!source.Projected && source.Root == BaselineRoot(source.Contract))
             PruneSupersededBaselines(source.Contract);
@@ -1348,7 +1372,8 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
 
     private async Task<RecipeSource> SelectVerifiedBaselineAsync(IReadOnlyList<FullSourceBaselineDefinition> definitions,
         CancellationToken ct, ReleaseRecipeManifest? recipe, IReadOnlySet<string>? retainedTargetPaths,
-        Action<LogMessage>? reportPreparation, Guid? installationId, IReadOnlySet<string>? prepatchInputs = null)
+        Action<LogMessage>? reportPreparation, Guid? installationId, IReadOnlySet<string>? prepatchInputs = null,
+        bool? confirmedStockBackup = null)
     {
         var profile = installationId is { } id ? Entry(id) : null;
         InvalidDataException? archiveCoverageFailure = null;
@@ -1512,7 +1537,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
                     return new RecipeSource(stock, root);
             }
         }
-        if (profile is { KeepStockBackup: false } || profile?.SelectedStockSourceFolder is not null)
+        if (profile is not null && (!(confirmedStockBackup ?? profile.KeepStockBackup) || profile.SelectedStockSourceFolder is not null))
             throw MissingStockSource(profile.Id, definitions);
         if (archiveCoverageFailure is not null)
             ExceptionDispatchInfo.Capture(archiveCoverageFailure).Throw();

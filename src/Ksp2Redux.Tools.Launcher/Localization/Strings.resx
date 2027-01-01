@@ -1781,6 +1781,34 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>Saving the current installation for rollback...</value>
     <comment>Progress message while saving a rollback copy of the previous game installation.</comment>
   </data>
+  <data name="Install.LegacySnapshotVerified" xml:space="preserve">
+    <value>Verified the temporary rollback copy at {0}.</value>
+    <comment>{0} is the path to the verified copy before the previous installation is removed.</comment>
+  </data>
+  <data name="Install.LegacyRecovery.Pending" xml:space="preserve">
+    <value>A previous upgrade stopped before it finished. Restart the launcher to restore the previous installation before launching or changing this game folder.</value>
+    <comment>Explains why an interrupted legacy upgrade blocks changes to this profile.</comment>
+  </data>
+  <data name="Install.LegacyRecovery.Title" xml:space="preserve">
+    <value>Restore your previous installation?</value>
+    <comment>Title of the restart prompt for an interrupted upgrade.</comment>
+  </data>
+  <data name="Install.LegacyRecovery.Offer" xml:space="preserve">
+    <value>The upgrade of “{0}” was interrupted. Restore the previous installation in this game folder?&#xA;{1}&#xA;&#xA;The launcher will check the recovery copy before restoring it and keep the interrupted files in a separate folder. If you choose No, the launcher will ask again next time.&#xA;&#xA;Recovery copy&#xA;{2}</value>
+    <comment>{0} is the profile name, {1} its folder and {2} the verified recovery copy. Yes restores the old installation, No defers.</comment>
+  </data>
+  <data name="Install.LegacyRecovery.Restoring" xml:space="preserve">
+    <value>Checking and restoring your previous installation…</value>
+    <comment>Progress caption while verifying the saved installation and restoring its game folder.</comment>
+  </data>
+  <data name="Install.LegacyRecovery.Result" xml:space="preserve">
+    <value>Game recovery</value>
+    <comment>Title for the outcome of a restart recovery.</comment>
+  </data>
+  <data name="Install.LegacyRecovery.Failed" xml:space="preserve">
+    <value>Couldn’t finish recovery for “{0}”. Leave the recovery files in place. Close KSP2 and restart the launcher to try again.&#xA;&#xA;{1}&#xA;&#xA;{2}</value>
+    <comment>{0} is the profile name, {1} the recovery location and {2} the cause.</comment>
+  </data>
   <data name="Install.LegacyRestored" xml:space="preserve">
     <value>Restored your previous Redux installation.</value>
     <comment>Shown after a failed upgrade restores the previous Redux version.</comment>
@@ -2282,19 +2310,61 @@ They may be lost if you close the launcher. Check that {1} is writable and try a
     <value>KSP2 started while the launcher was checking the game files. Close the game and retry. Your installation and recovery files were preserved.</value>
     <comment>Installation is stopped because the game started during the check for open files.</comment>
   </data>
-  <data name="Install.FirstConversion.Title" xml:space="preserve">
-    <value>Switch this installation to Omni?</value>
-    <comment>First switch to an Omni build in this game folder.</comment>
+  <data name="Install.StockBackup.ExistingTitle" xml:space="preserve">
+    <value>Keep your existing game backup?</value>
+    <comment>Question shown once before removing an existing archive when there is no explicit preference.</comment>
   </data>
-  <data name="Install.FirstConversion.Message" xml:space="preserve">
-    <value>Omni will rebuild this copy of KSP2 for {0}.
-
-{1}
-
-{2}
-
-Back up your saves separately. Continue?</value>
-    <comment>{0} is the release, {1} the free space estimate, and {2} how to restore the original game.</comment>
+  <data name="Install.StockBackup.ExistingMessage" xml:space="preserve">
+    <value>This game folder already has a backup of the original KSP2 files. The launcher will remember your choice for future updates and repairs. You can change it in Settings.</value>
+    <comment>Explains the scope of the existing backup choice.</comment>
+  </data>
+  <data name="Install.StockBackup.Remove" xml:space="preserve">
+    <value>Remove the backup</value>
+    <comment>Explicit opt-out for a verified backup already in this game folder.</comment>
+  </data>
+  <data name="Install.StockBackup.RemoveDescription" xml:space="preserve">
+    <value>To restore the original game later, you’ll need a clean copy of KSP2 from the same store.</value>
+    <comment>Consequence of removing an existing stock archive.</comment>
+  </data>
+  <data name="Install.StockBackup.FreeSpace" xml:space="preserve">
+    <value>Frees {0} only after the installation succeeds.</value>
+    <comment>{0} is the formatted size of the archive the player chose to remove.</comment>
+  </data>
+  <data name="Install.StockBackup.UsedSpace" xml:space="preserve">
+    <value>Your backup will keep using {0} of disk space.</value>
+    <comment>{0} is the formatted size of the archive the player chose to keep.</comment>
+  </data>
+  <data name="Install.StockBackup.Retained" xml:space="preserve">
+    <value>Kept your existing game backup because there is no saved backup choice. You can set a preference in the launcher or with the CLI.</value>
+    <comment>Unattended update or repair that retained an older backup.</comment>
+  </data>
+  <data name="Install.StockBackup.Title" xml:space="preserve">
+    <value>Keep a backup of the original game files?</value>
+    <comment>First installation with optional stock backups. This choice is saved for the selected game folder.</comment>
+  </data>
+  <data name="Install.StockBackup.Message" xml:space="preserve">
+    <value>Choose how to restore KSP2 or switch back to an older version of Redux. You can change this later in Settings.</value>
+    <comment>Explains why the launcher is asking about the original game files before installation.</comment>
+  </data>
+  <data name="Install.StockBackup.Skip" xml:space="preserve">
+    <value>Skip the backup</value>
+    <comment>Radio button. Install without keeping a local copy of the original KSP2 files.</comment>
+  </data>
+  <data name="Install.StockBackup.SkipDescription" xml:space="preserve">
+    <value>Use less disk space. Some repairs and downgrades may need a clean copy of KSP2 from the same store.</value>
+    <comment>Explains the trade-off for skipping the backup. The store is the one where the player got KSP2.</comment>
+  </data>
+  <data name="Install.StockBackup.Keep" xml:space="preserve">
+    <value>Keep a backup</value>
+    <comment>Radio button. Keep the original KSP2 game files in a local archive.</comment>
+  </data>
+  <data name="Install.StockBackup.KeepDescription" xml:space="preserve">
+    <value>Store a copy in this game folder so you can restore KSP2 offline.</value>
+    <comment>Explains where the launcher stores the backup and what the player can use it for.</comment>
+  </data>
+  <data name="Common.Continue" xml:space="preserve">
+    <value>Continue</value>
+    <comment>Button that confirms the selected option and proceeds with installation.</comment>
   </data>
   <data name="Install.FirstConversion.Space" xml:space="preserve">
     <value>Estimated free space needed on the game drive is {0}.</value>
@@ -2311,10 +2381,6 @@ Back up your saves separately. Continue?</value>
   <data name="Install.FirstConversion.WithoutBackup" xml:space="preserve">
     <value>The launcher won't keep a backup in this game folder. To restore KSP2 or return to an older Stable or Snapshot build, you'll need a clean copy of KSP2 from the same store.</value>
     <comment>Shown before the first Omni installation if the profile will not keep a stock backup.</comment>
-  </data>
-  <data name="Install.FirstConversion.EnableBackup" xml:space="preserve">
-    <value>To keep a backup, choose No and enable “{0}” in Settings.</value>
-    <comment>{0} is the stock backup option in Settings.</comment>
   </data>
   <data name="Install.FirstConversion.RequiresVerifiedStock" xml:space="preserve">
     <value>Initial full-source conversion requires independently verified stock and ownership.</value>
