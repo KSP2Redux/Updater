@@ -4,6 +4,7 @@ using Avalonia.Headless.NUnit;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CodeHollow.FeedReader;
+using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.ViewModels;
 using Ksp2Redux.Tools.Launcher.ViewModels.Settings;
@@ -92,6 +93,25 @@ public class UninstallKsp2Test
         Assert.That(settings.SelectedInstall?.Name, Is.EqualTo("Standalone"));
         TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(
             "Uninstall KSP2", It.IsAny<string>(), ButtonEnum.YesNo, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Never);
+    }
+
+    [AvaloniaTest]
+    public async Task UninstallKsp2_LibraryAppearsDuringConfirmation_ShowsFolderAdviceAndKeepsProfile()
+    {
+        var (_, settings) = StartWithStandaloneInstall(ButtonResult.Yes);
+        TestAppBuilder.MessageBoxService.Setup(m => m.ShowMessageBoxAsOwnedAsync(
+                "Uninstall KSP2", It.IsAny<string>(), ButtonEnum.YesNo, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()))
+            .Callback(() => TestAppBuilder.FileSystem.Directory.CreateDirectory($@"{GAME}\steamapps\common\Other Game"))
+            .ReturnsAsync(ButtonResult.Yes);
+
+        await settings.UninstallKsp2Command.ExecuteAsync(null);
+
+        Assert.That(TestAppBuilder.FileSystem.File.Exists(EXE), Is.True);
+        Assert.That(settings.SelectedInstall?.Name, Is.EqualTo("Standalone"));
+        string advice = LocalizationService.Default.Format("Settings.UninstallKsp2.FolderChanged", GAME);
+        TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(
+            It.IsAny<string>(), advice,
+            It.IsAny<ButtonEnum>(), It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Once);
     }
 
     [AvaloniaTest]

@@ -860,8 +860,10 @@ public partial class SettingsTabViewModel : ViewModelBase
         {
             _log.Error($"Failed to delete the KSP2 install at {removal.Folder}.", ex);
             _ksp2InstallService.TryLoadKsp2Install();
-            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Error.Title"],
-                _localization.Format("Settings.UninstallKsp2.Failed", ex.UserMessage()),
+            string message = ex.UserMessage();
+            if (!FullSourceInstallationService.HasRecoveryGuidance(ex))
+                message = _localization.Format("Settings.UninstallKsp2.Failed", message);
+            await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Dialog.Error.Title"], message,
                 windowStartupLocation: WindowStartupLocation.CenterOwner);
             return;
         }

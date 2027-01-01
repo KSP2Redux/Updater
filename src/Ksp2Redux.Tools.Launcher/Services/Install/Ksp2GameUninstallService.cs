@@ -166,6 +166,7 @@ public class Ksp2GameUninstallService(IFileSystem fileSystem, ILogService log,
     {
         if (InspectFolder(folder).Kind != Ksp2GameRemovalKind.DeleteFolder)
             throw LocalizationService.Default.Message("Settings.UninstallKsp2.FolderChanged", folder)
-                .ToException(message => new IOException(message));
+                .ToException(message => new IOException(message)
+                    { Data = { [FullSourceInstallationService.RECOVERY_GUIDANCE] = true } });
     }
 }
