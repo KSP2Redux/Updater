@@ -22,8 +22,7 @@ public interface ILogService
     string? CurrentLogFilePath { get; }
 
     /// <summary>
-    /// The lowest level that will actually be written. Defaults to <see cref="Services.LogLevel.Info"/>;
-    /// lower it to <see cref="Services.LogLevel.Debug"/> for troubleshooting a specific session.
+    /// Gets or sets the file threshold. The console follows it unless a separate threshold was supplied.
     /// </summary>
     LogLevel MinimumLevel { get; set; }
 }
@@ -44,15 +43,19 @@ public sealed class LogService : ILogService, IDisposable
     private bool _disposed;
     private bool _sizeCapReached;
     private readonly int _processId;
+    private readonly LogLevel? _consoleMinimumLevel;
 
     public string? CurrentLogFilePath { get; private set; }
     public LogLevel MinimumLevel { get; set; } = LogLevel.Info;
 
-    public LogService(IFileSystem fileSystem, IEnvironmentProvider environmentProvider, long maxLogFileSizeBytes = DefaultMaxLogFileSizeBytes, string logFilePrefix = LAUNCHER_LOG_PREFIX)
+    public LogService(IFileSystem fileSystem, IEnvironmentProvider environmentProvider,
+        long maxLogFileSizeBytes = DefaultMaxLogFileSizeBytes, string logFilePrefix = LAUNCHER_LOG_PREFIX,
+        LogLevel? consoleMinimumLevel = null)
     {
         _fileSystem = fileSystem;
         _maxLogFileSizeBytes = maxLogFileSizeBytes;
         _logFilePrefix = logFilePrefix;
+        _consoleMinimumLevel = consoleMinimumLevel;
         _processId = environmentProvider.ProcessId;
         try
         {
@@ -91,7 +94,8 @@ public sealed class LogService : ILogService, IDisposable
         {
             _writer?.Write(header.ToString());
         }
-        Console.Write(header.ToString());
+        if ((_consoleMinimumLevel ?? MinimumLevel) <= LogLevel.Info)
+            Console.Write(header.ToString());
     }
 
     private void RotateOldLogs(string logsDir)
@@ -128,7 +132,10 @@ public sealed class LogService : ILogService, IDisposable
 
     private void Write(LogLevel level, string levelName, string message, Exception? exception, string source, string member)
     {
-        if (_disposed || level < MinimumLevel) return;
+        bool writeFile = level >= MinimumLevel;
+        bool writeConsole = level >= (_consoleMinimumLevel ?? MinimumLevel);
+        if (_disposed || (!writeFile && !writeConsole))
+            return;
 
         var sourceName = string.IsNullOrEmpty(source)
             ? ""
@@ -141,7 +148,17 @@ public sealed class LogService : ILogService, IDisposable
             : $"[{DateTime.Now:yyyy-MM-ddTHH:mm:ss.fff}] [pid={_processId}] [{levelName}] [{sourceName}.{member}]";
 
         var line = $"{prefix} {message}";
+        if (writeFile)
+            WriteToFile(line, exception);
+        if (!writeConsole)
+            return;
+        Console.WriteLine(line);
+        if (exception != null)
+            Console.WriteLine(exception.ToString());
+    }
 
+    private void WriteToFile(string line, Exception? exception)
+    {
         lock (_writeLock)
         {
             try
@@ -160,8 +177,6 @@ public sealed class LogService : ILogService, IDisposable
             }
             catch { }
         }
-        Console.WriteLine(line);
-        if (exception != null) Console.WriteLine(exception.ToString());
     }
 
     public void Dispose()

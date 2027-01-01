@@ -162,6 +162,37 @@ public class LogServiceTest
         });
     }
 
+    [TestCase(LogLevel.Info, LogLevel.Warn, true, false)]
+    [TestCase(LogLevel.Warn, LogLevel.Info, false, true)]
+    [NonParallelizable]
+    public void ConsoleAndFileFilterIndependently(LogLevel fileLevel, LogLevel consoleLevel, bool inFile, bool onConsole)
+    {
+        var (fs, env) = BuildEnv();
+        var original = Console.Out;
+        using var console = new StringWriter();
+        string path;
+        try
+        {
+            Console.SetOut(console);
+            using var log = new LogService(fs, env, logFilePrefix: LogService.CLI_LOG_PREFIX,
+                consoleMinimumLevel: consoleLevel) { MinimumLevel = fileLevel };
+            path = log.CurrentLogFilePath!;
+            log.Info("Cleanup details");
+            log.Warn("Unfinished cleanup");
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        string file = fs.File.ReadAllText(path);
+        Assert.That(file.Contains("Cleanup details"), Is.EqualTo(inFile));
+        Assert.That(console.ToString().Contains("Cleanup details"), Is.EqualTo(onConsole));
+        Assert.That(console.ToString().Contains("Launcher Log"), Is.EqualTo(onConsole));
+        Assert.That(file, Does.Contain("Launcher Log").And.Contain("Unfinished cleanup"));
+        Assert.That(console.ToString(), Does.Contain("Unfinished cleanup"));
+    }
+
     [Test]
     public void Debug_MinimumLevelLoweredToDebug_IsWrittenToLogFile()
     {
