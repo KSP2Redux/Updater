@@ -71,6 +71,12 @@ public partial class HomeTabView : UserControl
         await CopyToClipboard(string.Join('\n', lines));
     }
 
+    private async void ReportInstallIssue_OnClick(object? sender, RoutedEventArgs e)
+    {
+        if (Model is { } model)
+            await model.ReportInstallIssueAsync(TopLevel.GetTopLevel(this));
+    }
+
     private async void CopyInstallLog_OnClick(object? sender, RoutedEventArgs e)
     {
         if (_model is null) return;

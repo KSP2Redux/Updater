@@ -207,6 +207,14 @@ https://ksp2redux.org</value>
     <value>Could not copy to the clipboard. Try again.</value>
     <comment>Short message at the bottom of the window when copying the install log or the diagnostic info failed.</comment>
   </data>
+  <data name="Home.InstallLog.Report" xml:space="preserve">
+    <value>Report issue</value>
+    <comment>Button in the install log that opens a new issue on GitHub.</comment>
+  </data>
+  <data name="Home.InstallLog.Report.Tooltip" xml:space="preserve">
+    <value>Open a GitHub issue. Use Settings &gt; Copy Diagnostic Info to include recent logs. Review them before posting.</value>
+    <comment>Tooltip for reporting an installation error. Nothing is uploaded automatically.</comment>
+  </data>
   <data name="Home.InstallLog.Title" xml:space="preserve">
     <value>INSTALL LOG</value>
     <comment>Small heading over the install log on the Home tab, written in capitals like the Settings section headings.</comment>
@@ -1202,7 +1210,7 @@ softwareupdate --install-rosetta --agree-to-license</value>
     <comment>Line in the install log. {0} = the reason.</comment>
   </data>
   <data name="Home.Log.PreparationFailed" xml:space="preserve">
-    <value>Preparation stopped before the release was applied. Check that the drive and original game files are accessible. If files are missing, avoid writing to the drive and save the launcher log elsewhere.</value>
+    <value>Preparation stopped before the release was applied. If unrelated files are missing, stop writing to the drive and save the logs elsewhere. Otherwise, try reinstalling Redux from a clean copy of KSP2. If the problem persists, select Report issue and include recent logs from Settings &gt; Copy Diagnostic Info.</value>
     <comment>Shown when reconstruction fails before applying the release.</comment>
   </data>
   <data name="Home.Log.InvalidState" xml:space="preserve">

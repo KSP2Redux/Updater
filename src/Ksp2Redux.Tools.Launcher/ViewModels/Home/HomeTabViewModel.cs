@@ -137,6 +137,19 @@ public partial class HomeTabViewModel : ViewModelBase
     public partial bool IsInstallLogVisible { get; set; }
 
     [ObservableProperty]
+    public partial bool HasInstallError { get; private set; }
+
+    internal Task ReportInstallIssueAsync(TopLevel? owner)
+    {
+        // Keep local paths and logs out of the URL. The reporter chooses what to share.
+        const string prompt = "What were you installing and what happened?\n\n" +
+            "Diagnostics (Settings > Copy Diagnostic Info)\n" +
+            "Review the copied logs for private information before pasting them here.\n";
+        return ExternalLinkLauncher.LaunchAsync(owner,
+            $"https://github.com/KSP2Redux/Updater/issues/new?body={Uri.EscapeDataString(prompt)}", _messageBoxService, _log);
+    }
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsLauncherUpdateNeeded))]
     public partial bool InstallationDisabled { get; set; }
 
@@ -1481,7 +1494,11 @@ public partial class HomeTabViewModel : ViewModelBase
             _installLogUpdateQueued = false;
         }
         foreach (var entry in entries)
+        {
             InstallLogEntries.Add(entry);
+            if (entry.IsError)
+                HasInstallError = true;
+        }
     }
 
     private Task FlushPendingLogWrites() =>
@@ -1495,6 +1512,7 @@ public partial class HomeTabViewModel : ViewModelBase
             _installLogUpdateQueued = false;
         }
         InstallLogEntries.Clear();
+        HasInstallError = false;
     }
     
     public void DisableInstallation()

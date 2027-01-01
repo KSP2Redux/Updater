@@ -67,6 +67,20 @@ public class InstallLogViewTest
     }
 
     [AvaloniaTest]
+    public void ReportIssueAppearsWhenTheInstallLogReceivesAnError()
+    {
+        var (window, home) = Start();
+        home.Log(LogMessage.Literal("Preparing files"));
+        Pump();
+        var report = window.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "ReportInstallIssue");
+        Assert.That(report.IsEffectivelyVisible, Is.False);
+
+        home.LogError(LogMessage.Literal("Missing bundle"));
+        Pump();
+        Assert.That(report.IsEffectivelyVisible, Is.True);
+    }
+
+    [AvaloniaTest]
     public void Log_ShowsEachKindOfLineInItsOwnColour()
     {
         var (window, home) = Start();
