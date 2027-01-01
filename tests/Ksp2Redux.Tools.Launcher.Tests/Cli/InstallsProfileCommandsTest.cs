@@ -424,6 +424,27 @@ public class InstallsProfileCommandsTest
     }
 
     [Test]
+    public async Task Delete_ConfirmedForSteamCommon_KeepsBothGamesAndProfile()
+    {
+        const string common = @"L:\SteamLibrary\steamapps\common";
+        var harness = new CliCommandHarness();
+        string exe = harness.CreateGame(common);
+        var entry = harness.Installs.AddInstall(exe, "Testing");
+        harness.FileSystem.File.WriteAllText(@"L:\SteamLibrary\steamapps\appmanifest_954850.acf", "manifest");
+        harness.FileSystem.Directory.CreateDirectory($@"{common}\Other Game");
+        harness.FileSystem.File.WriteAllText($@"{common}\Other Game\game.exe", "other game");
+
+        int exit = await new InstallsDeleteCommand().RunWithContextAsync(harness.Context,
+            new InstallsDeleteSettings { Install = "Testing", AssumeYes = true });
+
+        Assert.That(exit, Is.EqualTo(ExitCode.INSTALL_FAILED));
+        Assert.That(harness.Json.GetProperty("error").GetString(), Does.Contain("Steam").And.Contain(common));
+        Assert.That(harness.FileSystem.File.Exists(exe), Is.True);
+        Assert.That(harness.FileSystem.File.ReadAllText($@"{common}\Other Game\game.exe"), Is.EqualTo("other game"));
+        Assert.That(harness.Installs.Entries.Any(e => e.Id == entry.Id), Is.True);
+    }
+
+    [Test]
     public async Task Delete_NoTerminalAndNoYes_DeletesNothing()
     {
         // Arrange

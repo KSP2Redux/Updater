@@ -1,5 +1,6 @@
 # Unreleased launcher changes
 
+* Protects shared Steam library folders when uninstalling KSP2 from the launcher or CLI, even if the game files were unpacked directly alongside other games.
 * Leaves unrelated personal files in place during a full legacy reinstall. Moves conflicting files and obsolete game components into a separate folder beside the game and reports its location.
 * Tracks files installed by legacy patches so a rollback or later uninstall removes unchanged patch files and protects player edits.
 * Checks the original game backup before undoing bundle conversions. A damaged or incomplete backup now stops the restore with recovery instructions.

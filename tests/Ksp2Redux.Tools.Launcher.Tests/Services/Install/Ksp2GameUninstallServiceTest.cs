@@ -1,3 +1,5 @@
+using System.IO.Abstractions;
+using Ksp2Redux.Tools.Common.Services;
 using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Moq;
@@ -17,9 +19,11 @@ public class Ksp2GameUninstallServiceTest
     public void SetUp()
     {
         _fileSystem = new MockFileSystem(o => o.SimulatingOperatingSystem(SimulationMode.Windows));
-        _service = new Ksp2GameUninstallService(_fileSystem, Mock.Of<ILogService>(),
-            new InstallationStateService(_fileSystem, new Ksp2Redux.Tools.Common.Services.ZipFileService(_fileSystem)));
+        _service = CreateService(_fileSystem);
     }
+
+    private static Ksp2GameUninstallService CreateService(IFileSystem files) =>
+        new(files, Mock.Of<ILogService>(), new InstallationStateService(files, new ZipFileService(files)));
 
     private void CreateGame(string folder)
     {
@@ -159,16 +163,95 @@ public class Ksp2GameUninstallServiceTest
     }
 
     [Test]
-    public void Inspect_InSteamLibraryWithoutSteamManifest_CanBeDeleted()
+    public async Task DeleteAsync_InSteamLibraryWithoutSteamManifest_DeletesOnlyTheGame()
     {
-        // Arrange
         CreateGame(STEAM_GAME);
-
-        // Act
+        const string neighbor = @"D:\SteamLibrary\steamapps\common\Other Game";
+        _fileSystem.Directory.CreateDirectory(neighbor);
+        _fileSystem.File.WriteAllText($@"{neighbor}\game.exe", "other game");
         var removal = _service.Inspect(_fileSystem.Path.Combine(STEAM_GAME, "KSP2_x64.exe"));
-
-        // Assert
         Assert.That(removal.Kind, Is.EqualTo(Ksp2GameRemovalKind.DeleteFolder));
+
+        await _service.DeleteAsync(removal);
+
+        Assert.That(_fileSystem.Directory.Exists(STEAM_GAME), Is.False);
+        Assert.That(_fileSystem.File.ReadAllText($@"{neighbor}\game.exe"), Is.EqualTo("other game"));
+    }
+
+    [TestCase(@"D:\SteamLibrary")]
+    [TestCase(@"D:\SteamLibrary\steamapps")]
+    [TestCase(@"D:\SteamLibrary\steamapps\common")]
+    [TestCase(@"D:\SteamLibrary\SteamApps\COMMON\Other Game\..")]
+    public void Inspect_LooseGameInSharedSteamFolder_IsProtectedEvenWithoutManifest(string folder)
+    {
+        const string neighbor = @"D:\SteamLibrary\steamapps\common\Other Game";
+        _fileSystem.Directory.CreateDirectory(neighbor);
+        _fileSystem.File.WriteAllText($@"{neighbor}\game.exe", "other game");
+        CreateGame(folder);
+
+        var removal = _service.Inspect(_fileSystem.Path.Combine(folder, "KSP2_x64.exe"));
+
+        Assert.That(removal.Kind, Is.EqualTo(Ksp2GameRemovalKind.Protected));
+        Assert.That(removal.ProtectionReason, Does.Contain("Steam"));
+    }
+
+    [Test]
+    public void Inspect_MixedCaseSteamAppsOnCaseSensitiveDrive_ProtectsLibraryRoot()
+    {
+        _fileSystem = new MockFileSystem(o => o.SimulatingOperatingSystem(SimulationMode.Linux));
+        _fileSystem.Directory.CreateDirectory("/games/SteamApps/common/Other Game");
+        CreateGame("/games");
+
+        var removal = CreateService(_fileSystem).Inspect("/games/KSP2_x64.exe");
+
+        Assert.That(removal.Kind, Is.EqualTo(Ksp2GameRemovalKind.Protected));
+    }
+
+    [Test]
+    public async Task DeleteAsync_FolderBecameASteamLibrary_LeavesFilesAndAttributesAlone()
+    {
+        CreateGame(GAME);
+        var removal = _service.Inspect($@"{GAME}\KSP2_x64.exe");
+        Assert.That(removal.Kind, Is.EqualTo(Ksp2GameRemovalKind.DeleteFolder));
+
+        const string neighbor = $@"{GAME}\steamapps\common\Other Game";
+        const string file = $@"{neighbor}\game.exe";
+        _fileSystem.Directory.CreateDirectory(neighbor);
+        _fileSystem.File.WriteAllText(file, "other game");
+        _fileSystem.File.SetAttributes(file, FileAttributes.ReadOnly);
+
+        await Assert.ThrowsAsync<IOException>(() => _service.DeleteAsync(removal));
+
+        Assert.That(_fileSystem.File.ReadAllText(file), Is.EqualTo("other game"));
+        Assert.That(_fileSystem.File.GetAttributes(file).HasFlag(FileAttributes.ReadOnly), Is.True);
+        Assert.That(_fileSystem.File.Exists($@"{GAME}\KSP2_x64.exe"), Is.True);
+    }
+
+    [Test]
+    public async Task DeleteAsync_SteamManifestAppearsWhileClearingReadOnlyFiles_LeavesGameForSteam()
+    {
+        CreateGame(STEAM_GAME);
+        const string exe = $@"{STEAM_GAME}\KSP2_x64.exe";
+        const string manifest = @"D:\SteamLibrary\steamapps\appmanifest_954850.acf";
+        _fileSystem.File.SetAttributes(exe, FileAttributes.ReadOnly);
+        var removal = _service.Inspect(exe);
+        Assert.That(removal.Kind, Is.EqualTo(Ksp2GameRemovalKind.DeleteFolder));
+
+        var files = new Mock<IFile>();
+        files.Setup(f => f.Exists(It.IsAny<string>())).Returns((string path) => _fileSystem.File.Exists(path));
+        files.Setup(f => f.GetAttributes(It.IsAny<string>())).Returns((string path) => _fileSystem.File.GetAttributes(path));
+        files.Setup(f => f.SetAttributes(exe, It.IsAny<FileAttributes>())).Callback<string, FileAttributes>((path, attributes) =>
+        {
+            _fileSystem.File.SetAttributes(path, attributes);
+            _fileSystem.File.WriteAllText(manifest, "manifest");
+        });
+        var service = CreateService(Mock.Of<IFileSystem>(fs =>
+            fs.File == files.Object && fs.Path == _fileSystem.Path && fs.Directory == _fileSystem.Directory));
+
+        await Assert.ThrowsAsync<IOException>(() => service.DeleteAsync(removal));
+
+        Assert.That(_fileSystem.File.Exists(manifest), Is.True);
+        Assert.That(_fileSystem.File.Exists(exe), Is.True);
     }
 
     [Test]

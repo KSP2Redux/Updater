@@ -78,6 +78,23 @@ public class UninstallKsp2Test
     }
 
     [AvaloniaTest]
+    public async Task UninstallKsp2_SteamLibraryRoot_RefusesBeforeConfirmation()
+    {
+        var (_, settings) = StartWithStandaloneInstall(ButtonResult.Yes);
+        const string neighbor = $@"{GAME}\steamapps\common\Other Game";
+        TestAppBuilder.FileSystem.Directory.CreateDirectory(neighbor);
+        TestAppBuilder.FileSystem.File.WriteAllText($@"{neighbor}\game.exe", "other game");
+
+        await settings.UninstallKsp2Command.ExecuteAsync(null);
+
+        Assert.That(TestAppBuilder.FileSystem.File.Exists(EXE), Is.True);
+        Assert.That(TestAppBuilder.FileSystem.File.ReadAllText($@"{neighbor}\game.exe"), Is.EqualTo("other game"));
+        Assert.That(settings.SelectedInstall?.Name, Is.EqualTo("Standalone"));
+        TestAppBuilder.MessageBoxService.Verify(m => m.ShowMessageBoxAsOwnedAsync(
+            "Uninstall KSP2", It.IsAny<string>(), ButtonEnum.YesNo, It.IsAny<Icon>(), It.IsAny<object>(), It.IsAny<WindowStartupLocation>()), Times.Never);
+    }
+
+    [AvaloniaTest]
     public async Task UninstallKsp2_NotAGameFolder_DeletesNothing()
     {
         // Arrange

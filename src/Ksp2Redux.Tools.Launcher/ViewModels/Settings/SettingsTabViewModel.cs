@@ -805,7 +805,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         switch (removal.Kind)
         {
             case Ksp2GameRemovalKind.Protected:
-                await _messageBoxService.ShowMessageBoxAsOwnedAsync("Can't Uninstall KSP2", removal.ProtectionReason!,
+                await _messageBoxService.ShowMessageBoxAsOwnedAsync(_localization["Settings.UninstallKsp2.NotAGameFolder.Title"], removal.ProtectionReason!,
                     icon: Icon.Warning, windowStartupLocation: WindowStartupLocation.CenterOwner);
                 return;
             case Ksp2GameRemovalKind.NotAGameFolder:
