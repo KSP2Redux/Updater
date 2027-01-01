@@ -15,8 +15,28 @@ To set the preference in the CLI, use `redux-launcher-cli installs set Testing
 --keep-stock-backup on` or `off`, replacing `Testing` with the profile name.
 CLI installs use the profile setting without asking.
 
+Older profiles can have a backup without a recorded choice. Before the first
+update or repair that would remove it, the launcher asks **Keep your existing
+game backup?** Keeping it is selected by default. Choosing removal frees the
+space only when the installation succeeds. An unattended update keeps an
+existing backup until you choose in the launcher or set the preference in
+the CLI.
+
 Keep the launcher up to date even when installing an older game build.
 Launcher 0.6.5.3 cannot read the installation record created without a backup.
+
+## Interrupted upgrades
+
+Before replacing an older installation, the launcher saves and checks a
+temporary recovery copy next to the game. If the upgrade stops unexpectedly,
+open the launcher again. Choose **Yes** to verify and restore the previous
+installation. The launcher keeps the interrupted files separately and shows
+their location. Choose **No** to leave the folders alone and decide next time.
+Other profiles remain available.
+
+Leave the recovery folder in place until the operation finishes. This copy
+is separate from the optional original game backup. If the new installation
+already succeeded, the launcher keeps that version.
 
 ## macOS
 
@@ -60,6 +80,11 @@ would overwrite the change when it next saves.
 Commands such as `current`, `installs show` and `doctor --offline` can inspect profiles
 while the window is open. They leave configuration migrations and pending installation
 recovery to the launcher or a command with exclusive access.
+
+For a direct launch, `redux-launcher-cli launch --wait` waits for the game to
+exit and reports its exit code. The launcher window can open once startup is
+detected or after a maximum startup wait of two minutes. Steam runs the game
+itself, so a Steam launch returns after startup or timeout, even with `--wait`.
 
 Install it with one line. Nothing needs administrator rights.
 
