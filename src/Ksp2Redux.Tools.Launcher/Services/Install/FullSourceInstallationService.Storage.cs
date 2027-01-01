@@ -57,7 +57,7 @@ public partial class FullSourceInstallationService
             _cleanup.Enqueue(id, () =>
             {
                 var entry = _configuration.Config.Ksp2Installs.SingleOrDefault(profile => profile.Id == id);
-                if (entry is null || !Exists(ProfileCatalogDirectory(id)) || !Exists(HeadPath(entry)))
+                if (entry is null || !Exists(ProfileCatalogDirectory(id)) || HasPendingLegacyUpgrade(id) || !Exists(HeadPath(entry)))
                     return;
                 PendingPayloadRetirement? pending;
                 using (Lock(entry))

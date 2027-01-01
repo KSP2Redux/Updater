@@ -312,6 +312,20 @@ public record FullSourceInstallationStatus(Guid InstallationId, StockBaselineMan
 /// </summary>
 public interface IFullSourceInstallationService
 {
+    /// <summary>Check for an unfinished upgrade of a legacy profile without inspecting game files.</summary>
+    /// <param name="installationId">The configured profile identity.</param>
+    /// <returns>True when the profile still has a recovery record.</returns>
+    bool HasPendingLegacyUpgrade(Guid installationId);
+
+    /// <summary>Resolve the transaction, then offer to restore the previous game if the upgrade did not commit.</summary>
+    /// <param name="installationId">The configured profile identity.</param>
+    /// <param name="expectedInstallRoot">The folder shown to the player.</param>
+    /// <param name="confirm">Ask the player about the saved copy at the supplied path.</param>
+    /// <param name="log">Report the outcome and any retained files.</param>
+    /// <returns>True if a recovery record was resolved. Declining leaves it in place.</returns>
+    Task<bool> RecoverLegacyUpgradeAsync(Guid installationId, string expectedInstallRoot, Func<string, Task<bool>> confirm,
+        Action<LogMessage> log);
+
     /// <summary>
     /// Retire verified disposable transaction payloads under exclusive coordination.
     /// </summary>

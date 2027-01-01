@@ -26,6 +26,7 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
     {
         if (_entry.KeepStockBackup == value) return;
         _entry.KeepStockBackup = value;
+        _entry.StockBackupChoiceMade = true;
         _ksp2InstallService.NotifyInstallChanged(_entry.Id);
     }
 

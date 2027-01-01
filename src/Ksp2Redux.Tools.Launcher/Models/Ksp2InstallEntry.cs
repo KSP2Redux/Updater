@@ -21,7 +21,7 @@ public class Ksp2InstallEntry
 
     public bool KeepStockBackup { get; set; }
 
-    /// <summary>Gets or sets whether the player completed the backup prompt for this profile.</summary>
+    /// <summary>Gets or sets whether the player explicitly chose a backup policy for this profile.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool StockBackupChoiceMade { get; set; }
 

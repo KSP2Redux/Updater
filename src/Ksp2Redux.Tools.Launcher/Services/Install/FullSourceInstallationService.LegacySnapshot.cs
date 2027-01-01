@@ -133,7 +133,8 @@ internal sealed class LegacyRestoreScope : IDisposable
 public partial class FullSourceInstallationService
 {
     // Keep an independent copy until the new transaction has published its ownership.
-    private async Task<(string Path, StockBaselineManifest Manifest, Dictionary<string, string> ModLocations)?> SaveLegacySnapshotAsync(
+    private async Task<(string Path, StockBaselineManifest Manifest, Dictionary<string, string> ModLocations, LegacyUpgradeRecord Record)?>
+        SaveLegacySnapshotAsync(
         Ksp2InstallEntry entry, Func<long, Task>? preflight, Action<LogMessage> log, CancellationToken ct)
     {
         string root = Root(entry);
@@ -144,7 +145,8 @@ public partial class FullSourceInstallationService
             return null;
         }
 
-        string snapshot = At(_fs.Path.GetDirectoryName(root)!, $".redux-rollback-{Guid.NewGuid():N}");
+        var snapshotId = Guid.NewGuid();
+        string snapshot = LegacySnapshotPath(entry, snapshotId);
         _engine.ValidateControlledPath(snapshot);
         if (Exists(snapshot) || _engine.PathsOverlap(root, _configuration.GetLocalStorageDirectory()))
             throw new InvalidDataException("The rollback directory cannot be isolated from launcher data.");
@@ -221,7 +223,22 @@ public partial class FullSourceInstallationService
                 throw;
             }
         }, ct);
-        return (snapshot, manifest, mods.ToDictionary(name => name, CacheService.PathComparer(_fs, root)));
+        var record = new LegacyUpgradeRecord(entry.Id, root, snapshotId, LegacyFiles(manifest), manifest.Directories.ToArray(),
+            mods.ToArray(), entry.LastInstalledVersion, entry.ReleaseChannel);
+        string recordPath = LegacyUpgradePath(entry);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            Write(recordPath, record, "legacy-upgrade");
+        }
+        catch
+        {
+            // Publication itself may have succeeded before the error was reported.
+            if (!Exists(recordPath) && !TryRetireLegacyFiles(snapshot, manifest))
+                _log.Warn($"Unpublished rollback files retained at {snapshot}.");
+            throw;
+        }
+        return (snapshot, manifest, mods.ToDictionary(name => name, CacheService.PathComparer(_fs, root)), record);
 
         void Collect(string directory, InstallTransactionEngine.StablePathListings listings)
         {
@@ -359,78 +376,133 @@ public partial class FullSourceInstallationService
         }
     }
 
-    private bool RestoreLegacySnapshot(Ksp2InstallEntry entry, string snapshot, StockBaselineManifest manifest,
-        IReadOnlyDictionary<string, string> modLocations, Action<LogMessage> log)
+    private void TryRestoreLegacySnapshot(Ksp2InstallEntry entry, string snapshot, StockBaselineManifest manifest,
+        IReadOnlyDictionary<string, string> modLocations, LegacyUpgradeRecord record, Action<LogMessage> log)
     {
         try
         {
-            // Let the transaction engine resolve any pending writes before considering a rollback.
-            if (ReadCatalog(entry)?.Pending is not null)
-                ReconcileLocked(entry);
-            var catalog = ReadCatalog(entry);
-            if (catalog is not null && (catalog.Pending is not null || catalog.Release is not null ||
-                catalog.LastResult == InstallTransactionResult.Committed))
+            if (LegacyUpgradeCommitted(entry))
             {
-                log(Loc.Message("Install.LegacyRetained", snapshot));
-                return false;
+                if (TryFinishLegacyUpgrade(entry, record, snapshot, log))
+                    log(Loc.Message("Install.LegacyRetained", snapshot));
+                return;
             }
-            string root = Root(entry);
-            string failed = snapshot + "-failed";
-            _engine.ValidateControlledPath(failed);
-            VerifyLegacySnapshot(snapshot, manifest, CancellationToken.None);
-            EnsureMutationAllowed(entry);
-            if (Exists(At(root, ".redux-transaction.active")))
-                throw new IOException("An installation transaction is still active.");
-            string head = HeadPath(entry);
-            string retired = head + $".rollback-{Guid.NewGuid():N}";
-            if (catalog is not null)
-            {
-                _engine.ValidateControlledPath(retired);
-                RequirePublishedBytes(head, catalog);
-                _fs.File.Move(head, retired);
-            }
-            try
-            {
-                var moved = new Stack<string>();
-                _fs.Directory.Move(root, failed);
-                try
-                {
-                    foreach ((string relative, string location) in modLocations)
-                    {
-                        string source = At(failed, location);
-                        string destination = At(snapshot, relative);
-                        _engine.ValidateControlledPath(_fs.Path.GetDirectoryName(source)!);
-                        _engine.ValidateControlledPath(_fs.Path.GetDirectoryName(destination)!);
-                        _fs.Directory.Move(source, destination);
-                        moved.Push(relative);
-                    }
-                    _fs.Directory.Move(snapshot, root);
-                }
-                catch
-                {
-                    while (moved.TryPop(out string? relative))
-                        _fs.Directory.Move(At(snapshot, relative), At(failed, modLocations[relative]));
-                    _fs.Directory.Move(failed, root);
-                    throw;
-                }
-            }
-            catch
-            {
-                if (catalog is not null)
-                    _fs.File.Move(retired, head);
-                throw;
-            }
-            log(Loc.Message("Install.LegacyRestored"));
-            if (!TryRetireLegacyFiles(failed, manifest))
-                log(Loc.Message("Install.LegacyRemainder", failed));
-            return true;
+            RestoreLegacySnapshot(entry, snapshot, manifest, modLocations, record, log, restarting: false);
         }
-        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException or FilesInUseException)
         {
             _log.Error($"Unable to restore the previous installation from {snapshot}.", failure);
             log(Loc.Message("Install.LegacyRetained", snapshot));
-            return false;
         }
+    }
+
+    private void RestoreLegacySnapshot(Ksp2InstallEntry entry, string snapshot, StockBaselineManifest manifest,
+        IReadOnlyDictionary<string, string> modLocations, LegacyUpgradeRecord record, Action<LogMessage> log, bool restarting,
+        bool finishOnly = false)
+    {
+        string root = Root(entry);
+        string failed = snapshot + "-failed";
+        string recordPath = LegacyUpgradePath(entry);
+        _engine.ValidateControlledPath(recordPath);
+        RequirePublishedBytes(recordPath, record);
+        if (LegacySnapshotPath(entry, record.SnapshotId) != snapshot)
+            throw new InvalidDataException("The recovery copy no longer belongs to this installation.");
+        bool parked = record.ParkedMods is not null && _fs.Directory.Exists(failed);
+        bool installed = parked && !Exists(snapshot) && _fs.Directory.Exists(root);
+        if ((finishOnly && !installed) || (!parked && (Exists(failed) || !_fs.Directory.Exists(root))) ||
+            (parked && !installed && Exists(root)))
+            throw new InvalidDataException("The game and rollback folders no longer match the saved upgrade.");
+
+        string previous = installed ? root : snapshot;
+        VerifyLegacySnapshot(previous, manifest, CancellationToken.None);
+        if (!HasExactSourceLayout(_fs, previous, manifest, CancellationToken.None, includeBootConfig: true,
+            preservedFolders: parked ? record.ModFolders.ToHashSet(StringComparer.Ordinal) : null))
+            throw new InvalidDataException($"Unexpected files were found in the previous installation at '{previous}'.");
+        EnsureMutationAllowed(entry, parked && !installed ? failed : null);
+        string current = parked ? failed : root;
+        if (Exists(At(current, ".redux-transaction.active")))
+            throw new IOException("An installation transaction is still active.");
+        var catalog = ReadCatalog(entry);
+        if (catalog is not null && (parked || catalog.Pending is not null || catalog.Release is not null ||
+            catalog.LastResult == InstallTransactionResult.Committed))
+            throw new IOException("The installed release changed. The previous installation was retained.");
+
+        if (record.ParkedMods is null)
+        {
+            var restoring = record with
+            {
+                ParkedMods = modLocations.Where(pair => pair.Key != pair.Value).Select(pair => pair.Key).ToArray()
+            };
+            Write(recordPath, restoring, "legacy-restore", record);
+            record = restoring;
+        }
+        else
+            RequirePublishedBytes(recordPath, record);
+        if (!installed)
+            MoveLegacySnapshot(entry, snapshot, failed, parked, catalog, modLocations);
+
+        var configured = _configuration.Config.Ksp2Installs.Single(profile => profile.Id == entry.Id);
+        ValidateExpectedRoot(Root(configured), root);
+        configured.LastInstalledVersion = record.PreviousVersion;
+        configured.ReleaseChannel = record.PreviousChannel;
+        if (!_configuration.TrySave())
+            throw new IOException("The previous game was restored, but its profile could not be saved.");
+        FinishLegacyUpgrade(entry, record);
+        log(Loc.Message("Install.LegacyRestored"));
+        // After a restart the player may have edited the interrupted game. Leave the entire
+        // folder accessible, including any new files that arrived while the launcher was closed.
+        if (restarting || !TryRetireLegacyFiles(failed, manifest))
+            log(Loc.Message("Install.LegacyRemainder", failed));
+    }
+
+    private void MoveLegacySnapshot(Ksp2InstallEntry entry, string snapshot, string failed, bool parked,
+        Catalog? catalog, IReadOnlyDictionary<string, string> modLocations)
+    {
+        string root = Root(entry);
+        string head = HeadPath(entry);
+        string retired = head + $".rollback-{Guid.NewGuid():N}";
+        if (catalog is not null)
+        {
+            _engine.ValidateControlledPath(retired);
+            RequirePublishedBytes(head, catalog);
+            _fs.File.Move(head, retired);
+        }
+        try
+        {
+            if (!parked)
+                Boundary("legacy-restore-park", () => _fs.Directory.Move(root, failed));
+            var moved = new Stack<string>();
+            try
+            {
+                foreach ((string relative, string location) in modLocations)
+                {
+                    string source = At(failed, location);
+                    string destination = At(snapshot, relative);
+                    _engine.ValidateControlledPath(_fs.Path.GetDirectoryName(source)!);
+                    _engine.ValidateControlledPath(_fs.Path.GetDirectoryName(destination)!);
+                    if (parked && _fs.Directory.Exists(destination) && !Exists(source))
+                        continue;
+                    _fs.Directory.Move(source, destination);
+                    moved.Push(relative);
+                }
+                _fs.Directory.Move(snapshot, root);
+            }
+            catch
+            {
+                while (moved.TryPop(out string? relative))
+                    _fs.Directory.Move(At(snapshot, relative), At(failed, modLocations[relative]));
+                if (!parked)
+                    _fs.Directory.Move(failed, root);
+                throw;
+            }
+        }
+        catch
+        {
+            if (catalog is not null && _fs.Directory.Exists(root))
+                _fs.File.Move(retired, head);
+            throw;
+        }
+        StockArchive.FlushLinuxDirectory(_fs, _fs.Path.GetDirectoryName(root)!);
     }
 
     // Before uninstall and after rollback the original is live. After commit only known game files

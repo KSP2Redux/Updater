@@ -42,6 +42,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
     private readonly InstallTransactionEngine _engine;
     private readonly Action<string, bool>? _boundary;
     private readonly InstallCleanupQueue? _cleanup;
+    private readonly AsyncLocal<(string Root, FileSystemStream Lease)?> _legacyWrite = new();
 
     /// <summary>
     /// Construct the shared coordinator using normal launcher filesystem, configuration and logging services.
@@ -95,6 +96,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         var lease = OpenCoordinatorLock(directory);
         try
         {
+            RequireNoLegacyRecovery(installationId);
             if (Exists(_fs.Path.Combine(directory, "installation.json")) &&
                 !(removing && CanForgetDeletedGame(installationId)))
                 throw Loc.Message("Install.Profile.RestoreStockFirst").ToException(message => new IOException(message));
@@ -230,11 +232,42 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         return ResumeStockHandoffLocked(entry) ?? ReconcileLocked(entry);
     }
 
+    // An upgrade uninstalls the old patches and a downgrade applies them. Each callback
+    // runs under the coordinator's existing lock, even after an await or a folder rename.
+    private async Task RunLegacyUnderLeaseAsync(string root, FileSystemStream lease, Func<Task> action)
+    {
+        var previous = _legacyWrite.Value;
+        _legacyWrite.Value = (root, lease);
+        try
+        {
+            await action();
+        }
+        finally
+        {
+            _legacyWrite.Value = previous;
+        }
+    }
+
+    private bool OwnsLegacyLease(string root) => _legacyWrite.Value is { Lease.CanRead: true } held &&
+        string.Equals(held.Root, root, RootComparison);
+
     /// <inheritdoc />
     public void EnsureReady(string root)
     {
+        if (LegacyUpgradeBlockReason(root) is { } reason)
+            throw new IOException(reason);
         if (!HasCatalog(root))
+        {
+            // A launch can still hold this profile's lock after process detection times out.
+            if (OwnsLegacyLease(root)) return;
+            foreach (var profile in _configuration.Config.Ksp2Installs)
+            {
+                if (string.Equals(_fs.Path.GetDirectoryName(profile.ExePath), root, RootComparison) &&
+                    Exists(At(ProfileCatalogDirectory(profile.Id), "coordinator.lock")))
+                    OpenCoordinatorLock(CatalogRoot(profile)).Dispose();
+            }
             return;
+        }
         Ksp2InstallEntry? entry = EntryAt(root);
         if (entry is null || !Exists(HeadPath(entry)))
             return;
@@ -263,6 +296,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         FileSystemStream lease = Lock(entry);
         try
         {
+            EnsureGameStopped(root);
             if (EnsureReadyLocked(entry, ct: ct) is { } catalog)
             {
                 VerifyTree(Root(entry), Manifest(catalog.Ownership), ct, managedInstall: true);
@@ -309,14 +343,14 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
 
     internal async Task<FullSourceInstallationStatus> ApplyWithMessagesAsync(Guid installationId, FullSourcePreparedTarget target,
         FullSourceStockPreparation? stock, bool repair, Action<LogMessage> log, CancellationToken ct,
-        string? expectedInstallRoot = null, Action? backUpSaves = null)
+        string? expectedInstallRoot = null, Action? backUpSaves = null, Func<long, Task<bool?>>? confirmExistingBackup = null)
     {
         EnsureSupported();
         if (_cleanup is not null)
             await _cleanup.ForInstallation(installationId).WaitAsync(ct).ConfigureAwait(false);
         Ksp2InstallEntry entry = Entry(installationId, expectedInstallRoot);
         using FileSystemStream lease = Lock(entry);
-        return await ApplyLockedAsync(entry, target, stock, repair, log, ct, backUpSaves);
+        return await ApplyLockedAsync(entry, target, stock, repair, log, ct, backUpSaves, confirmExistingBackup: confirmExistingBackup);
     }
 
     /// <summary>Run legacy removal and fresh preparation under the same lease as generation application.</summary>
@@ -341,14 +375,13 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         // Decide before legacy uninstall removes its rollback ZIP. A retry may no longer enter this path.
         bool preserveRedux = HasRetainedReduxDirectory(entry);
         string root = Root(entry);
-        var previousVersion = entry.LastInstalledVersion;
         var snapshot = await SaveLegacySnapshotAsync(entry, preflight, log, ct);
         bool applying = false;
         try
         {
             using (snapshot is { } legacy ? new LegacyRestoreScope(_fs, root, legacy.Manifest, legacy.ModLocations) : null)
             {
-                await uninstall();
+                await RunLegacyUnderLeaseAsync(root, lease, uninstall);
                 ClearLegacyArtifacts(root, preserveRedux);
             }
             ct.ThrowIfCancellationRequested();
@@ -362,19 +395,18 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             if (result.TransactionResult != InstallTransactionResult.Committed)
                 throw new IOException("The release transaction did not commit.");
             if (snapshot is { } saved)
-                await Task.Run(() => RetireLegacySnapshot(root, saved.Path, saved.Manifest, stock.Stock, target.Manifest, log));
+            {
+                // A committed generation always wins, even if retiring the old copy is interrupted.
+                if (TryFinishLegacyUpgrade(entry, saved.Record, saved.Path, log))
+                    await Task.Run(() => RetireLegacySnapshot(root, saved.Path, saved.Manifest, stock.Stock, target.Manifest, log));
+            }
             return result;
         }
         catch (Exception failure) when (snapshot is not null || !applying || failure is InsufficientDiskSpaceException)
         {
             if (snapshot is { } saved)
             {
-                if (await Task.Run(() => RestoreLegacySnapshot(entry, saved.Path, saved.Manifest, saved.ModLocations, log)) &&
-                    entry.LastInstalledVersion != previousVersion)
-                {
-                    entry.LastInstalledVersion = previousVersion;
-                    _configuration.TrySave();
-                }
+                await Task.Run(() => TryRestoreLegacySnapshot(entry, saved.Path, saved.Manifest, saved.ModLocations, saved.Record, log));
             }
             else
                 log(Loc.Message("Install.LegacyRemovedRetry"));
@@ -438,7 +470,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
 
     private async Task<FullSourceInstallationStatus> ApplyLockedAsync(Ksp2InstallEntry entry,
         FullSourcePreparedTarget target, FullSourceStockPreparation? stock, bool repair, Action<LogMessage> log,
-        CancellationToken ct, Action? backUpSaves = null, bool legacyUpgrade = false)
+        CancellationToken ct, Action? backUpSaves = null, bool legacyUpgrade = false, Func<long, Task<bool?>>? confirmExistingBackup = null)
     {
         using var timing = RecipePerformance.Measure("install-apply-total");
         var production = CanRetirePayloads && _preparation.GetType() == typeof(FullSourcePreparationService)
@@ -595,7 +627,30 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         // Only the durable pending repair clears the missing pin. Reconciliation can then adopt a newly verified ZIP.
         if (repairMissingBackup)
             catalog = catalog with { Archive = null, BackupOmitted = true, ExistingBackup = null, RecoverySources = null };
-        bool omitBackup = !(target.ConfirmedStockBackup ?? entry.KeepStockBackup);
+        bool? confirmedStockBackup = target.ConfirmedStockBackup;
+        bool keepBackup = confirmedStockBackup ?? entry.KeepStockBackup;
+        if (catalog.Archive is { } existing && !keepBackup && confirmedStockBackup is null && !entry.StockBackupChoiceMade)
+        {
+            // Older launchers saved the default as false even when the player was never asked.
+            // Only a verified archive and a committed install can consume this answer.
+            if (confirmExistingBackup is null)
+            {
+                keepBackup = true;
+                log(Loc.Message("Install.StockBackup.Retained"));
+            }
+            else
+            {
+                var profile = _configuration.Config.Ksp2Installs.Single(item => item.Id == entry.Id);
+                ct.ThrowIfCancellationRequested();
+                confirmedStockBackup = await confirmExistingBackup(existing.Length).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                if (confirmedStockBackup is null || profile.ExePath != entry.ExePath || profile.StockBackupChoiceMade ||
+                    profile.KeepStockBackup || !ReferenceEquals(profile, _configuration.Config.Ksp2Installs.SingleOrDefault(item => item.Id == entry.Id)))
+                    throw new OperationCanceledException(ct);
+                keepBackup = confirmedStockBackup.Value;
+            }
+        }
+        bool omitBackup = !keepBackup;
         string? archiveSource = stock?.SourceRoot;
         if (!omitBackup && catalog.Archive is null && archiveSource is null && catalog.ExistingBackup is null &&
             !Exists(ReleasedStockArchivePath(entry, catalog.Stock)))
@@ -667,7 +722,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             operation = operation with { Archive = archive };
             return ApplyPrepared(entry, catalog, operation, log, ct, verifiedCurrent, sourceVerified: verifyCopy,
                 freshStock: isInitialConversion && !legacyUpgrade && !repair && verifiedCurrent is not null,
-                confirmedStockBackup: target.ConfirmedStockBackup);
+                confirmedStockBackup: confirmedStockBackup);
         }
         catch (OperationCanceledException failure)
         {
@@ -1003,34 +1058,36 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         return Status(published, archiveFailure);
     }
 
-    private void EnsureMutationAllowed(Ksp2InstallEntry entry)
+    internal void EnsureGameStopped(string root, bool recheck = false)
     {
-        static IOException GameInUse(LogMessage guidance) =>
-            guidance.ToException(message => new IOException(message) { Data = { [RECOVERY_GUIDANCE] = true } });
+        if (_gameProcesses.IsRunning(root))
+            throw Loc.Message(recheck ? "Install.Error.GameStartedDuringCheck" : "Install.Error.GameRunningOrUnknown")
+                .ToException(message => new IOException(message) { Data = { [RECOVERY_GUIDANCE] = true } });
+    }
 
+    private void EnsureMutationAllowed(Ksp2InstallEntry entry, string? parkedRoot = null)
+    {
         string root = Root(entry);
-        if (_gameProcesses.IsRunning(root))
-            throw GameInUse(Loc.Message("Install.Error.GameRunningOrUnknown"));
-        _fileLocks.EnsureNoFilesInUse(root, true);
+        EnsureGameStopped(root);
+        _fileLocks.EnsureNoFilesInUse(parkedRoot ?? root, true);
         // Recheck after the file scan, which may retry a transient lock.
-        if (_gameProcesses.IsRunning(root))
-            throw GameInUse(Loc.Message("Install.Error.GameStartedDuringCheck"));
+        EnsureGameStopped(root, recheck: true);
         Ksp2InstallEntry? configured = _configuration.Config.Ksp2Installs.SingleOrDefault(candidate => candidate.Id == entry.Id);
         if (configured is null)
             throw new InvalidDataException("The installation identity is no longer configured.");
         ValidateExpectedRoot(Root(configured), root);
-        CheckMacTransactionStorage(entry);
+        CheckMacTransactionStorage(entry, parkedRoot);
     }
 
     // APFS creates the transaction as a sibling of the game. A folder moved from
     // another group cannot safely receive its files. Check before removing a legacy game.
-    private void CheckMacTransactionStorage(Ksp2InstallEntry entry)
+    private void CheckMacTransactionStorage(Ksp2InstallEntry entry, string? parkedRoot = null)
     {
         if (!_os.IsNativeMacOS() || _fs is not RealFileSystem)
             return;
         string storage = StorageRoot(entry);
         string parent = _fs.Directory.Exists(storage) ? storage : _fs.Path.GetDirectoryName(storage)!;
-        if (!StockArchive.CanRenameOnLinux(Root(entry), parent, requireSameGroup: true))
+        if (!StockArchive.CanRenameOnLinux(parkedRoot ?? Root(entry), parent, requireSameGroup: true))
             throw Loc.Message("Install.Error.MacStorageGroup").ToException(message => new InvalidDataException(message));
     }
 
@@ -1076,7 +1133,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         };
         // The head still holds the earlier build's bytes when its pending operation was rolled back here.
         Write(HeadPath(entry), published, "catalog-ownership", catalog.LegacyStored ?? catalog);
-        published = FinishBackupRemoval(entry, published);
+        published = FinishBackupRemoval(entry, published, confirmedStockBackup);
         ProjectIdentity(entry, published, result == InstallTransactionResult.Committed ? confirmedStockBackup : null);
         return published;
     }
@@ -1694,9 +1751,12 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 ?? owned.UnixDirectoryModes[path], StringComparer.Ordinal) : null);
     }
 
-    internal static bool HasExactSourceLayout(IFileSystem fs, string root, StockBaselineManifest manifest, CancellationToken ct)
+    internal static bool HasExactSourceLayout(IFileSystem fs, string root, StockBaselineManifest manifest, CancellationToken ct,
+        bool includeBootConfig = false, IReadOnlySet<string>? preservedFolders = null)
     {
         var files = manifest.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
+        if (includeBootConfig && manifest.DroppedBootConfig is { } boot)
+            files.Add(boot.Path);
         var directories = manifest.Directories.ToHashSet(StringComparer.Ordinal);
         var pending = new Stack<string>();
         pending.Push(root);
@@ -1707,6 +1767,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 ct.ThrowIfCancellationRequested();
                 string relative = fs.Path.GetRelativePath(root, path).Replace('\\', '/');
                 FileAttributes attributes = fs.File.GetAttributes(path);
+                if (preservedFolders?.Contains(relative) == true && (attributes & FileAttributes.Directory) != 0)
+                    continue;
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     return false;
                 if ((attributes & FileAttributes.Directory) != 0)

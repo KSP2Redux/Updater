@@ -40,6 +40,9 @@ public interface IMessageBoxService
     /// <summary>Returns the selected stock backup policy, or null if the player cancels.</summary>
     Task<bool?> ShowStockBackupChoiceAsOwnedAsync(bool keep, string withoutBackup, string withBackup, CancellationToken ct);
 
+    /// <summary>Ask before retiring an existing stock backup whose owner has no recorded choice.</summary>
+    Task<bool?> ShowExistingStockBackupChoiceAsOwnedAsync(long bytes, CancellationToken ct);
+
     /// <summary>
     /// Confirms something that already happened with a short message at the bottom of the main window,
     /// instead of a dialog the player has to dismiss.
@@ -93,6 +96,11 @@ public class MessageBoxService(ILocalizationService localization) : IMessageBoxS
     public Task<bool?> ShowStockBackupChoiceAsOwnedAsync(bool keep, string withoutBackup, string withBackup, CancellationToken ct) =>
         OwnerWindow is { } owner
             ? new StockBackupWindow(keep, withoutBackup, withBackup).ShowChoiceAsync(owner, ct)
+            : Task.FromResult<bool?>(null);
+
+    public Task<bool?> ShowExistingStockBackupChoiceAsOwnedAsync(long bytes, CancellationToken ct) =>
+        OwnerWindow is { } owner
+            ? new StockBackupWindow(localization, bytes).ShowChoiceAsync(owner, ct)
             : Task.FromResult<bool?>(null);
 
     internal async Task<ButtonResult> ShowStockSourceChoiceAsync(Window? owner, string? folderOnlyMessage = null)

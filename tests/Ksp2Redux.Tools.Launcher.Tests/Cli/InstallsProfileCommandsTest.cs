@@ -45,9 +45,24 @@ public class InstallsProfileCommandsTest
         Assert.That(saved.LaunchArguments, Is.EqualTo("-popupwindow -screen-width 1920"));
         Assert.That(saved.DisableGraphicsJobs, Is.True);
         Assert.That(saved.KeepStockBackup, Is.True);
+        Assert.That(saved.StockBackupChoiceMade, Is.True);
         Assert.That(saved.LaunchThroughSteam, Is.True);
         Assert.That(saved.SteamAppId, Is.EqualTo("123"));
         Assert.That(harness.FileSystem.File.ReadAllText(harness.Context.ConfigService.Config.StoragePath), Does.Contain("-screen-width 1920"));
+    }
+
+    [Test]
+    public async Task Set_ExplicitlyTurningOffTheOldDefaultRecordsConsent()
+    {
+        var (harness, id) = WithProfile();
+        var entry = harness.Installs.Entries.Single(e => e.Id == id);
+        var command = new InstallsSetCommand();
+        await command.RunWithContextAsync(harness.Context, new InstallsSetSettings { Install = "Testing", Arguments = "-other" });
+        Assert.That(entry.StockBackupChoiceMade, Is.False);
+        var exit = await command.RunWithContextAsync(harness.Context, new InstallsSetSettings { Install = "Testing", KeepStockBackup = "off" });
+        Assert.That(exit, Is.EqualTo(ExitCode.SUCCESS));
+        Assert.That(harness.Context.ConfigPersisted(config => config.Ksp2Installs.Single(e => e.Id == id) is
+            { KeepStockBackup: false, StockBackupChoiceMade: true }), Is.True);
     }
 
     [Test]

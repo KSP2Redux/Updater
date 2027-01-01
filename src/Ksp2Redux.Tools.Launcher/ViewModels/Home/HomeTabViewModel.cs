@@ -1315,6 +1315,9 @@ public partial class HomeTabViewModel : ViewModelBase
         bool finished = false;
         if (plan.IsFullSource || plan.RestoreManagedStock)
             InstallPhase = new("");
+        if (plan.IsFullSource)
+            plan.ConfirmExistingBackupAsync = size => Dispatcher.UIThread.InvokeAsync(
+                () => _messageBoxService.ShowExistingStockBackupChoiceAsOwnedAsync(size, operation.Token));
         if (plan.FullSourceVersion is not null && !plan.IsFullSourceRepair)
         {
             // Choosing a stock folder retries this same plan. Only ask again if the profile
@@ -1359,6 +1362,7 @@ public partial class HomeTabViewModel : ViewModelBase
             if (plan.UpdateRoute is { } route)
                 LastInstallAttempt = (entryId, $"{attempt}, route={route}");
             plan.ConfirmConversionAsync = null;
+            plan.ConfirmExistingBackupAsync = null;
             if (sourceProfile is not null) sourceProfile.PendingStockSourceFolder = null;
             finished = true;
             InstallPhase = null;

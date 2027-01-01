@@ -41,6 +41,7 @@ public partial class FullSourceInstallationServiceTest
         Fixture fixture = existing ?? Create();
         await Apply(fixture);
         fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockBackupChoiceMade = true;
         var service = fixture.Service((name, after) =>
         {
             if (name == "catalog-ownership:publish" && after)
@@ -49,6 +50,70 @@ public partial class FullSourceInstallationServiceTest
         await Assert.ThrowsAsync<IOException>(() => Apply(fixture, service, fixture.Target3, initial: false));
         Assert.That(Decode(fixture.Fs.File.ReadAllBytes(fixture.Head))["BackupToRemove"], Is.Not.Null);
         return fixture;
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task WithoutAnExplicitChoiceAnUnattendedInstallKeepsItsExistingBackup(bool repair)
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        byte[] archive = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+        fixture.Entry.KeepStockBackup = false;
+        fixture.Entry.StockBackupChoiceMade = false;
+
+        await Apply(fixture, target: repair ? fixture.Target2 : fixture.Target3, initial: false, repair: repair);
+
+        Preserved(fixture, archive);
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
+        Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)!.ArchiveFailure, Is.Null);
+        Assert.That(Decode(fixture.Fs.File.ReadAllBytes(fixture.Head))["Archive"], Is.Not.Null);
+    }
+
+    [Test]
+    public async Task ExistingBackupChoice_InterruptedOptOutMustBeConfirmedAgainAfterRollback()
+    {
+        var fixture = Create();
+        await Apply(fixture);
+        byte[] archive = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+        fixture.Entry.KeepStockBackup = false;
+        int requests = 0;
+        Task Update(FullSourceInstallationService service) => service.ApplyWithMessagesAsync(fixture.Entry.Id,
+            fixture.Target3, null, false, _ => { }, CancellationToken.None, fixture.Install, confirmExistingBackup: size =>
+            {
+                requests++;
+                Assert.That(size, Is.EqualTo(archive.LongLength));
+                return Task.FromResult<bool?>(false);
+            });
+
+        await Assert.ThrowsAsync<IOException>(() => Update(fixture.Service((name, after) =>
+        {
+            if (name == "operation-ready:publish" && after)
+                throw new IOException("Interrupted before changing the installed game.");
+        })));
+        Assert.That(fixture.Service().Reconcile(fixture.Entry.Id)!.Release, Is.EqualTo(fixture.Target2.Identity));
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
+        Preserved(fixture, archive);
+        await Update(fixture.Service());
+        Assert.That(requests, Is.EqualTo(2));
+        Assert.That(fixture.Fs.File.Exists(fixture.Archive), Is.False);
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.True);
+    }
+
+    [Test]
+    public async Task AnOlderPendingRemovalDoesNotDiscardAnUnconfirmedBackupAtStartup()
+    {
+        var fixture = await InterruptBackupRemoval();
+        var archive = fixture.Fs.File.ReadAllBytes(fixture.Archive);
+        fixture.Entry.StockBackupChoiceMade = false;
+        fixture.Service().EnsureReady(fixture.Install);
+        var head = Decode(fixture.Fs.File.ReadAllBytes(fixture.Head));
+        Assert.That(head["BackupToRemove"], Is.Null);
+        Assert.That(head["Archive"], Is.Not.Null);
+        Preserved(fixture, archive);
+        var restarted = fixture.Service();
+        Assert.That(restarted.Reconcile(fixture.Entry.Id)!.Release, Is.EqualTo(fixture.Target3.Identity));
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
     }
 
     [Test]

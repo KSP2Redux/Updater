@@ -83,7 +83,10 @@ public partial class FullSourceInstallationService
         {
             Id = id,
             ExePath = matches[0].ExePath,
+            LastInstalledVersion = matches[0].LastInstalledVersion,
+            ReleaseChannel = matches[0].ReleaseChannel,
             KeepStockBackup = matches[0].KeepStockBackup,
+            StockBackupChoiceMade = matches[0].StockBackupChoiceMade,
             StockSourceFolder = matches[0].SelectedStockSourceFolder
         };
         string root = Root(entry);
@@ -602,16 +605,25 @@ public partial class FullSourceInstallationService
             throw new InvalidDataException("Catalog publication found changed evidence. All bytes were retained.");
     }
 
-    private FileSystemStream Lock(Ksp2InstallEntry entry)
+    private FileSystemStream Lock(Ksp2InstallEntry entry, bool recoveringLegacyUpgrade = false)
     {
         EnsureSupported();
         string root = CatalogRoot(entry);
         StockArchive.CreateDirectory(_fs, root);
         var lease = OpenCoordinatorLock(root);
-        if (_configuration.Config.Ksp2Installs.Any(current => current.Id == entry.Id && current.ExePath == entry.ExePath))
+        try
+        {
+            if (!_configuration.Config.Ksp2Installs.Any(current => current.Id == entry.Id && current.ExePath == entry.ExePath))
+                throw new InvalidDataException("The installation profile changed before the coordinator acquired its lock.");
+            if (!recoveringLegacyUpgrade)
+                RequireNoLegacyRecovery(entry.Id);
             return lease;
-        lease.Dispose();
-        throw new InvalidDataException("The installation profile changed before the coordinator acquired its lock.");
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
     }
 
     private FileSystemStream OpenCoordinatorLock(string root)

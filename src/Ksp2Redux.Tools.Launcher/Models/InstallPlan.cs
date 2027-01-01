@@ -41,6 +41,7 @@ public class InstallPlan
 
     // A declined dialog returns null. Choosing to skip the backup is a confirmed install.
     internal Func<OmniConversion, Task<bool?>>? ConfirmConversionAsync { get; set; }
+    internal Func<long, Task<bool?>>? ConfirmExistingBackupAsync { get; set; }
     internal bool? ConfirmedStockBackup { get; set; }
 
     internal GameVersion? TargetVersion { get; set; }

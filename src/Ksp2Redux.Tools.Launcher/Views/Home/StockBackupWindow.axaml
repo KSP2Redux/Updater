@@ -38,12 +38,12 @@
         </StackPanel>
         <ScrollViewer HorizontalScrollBarVisibility="Disabled">
             <StackPanel Spacing="10">
-                <TextBlock Classes="label" FontSize="18" Text="{loc:T Install.StockBackup.Title}" />
-                <TextBlock Classes="description" Margin="0,0,0,6" Text="{loc:T Install.StockBackup.Message}" />
+                <TextBlock Name="Heading" Classes="label" FontSize="18" Text="{loc:T Install.StockBackup.Title}" />
+                <TextBlock Name="Introduction" Classes="description" Margin="0,0,0,6" Text="{loc:T Install.StockBackup.Message}" />
                 <RadioButton Name="SkipBackup" GroupName="Backup" AutomationProperties.Name="{loc:T Install.StockBackup.Skip}">
                     <StackPanel Spacing="4">
-                        <TextBlock Classes="label" Text="{loc:T Install.StockBackup.Skip}" />
-                        <TextBlock Classes="description" Text="{loc:T Install.StockBackup.SkipDescription}" />
+                        <TextBlock Name="SkipLabel" Classes="label" Text="{loc:T Install.StockBackup.Skip}" />
+                        <TextBlock Name="SkipDescription" Classes="description" Text="{loc:T Install.StockBackup.SkipDescription}" />
                     </StackPanel>
                 </RadioButton>
                 <RadioButton Name="KeepBackup" GroupName="Backup" AutomationProperties.Name="{loc:T Install.StockBackup.Keep}">

@@ -1,7 +1,10 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Ksp2Redux.Tools.Common.Services;
+using Ksp2Redux.Tools.Launcher.Localization;
 
 namespace Ksp2Redux.Tools.Launcher.Views.Home;
 
@@ -9,6 +12,17 @@ namespace Ksp2Redux.Tools.Launcher.Views.Home;
 public partial class StockBackupWindow : Window
 {
     public StockBackupWindow() => InitializeComponent();
+
+    internal StockBackupWindow(ILocalizationService localization, long bytes) : this(true,
+        localization.Format("Install.StockBackup.FreeSpace", DiskCapacity.Format(bytes)),
+        localization.Format("Install.StockBackup.UsedSpace", DiskCapacity.Format(bytes)))
+    {
+        Title = Heading.Text = localization["Install.StockBackup.ExistingTitle"];
+        Introduction.Text = localization["Install.StockBackup.ExistingMessage"];
+        SkipLabel.Text = localization["Install.StockBackup.Remove"];
+        AutomationProperties.SetName(SkipBackup, SkipLabel.Text);
+        SkipDescription.Text = localization["Install.StockBackup.RemoveDescription"];
+    }
 
     internal StockBackupWindow(bool keep, string withoutBackup, string withBackup) : this()
     {

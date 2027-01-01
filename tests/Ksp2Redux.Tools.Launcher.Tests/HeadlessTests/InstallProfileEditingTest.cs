@@ -108,6 +108,33 @@ public class InstallProfileEditingTest
     }
 
     [AvaloniaTest]
+    public async Task ExistingBackupChoice_DefaultsToKeepingTheArchiveAndShowsTheSpaceRemovalWouldFree()
+    {
+        var owner = new Window();
+        owner.Show();
+        var dialog = new StockBackupWindow(LocalizationService.Default, 12L << 30);
+        try
+        {
+            var choice = dialog.ShowChoiceAsync(owner, CancellationToken.None);
+            RunJobs();
+            var estimate = dialog.FindControl<TextBlock>("SpaceEstimate")!;
+            Assert.That(dialog.FindControl<RadioButton>("KeepBackup")!.IsChecked, Is.True);
+            Assert.That(estimate.Text, Does.Contain("12").And.Contain("GiB"));
+            string? initial = estimate.Text;
+            dialog.FindControl<RadioButton>("SkipBackup")!.IsChecked = true;
+            RunJobs();
+            Assert.That(estimate.Text, Is.Not.EqualTo(initial).And.Contains("12").And.Contains("GiB"));
+            dialog.FindControl<Button>("ContinueButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.That(await choice.WaitAsync(TimeSpan.FromSeconds(5)), Is.False);
+        }
+        finally
+        {
+            if (dialog.IsVisible) dialog.Close();
+            owner.Close();
+        }
+    }
+
+    [AvaloniaTest]
     public void ACommittedBackupChoiceRefreshesTheExistingSettingsRow()
     {
         var (window, settings) = Start();
@@ -124,6 +151,9 @@ public class InstallProfileEditingTest
 
         Assert.That(row.KeepStockBackup, Is.EqualTo(selected));
         Assert.That(saves, Is.EqualTo(1));
+        Assert.That(entry.StockBackupChoiceMade, Is.False);
+        row.KeepStockBackup = !selected;
+        Assert.That(entry.StockBackupChoiceMade, Is.True);
         window.Close();
     }
 

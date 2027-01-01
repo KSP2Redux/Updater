@@ -87,7 +87,7 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
             {
                 installationStateService.EnsureLaunchAllowed(fileSystem.Path.GetDirectoryName(entry.ExePath)!);
             }
-            catch (Exception failure) when (failure is IOException or InvalidDataException or NotSupportedException or FilesInUseException)
+            catch (Exception failure) when (failure is IOException or InvalidDataException or NotSupportedException or FilesInUseException or UnauthorizedAccessException)
             {
                 logService.Warn($"Installation recovery needs attention: {failure.Message}");
             }
@@ -109,7 +109,7 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
                 if (TargetEntry is { } entry && hasCatalog)
                     release = fullSource!.GetPublishedIdentity(entry.Id);
             }
-            catch (Exception failure) when (failure is IOException or InvalidDataException or NotSupportedException)
+            catch (Exception failure) when (failure is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException)
             {
                 logService.Warn($"Installation identity needs recovery: {failure.Message}");
             }
@@ -303,6 +303,9 @@ public class Ksp2InstallService(ILauncherConfigService launcherConfigService, IF
         try
         {
             string root = ksp2.InstallDir;
+            // A CLI launch can still be waiting for the player to exit when this window opens.
+            if (fullSource is FullSourceInstallationService coordinator)
+                coordinator.EnsureGameStopped(root);
             if (fullSource?.TryApplyPublishedBootConfig(entry.Id, root) == true)
                 return;
 

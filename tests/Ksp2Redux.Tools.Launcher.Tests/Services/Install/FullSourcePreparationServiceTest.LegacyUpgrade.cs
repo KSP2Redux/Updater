@@ -326,12 +326,14 @@ public partial class FullSourcePreparationServiceTest
         if (changedAfterPreparation)
         {
             await Assert.ThrowsAsync<InvalidDataException>(Upgrade);
+            Assert.That(coordinator.HasPendingLegacyUpgrade(fixture.Entry.Id), Is.False);
             Assert.That(beforeTransaction, Is.Zero);
             Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.True);
             AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
             return;
         }
         await Upgrade();
+        Assert.That(coordinator.HasPendingLegacyUpgrade(fixture.Entry.Id), Is.False);
         Assert.That(oneScan, Is.Positive);
         Assert.That(beforeTransaction - prepared, Is.EqualTo(oneScan));
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
@@ -544,6 +546,7 @@ public partial class FullSourcePreparationServiceTest
             Assert.That(failure, Is.InstanceOf<OperationCanceledException>());
         else
             Assert.That(failure.Message, Is.EqualTo(fault == "uninstall" ? "Interrupted uninstall" : "Interrupted application"));
+        Assert.That(coordinator.HasPendingLegacyUpgrade(fixture.Entry.Id), Is.False);
         if (fault == "catalog-ownership:publish")
         {
             Assert.That(coordinator.HasCatalog(fixture.Install), Is.True);

@@ -186,9 +186,10 @@ public partial class FullSourcePreparationServiceTest
         }
 
         internal FullSourceInstallationService Coordinator(Action<string, bool>? fault = null,
-            Action<string, bool>? engineFault = null, IBootConfigSettingsService? bootConfig = null) => new(Fs,
+            Action<string, bool>? engineFault = null, IBootConfigSettingsService? bootConfig = null,
+            IGameProcessService? gameProcesses = null) => new(Fs,
             Configuration.Object, new ZipFileService(Fs), Space.Object, Preparation, Os.Object, Mock.Of<ILogService>(),
-            Mock.Of<IGameProcessService>(), new InstallFileLockService(Fs, Os.Object), fault,
+            gameProcesses ?? Mock.Of<IGameProcessService>(), new InstallFileLockService(Fs, Os.Object), fault,
             new InstallTransactionEngine(Fs, Space.Object.GetAvailableFreeSpace, engineFault,
                 validateFileStreams: Fs is MockFileSystem ? _ => { } : null), bootConfig);
 

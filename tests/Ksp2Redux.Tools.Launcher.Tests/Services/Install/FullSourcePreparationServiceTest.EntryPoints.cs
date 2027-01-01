@@ -483,6 +483,55 @@ public partial class FullSourcePreparationServiceTest
 
     [AvaloniaTest]
     [TestCase(false, null)]
+    [TestCase(false, true)]
+    [TestCase(false, false)]
+    [TestCase(true, null)]
+    [TestCase(true, true)]
+    [TestCase(true, false)]
+    public async Task ExistingBackupChoice_HomeAsksOnceAndOnlyCommitsOnSuccess(bool repair, bool? answer)
+    {
+        var fixture = Create();
+        var prepared = await fixture.Preparation.FetchTargetAsync(RELEASE_ID, CHANNEL, CancellationToken.None);
+        await fixture.Coordinator().ApplyAsync(fixture.Entry.Id, prepared,
+            await fixture.Preparation.FetchStockAsync(fixture.Entry.Id, prepared, CancellationToken.None), false, _ => { }, CancellationToken.None);
+        string path = BackupPath(fixture);
+        var original = fixture.Fs.File.ReadAllBytes(path);
+        fixture.Entry.KeepStockBackup = false;
+        if (!repair)
+            fixture.Patch = fixture.Patch with { FullSource = fixture.Patch.FullSource! with { ReleaseId = "next" } };
+
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowExistingStockBackupChoiceAsOwnedAsync(original.LongLength, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(answer);
+        var home = await OpenHomeAsync(fixture, messages: messages.Object);
+        if (repair)
+            await home.RepairReduxCommand.ExecuteAsync(null);
+        else
+            await home.InstallRedux();
+        Dispatcher.UIThread.RunJobs();
+        string diagnostic = string.Join("\n", home.InstallLogEntries.Select(entry => entry.Text));
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.EqualTo(answer.HasValue), diagnostic);
+        Assert.That(fixture.Entry.KeepStockBackup, Is.EqualTo(answer == true));
+        Assert.That(fixture.Coordinator().GetPublishedIdentity(fixture.Entry.Id)!.ReleaseId,
+            Is.EqualTo(!repair && answer.HasValue ? "next" : RELEASE_ID));
+        if (answer.HasValue)
+        {
+            var restarted = await OpenHomeAsync(fixture, messages: messages.Object);
+            await restarted.RepairReduxCommand.ExecuteAsync(null);
+            Dispatcher.UIThread.RunJobs();
+        }
+        messages.Verify(m => m.ShowExistingStockBackupChoiceAsOwnedAsync(original.LongLength, It.IsAny<CancellationToken>()),
+            Times.Once, diagnostic);
+        messages.Verify(m => m.ShowStockBackupChoiceAsOwnedAsync(It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        if (answer == false)
+            Assert.That(fixture.Fs.File.Exists(path), Is.False);
+        else
+            Assert.That(fixture.Fs.File.ReadAllBytes(path), Is.EqualTo(original));
+    }
+
+    [AvaloniaTest]
+    [TestCase(false, null)]
     [TestCase(true, null)]
     [TestCase(false, true)]
     [TestCase(true, false)]

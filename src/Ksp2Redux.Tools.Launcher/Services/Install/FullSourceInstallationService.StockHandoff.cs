@@ -74,7 +74,7 @@ public partial class FullSourceInstallationService
         // Retiring the catalog enables legacy writes. Keep the launch reservation through patching
         // and any rollback so a second launcher never sees an intermediate game.
         if (installLegacy is not null)
-            await installLegacy(Manifest(catalog.Stock));
+            await RunLegacyUnderLeaseAsync(expectedInstallRoot, lease, () => installLegacy(Manifest(catalog.Stock)));
         return status;
     }
 
@@ -183,6 +183,7 @@ public partial class FullSourceInstallationService
     {
         if (EntryAt(root) is not { } entry)
             return false;
+        RequireNoLegacyRecovery(entry.Id);
         if (!HasCatalog(root))
         {
             // A profile can point to a new location after stock handoff. Only the

@@ -150,7 +150,7 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
         {
             if (fullSource is FullSourceInstallationService service)
                 return service.ApplyWithMessagesAsync(id, target, stock, installPlan.IsFullSourceRepair, log, ct, install,
-                    () => BackUpSaves(install, log, ct));
+                    () => BackUpSaves(install, log, ct), installPlan.ConfirmExistingBackupAsync);
             BackUpSaves(install, log, ct);
             return fullSource!.ApplyAsync(id, target, stock, installPlan.IsFullSourceRepair, patchLog, ct, install);
         }

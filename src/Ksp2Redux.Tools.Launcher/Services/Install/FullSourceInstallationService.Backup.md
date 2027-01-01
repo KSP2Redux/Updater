@@ -8,6 +8,14 @@ installation plan until commit, when the launcher saves it for this profile.
 Cancellation and rollback leave the profile unchanged. Subsequent updates, repairs
 and CLI installs use the profile preference without a prompt.
 
+An older profile may contain an inferred `KeepStockBackup = false`. Only an
+explicit choice sets `StockBackupChoiceMade`. Before a managed update or repair
+would remove a verified archive on an undecided profile, ask once with Keep
+selected. An unattended operation keeps the archive. If an older launcher
+committed a removal without recording consent, reconciliation reattaches the
+archive after checking the saved hash. A missing or mismatched ZIP never grants
+permission to delete a replacement.
+
 An installation without an archive records `BackupOmitted` in its catalog.
 Launcher 0.6.5.3 rejects that record even though its format number is still 1.
 Use a compatible launcher to restore stock or select an older game build.
@@ -48,8 +56,22 @@ rollback snapshot that cannot be identified as game content or a surviving
 copy are kept separately. The launcher logs the preserved folder for review.
 Legacy uninstall first checks that its snapshot covers the files it will remove.
 The log identifies the temporary rollback folder when copying begins and reports
-the verified path before uninstall. If the launcher stops unexpectedly, leave
-that folder in place while checking the installation and its recovery state.
+the verified path before uninstall. Before changing the game, the launcher
+publishes `full-source-v1/<profile-id>/legacy-upgrade.json` atomically. It records
+the profile, game folder, snapshot ID, file hashes including boot.config,
+preserved folders and prior version. A directory name alone never authorizes
+restoration. The upgrade stops if it cannot publish the record.
+
+On restart, the coordinator resolves any pending transaction first. A committed
+release wins. Otherwise, the window offers restoration even if the executable
+is missing or the profile is inactive. Declining leaves that profile protected.
+After approval the coordinator verifies the snapshot, records where mods are
+parked, then moves the interrupted game aside before restoring the old folder.
+This procedure can resume after either rename. The interrupted folder remains
+available beside the restored game with a `-failed` suffix. Once the profile
+has been saved successfully, the launcher retires its recovery record.
+
+During a normal upgrade the legacy installer removes its own patch output.
 It reverts BundleConversion through its journal and unrecorded-edit scan, then
 restores uninstall.zip. Parking a directory or preference removes permission to
 replace that path, including its descendants. Unexpected arrivals stop cleanup.

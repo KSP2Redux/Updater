@@ -235,6 +235,8 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
         fullSource?.EnsureReady(installRoot);
         if (Inspect(installRoot, forMutation: true).LegacyMutationBlockReason is { } reason)
             throw new IOException(reason);
+        if (fullSource is FullSourceInstallationService coordinator)
+            coordinator.EnsureGameStopped(installRoot);
     }
 
     /// <inheritdoc />
@@ -317,6 +319,8 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
     {
         try
         {
+            if (fullSource is FullSourceInstallationService coordinator && coordinator.LegacyUpgradeBlockReason(installRoot) is { } reason)
+                return reason;
             return Exists(fileSystem.Path.Combine(installRoot, ACTIVE_MARKER))
                 ? $"An unfinished installation transaction is marked at '{installRoot}'. " +
                   "Recover it with the full-source installation coordinator before continuing. " +
@@ -338,7 +342,10 @@ public class InstallationStateService(IFileSystem fileSystem, IZipFileService zi
             ?? throw new InvalidDataException("The launcher configuration storage is ambiguous.");
         foreach (Ksp2InstallEntry entry in configuration.Ksp2Installs)
         {
-            string path = fileSystem.Path.Combine(storage, "full-source-v1", entry.Id.ToString("N"), "installation.json");
+            string directory = fileSystem.Path.Combine(storage, "full-source-v1", entry.Id.ToString("N"));
+            if (Exists(fileSystem.Path.Combine(directory, FullSourceInstallationService.LEGACY_UPGRADE_RECORD)))
+                throw new IOException(LocalizationService.Default["Install.LegacyRecovery.Pending"]);
+            string path = fileSystem.Path.Combine(directory, "installation.json");
             if (!Exists(path))
                 continue;
             // Early updater stages have no DI coordinator. Catalog presence is only a protection signal here.
