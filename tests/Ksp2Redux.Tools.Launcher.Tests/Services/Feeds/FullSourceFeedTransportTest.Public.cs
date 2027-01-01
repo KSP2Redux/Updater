@@ -50,6 +50,27 @@ public partial class FullSourceFeedTransportTest
     private static HttpResponseMessage JsonFeed(ReleaseManifest manifest) =>
         new(HttpStatusCode.OK) { Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(manifest)) };
 
+    [TestCase(3, true)]
+    [TestCase(3, false)]
+    [TestCase(4, true)]
+    [TestCase(4, false)]
+    public void AVersionCanHaveSeveralLegacyRoutesButCannotAlsoBeOmni(int schema, bool legacyFirst)
+    {
+        var (manifest, descriptor) = PublicFeed("beta");
+        var omni = manifest.Patches[0];
+        if (schema == 3)
+            omni = omni with { FullSource = omni.Omni!.Read(descriptor), Omni = null };
+        var legacy = manifest.Patches.Skip(1).ToList();
+        if (legacyFirst)
+            legacy.Reverse();
+        var feed = manifest with { SchemaVersion = schema, Patches = legacy };
+        legacy.Insert(legacyFirst ? legacy.Count : 0, omni);
+        ReleaseManifestValidator.Validate(feed);
+
+        var collision = legacy.Select(patch => patch.ReleaseId is null ? patch with { Version = omni.Version } : patch).ToList();
+        Assert.Throws<InvalidDataException>(() => ReleaseManifestValidator.Validate(feed with { Patches = collision }));
+    }
+
     [TestCase("beta", PatchDownloadSource.R2, true)]
     [TestCase("stable", PatchDownloadSource.GitHub, true)]
     [TestCase("beta", PatchDownloadSource.GitHub, false)]

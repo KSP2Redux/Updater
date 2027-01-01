@@ -184,9 +184,13 @@ internal sealed class FullSourceUpload
             existing.ReleaseId == Patch.ReleaseId || existing.Version == Patch.Version).ToArray();
         if (conflicts.Length == 0)
             feed.Patches.Insert(0, Patch);
-        // Preparing the same build again only changes its time. The published entry stays.
-        else if (conflicts.Length != 1 || conflicts[0] with { ReleasedAt = Patch.ReleasedAt } != Patch)
+        else if (conflicts.Length != 1 || !IsSamePublication(conflicts[0]))
             throw new InvalidDataException("The destination already uses this version or release ID for a different artifact.");
+        else if (conflicts[0].FullSource is not null)
+        {
+            // The incoming assets already include this descriptor. Keep the original time and position.
+            feed.Patches[feed.Patches.IndexOf(conflicts[0])] = Patch with { ReleasedAt = conflicts[0].ReleasedAt };
+        }
         List<ReleasePatch> removed = [];
         if (!isPublic && !string.IsNullOrWhiteSpace(Patch.Label))
         {
@@ -200,6 +204,24 @@ internal sealed class FullSourceUpload
                 throw new InvalidDataException("The full-source release falls outside the beta retention window.");
         }
         return removed;
+    }
+
+    private bool IsSamePublication(ReleasePatch existing)
+    {
+        // A schema-three entry still has its descriptor inline. Compare the exact bytes and
+        // both destinations it would have had if it were prepared by the current uploader.
+        if (existing.FullSource is { } inline && Patch.Omni is not null)
+            existing = FullSourceReleaseReference.Create(existing,
+                DescriptorUrl(inline.R2ArtifactUrl), DescriptorUrl(inline.GitHubArtifactUrl)).Entry;
+        return existing with { ReleasedAt = Patch.ReleasedAt } == Patch;
+
+        static string DescriptorUrl(string marker)
+        {
+            const string suffix = "/release.json";
+            if (!marker.EndsWith(suffix, StringComparison.Ordinal))
+                throw new InvalidDataException("The published artifact has an unexpected marker URL.");
+            return marker[..^suffix.Length] + "/" + FullSourceReleaseReference.DESCRIPTOR_NAME;
+        }
     }
 
     internal static List<ReleasePatch> RetainBetaVersions(ReleaseManifest feed, int retainBetaReleases)
