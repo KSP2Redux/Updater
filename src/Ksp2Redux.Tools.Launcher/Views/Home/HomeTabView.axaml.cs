@@ -73,8 +73,8 @@ public partial class HomeTabView : UserControl
 
     private async void ReportInstallIssue_OnClick(object? sender, RoutedEventArgs e)
     {
-        if (Model is { } model)
-            await model.ReportInstallIssueAsync(TopLevel.GetTopLevel(this));
+        if (Model is { } model && TopLevel.GetTopLevel(this) is { } owner)
+            await model.ReportInstallIssueAsync(owner.Launcher, owner.Clipboard);
     }
 
     private async void CopyInstallLog_OnClick(object? sender, RoutedEventArgs e)

@@ -5,6 +5,7 @@ using Avalonia.Headless.NUnit;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CodeHollow.FeedReader;
@@ -14,6 +15,7 @@ using Ksp2Redux.Tools.Launcher.ViewModels.Home;
 using Ksp2Redux.Tools.Launcher.Views;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using MsBox.Avalonia.Enums;
 
 namespace Ksp2Redux.Tools.Launcher.Tests.HeadlessTests;
 
@@ -78,6 +80,43 @@ public class InstallLogViewTest
         home.LogError(LogMessage.Literal("Missing bundle"));
         Pump();
         Assert.That(report.IsEffectivelyVisible, Is.True);
+    }
+
+    [AvaloniaTest]
+    [TestCase("opened", ButtonResult.Yes)]
+    [TestCase("declined", ButtonResult.Yes)]
+    [TestCase("exception", ButtonResult.Yes)]
+    [TestCase("declined", ButtonResult.No)]
+    public async Task ReportIssueOpensAnEnglishDraftAndOffersToCopyOnlyOnFailure(string outcome, ButtonResult answer)
+    {
+        var (window, home) = Start();
+        home.LogError(LogMessage.Literal("private log from my-secret-folder"));
+        Pump();
+        var clipboard = window.Clipboard!;
+        await clipboard.SetTextAsync("existing clipboard");
+        var launcher = new Mock<ILauncher>();
+        Uri? opened = null;
+        launcher.Setup(service => service.LaunchUriAsync(It.IsAny<Uri>())).Returns((Uri uri) =>
+        {
+            opened = uri;
+            return outcome == "exception" ? Task.FromException<bool>(new IOException("Browser unavailable"))
+                : Task.FromResult(outcome == "opened");
+        });
+        var messages = TestAppBuilder.MessageBoxService;
+        messages.Setup(service => service.ShowScrollableMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<double>(), ButtonEnum.YesNo, WindowStartupLocation.CenterOwner)).ReturnsAsync(answer);
+
+        await home.ReportInstallIssueAsync(launcher.Object, clipboard);
+
+        Assert.That(opened, Is.Not.Null);
+        Assert.That(opened!.GetLeftPart(UriPartial.Path), Is.EqualTo("https://github.com/KSP2Redux/Updater/issues/new"));
+        Assert.That(Uri.UnescapeDataString(opened.Query), Does.StartWith("?body=What were you installing")
+            .And.Contain("Copy Diagnostic Info").And.Contain("private information").And.Not.Contain("my-secret-folder"));
+        messages.Verify(service => service.ShowScrollableMessageBoxAsOwnedAsync(It.IsAny<string>(),
+            It.Is<string>(text => text.Contains(opened.AbsoluteUri)), It.IsAny<double>(), ButtonEnum.YesNo,
+            WindowStartupLocation.CenterOwner), outcome == "opened" ? Times.Never() : Times.Once());
+        bool copy = outcome != "opened" && answer == ButtonResult.Yes;
+        Assert.That(await clipboard.TryGetTextAsync(), Is.EqualTo(copy ? opened.AbsoluteUri : "existing clipboard"));
     }
 
     [AvaloniaTest]

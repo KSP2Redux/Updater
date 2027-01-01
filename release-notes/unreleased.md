@@ -10,6 +10,9 @@
 * Asks before the first switch to Omni. The prompt explains the backup choice, how to switch back and how much space you need on each drive.
 * Includes the install type, backup status and availability of the original game folder in copied diagnostics. Reports the current selection and the last update attempt separately.
 * Explains whether the launcher is applying a direct Omni update, combining several updates or rebuilding from original files.
+* Gives retry advice for failed downloads and explains when an Omni install stopped before applying a release. The CLI gives the same advice.
+* Records where the launcher and CLI cleaned up files, how many they removed and how many bytes those files contained. The CLI keeps these details in its log even in quiet mode.
+* Adds **Report issue** to the install log after an error. It opens an English GitHub draft or offers to copy the link if the browser cannot open it. You choose which logs to share.
 * Shows progress within large files while rebuilding and verifying the game, and counts files while preparing a rollback.
 * Shows the file check between clicking Launch and starting an Omni game. The CLI writes progress to stderr and respects `--quiet`.
 * Keeps embedded styles out of Community article previews.

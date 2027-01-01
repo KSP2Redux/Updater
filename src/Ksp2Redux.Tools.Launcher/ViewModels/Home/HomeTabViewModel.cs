@@ -3,6 +3,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Abstractions;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -139,13 +141,13 @@ public partial class HomeTabViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool HasInstallError { get; private set; }
 
-    internal Task ReportInstallIssueAsync(TopLevel? owner)
+    internal Task ReportInstallIssueAsync(ILauncher launcher, IClipboard? clipboard)
     {
         // Keep local paths and logs out of the URL. The reporter chooses what to share.
         const string prompt = "What were you installing and what happened?\n\n" +
             "Diagnostics (Settings > Copy Diagnostic Info)\n" +
             "Review the copied logs for private information before pasting them here.\n";
-        return ExternalLinkLauncher.LaunchAsync(owner,
+        return ExternalLinkLauncher.LaunchAsync(launcher, clipboard,
             $"https://github.com/KSP2Redux/Updater/issues/new?body={Uri.EscapeDataString(prompt)}", _messageBoxService, _log);
     }
 

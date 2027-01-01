@@ -1318,7 +1318,13 @@ Without updating you cannot install new Redux versions.</value>
   </data>
   <data name="Link.Failed.Message" xml:space="preserve">
     <value>Couldn't open the link: {0}</value>
-    <comment>Message box text. {0} = the reason, in English.</comment>
+    <comment>Message box text when there is no clipboard. {0} = the web address.</comment>
+  </data>
+  <data name="Link.Failed.Copy" xml:space="preserve">
+    <value>Couldn't open your browser. Copy this link to the clipboard?
+
+{0}</value>
+    <comment>Message box text when a link could not be opened. {0} = the web address.</comment>
   </data>
   <data name="Config.SaveFailed.Title" xml:space="preserve">
     <value>Couldn't Save Settings</value>
