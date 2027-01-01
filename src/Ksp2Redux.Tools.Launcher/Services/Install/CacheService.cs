@@ -697,7 +697,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                     if (!recorded || fileSystem.Directory.Exists(absent)) throw UnsafeInterruptedRestore();
                     fileSystem.Directory.CreateDirectory(fileSystem.Path.GetDirectoryName(live)!);
                     recovery?.ClearRestoreConflict(live);
-                    fileSystem.File.Move(saved, live, overwrite: upgrade?.TryConsumeFile(live) == true);
+                    fileSystem.File.Move(saved, live, overwrite: upgrade?.TryConsumeFile(live, out _) == true);
                 }
                 else if (fileSystem.Directory.Exists(absent))
                 {
@@ -784,7 +784,7 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
         }
     }
 
-    internal static void DeleteRestoreDirectory(IFileSystem fs, string directory)
+    internal static void DeleteRestoreDirectory(IFileSystem fs, string directory, CleanupAudit? audit = null)
     {
         if (LegacyRestoreScope.Current is null)
         {
@@ -792,12 +792,12 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
             return;
         }
 
-        ClearOutFolder(fs, directory, null, fs.Path.GetFileName(directory));
+        ClearOutFolder(fs, directory, null, fs.Path.GetFileName(directory), audit: audit);
         fs.Directory.Delete(directory);
     }
 
     private static bool ClearOutFolder(IFileSystem fs, string dir, IReadOnlyList<string>? ignored, string prefix = "",
-        LegacyFileRecovery? recovery = null)
+        LegacyFileRecovery? recovery = null, CleanupAudit? audit = null)
     {
         if (ignored is not null && IsIgnored(fs, dir, prefix, ignored))
         {
@@ -825,16 +825,19 @@ public partial class CacheService(IFileSystem fileSystem, IZipFileService zipFil
                 case FileAction.Preserve:
                     continue;
             }
-            upgrade?.Require(file.FullName, directory: false);
+            // Keep the log write outside the final check of the saved file.
+            audit?.Start();
+            long? length = upgrade?.Require(file.FullName, directory: false);
             // Windows refuses to delete a read-only file.
             file.IsReadOnly = false;
             file.Delete();
+            audit?.Removed(length);
         }
 
         foreach (var directory in info.GetDirectories())
         {
             string child = fs.Path.Combine(prefix, directory.Name);
-            if (ClearOutFolder(fs, directory.FullName, ignored, child, recovery))
+            if (ClearOutFolder(fs, directory.FullName, ignored, child, recovery, audit))
             {
                 // A file can arrive after GetFiles. Never sweep it up with its parent.
                 directory.Delete();

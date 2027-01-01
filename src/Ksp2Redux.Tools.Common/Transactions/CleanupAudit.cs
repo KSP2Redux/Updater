@@ -49,7 +49,7 @@ internal sealed class CleanupAudit(Action<string>? log, string operation, string
 
     public void Dispose()
     {
-        if (log is null || (Complete && _files == 0 && TotalsKnown))
+        if (log is null || (!_started && Complete && _files == 0 && TotalsKnown))
             return;
         string totals = TotalsKnown
             ? $"removedFiles={_files} removedBytes={_bytes}"

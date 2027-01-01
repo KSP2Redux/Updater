@@ -115,7 +115,7 @@ public partial class FullSourcePreparationService : IFullSourcePreparationServic
         _os = os;
         _paths = new InstallTransactionEngine(fileSystem, space.GetAvailableFreeSpace, validateFileStreams: validateFileStreams)
         {
-            CleanupLog = log is null ? null : message => log.Info(message)
+            CleanupLog = log is null ? null : message => log.Info(message, member: nameof(InstallTransactionEngine.CleanupLog))
         };
         _archive = new StockArchive(fileSystem, zip, availableSpace: space.GetAvailableFreeSpace) { CleanupLog = _paths.CleanupLog };
         _pipeline = new ReleaseRecipePipeline(fileSystem, validateFileStreams);

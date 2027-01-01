@@ -1,4 +1,3 @@
-using System.IO.Abstractions;
 using System.Text.Json;
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Common.Restoration;
@@ -125,24 +124,7 @@ public partial class FullSourcePreparationService
                 audit.Complete = true;
                 return;
             }
-            // Use the existing validation walk. A failed recursive delete has no reliable partial count.
-            int count = 0;
-            long bytes = 0;
-            foreach (var child in _fs.DirectoryInfo.New(path).EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
-            {
-                _paths.ValidateControlledPath(child.FullName);
-                if (child is IFileInfo entry)
-                {
-                    count++;
-                    bytes += entry.Length;
-                }
-            }
-            if (count != 0)
-                audit.Start();
-            audit.TotalsKnown = false;
-            _fs.Directory.Delete(path, true);
-            audit.Removed(bytes, count);
-            audit.TotalsKnown = true;
+            _paths.DeleteValidatedDirectory(path, audit, static (fs, directory) => fs.Directory.Delete(directory, true));
             audit.Complete = true;
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or InvalidDataException)

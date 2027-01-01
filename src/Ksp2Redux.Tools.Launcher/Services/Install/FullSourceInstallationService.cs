@@ -79,7 +79,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         _cleanup = cleanup;
         _engine = engine ?? new InstallTransactionEngine(fileSystem, diskSpace.GetAvailableFreeSpace)
         {
-            CleanupLog = message => log.Info(message)
+            CleanupLog = message => log.Info(message, member: nameof(InstallTransactionEngine.CleanupLog))
         };
         _archive = new StockArchive(fileSystem, zipFileService, availableSpace: diskSpace.GetAvailableFreeSpace,
             compressEntries: operatingSystem.IsWindows()) { CleanupLog = _engine.CleanupLog };
@@ -388,6 +388,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
 
     private void ClearLegacyArtifacts(string root, bool preserveRedux)
     {
+        using var audit = _engine.TrackCleanup("legacy-artifacts", root);
         if (!preserveRedux)
         {
             string redux = At(root, "Redux");
@@ -403,32 +404,41 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 {
                     if ((hasConfig && string.Equals(child, config, RootComparison)) ||
                         (hasCore && string.Equals(child, core, RootComparison))) continue;
-                    RemoveLegacyConversionArtifact(redux, _fs.Path.GetFileName(child));
+                    RemoveLegacyConversionArtifact(redux, _fs.Path.GetFileName(child), audit);
                 }
             }
             else
             {
-                RemoveLegacyConversionArtifact(root, "Redux");
+                RemoveLegacyConversionArtifact(root, "Redux", audit);
             }
         }
         foreach (string relative in new[] { "pm_cache", "prepatched.nodelete", "pm_summary.log" })
-            RemoveLegacyConversionArtifact(root, relative);
+            RemoveLegacyConversionArtifact(root, relative, audit);
+        audit.Complete = true;
     }
 
-    private void RemoveLegacyConversionArtifact(string root, string relative)
+    private void RemoveLegacyConversionArtifact(string root, string relative, CleanupAudit audit)
     {
         string path = At(root, relative);
         _engine.ValidateControlledPath(path);
         if (_fs.Directory.Exists(path))
         {
+            if (LegacyRestoreScope.Current is null)
+            {
+                _engine.DeleteValidatedDirectory(path, audit, static (fs, directory) => CacheService.DeleteRestoreDirectory(fs, directory));
+                return;
+            }
+            // A snapshot authorizes each removal separately and already verifies its length.
             foreach (string child in _fs.Directory.EnumerateFileSystemEntries(path, "*", SearchOption.AllDirectories))
                 _engine.ValidateControlledPath(child);
-            CacheService.DeleteRestoreDirectory(_fs, path);
+            CacheService.DeleteRestoreDirectory(_fs, path, audit);
         }
         else if (_fs.File.Exists(path))
         {
-            LegacyRestoreScope.Current?.Require(path, directory: false);
+            audit.Start();
+            long? length = LegacyRestoreScope.Current?.Require(path, directory: false) ?? audit.StartFile(_fs, path);
             _fs.File.Delete(path);
+            audit.Removed(length);
         }
     }
 

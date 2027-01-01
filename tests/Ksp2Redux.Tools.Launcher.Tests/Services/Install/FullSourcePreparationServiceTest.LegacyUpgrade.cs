@@ -699,6 +699,60 @@ public partial class FullSourcePreparationServiceTest
             Is.EqualTo(corruptCachedMarker ? 2 : 1));
     }
 
+    [Test]
+    public async Task LegacyUpgrade_ReportsOnlyConversionArtifactsAndKeepsPlayerFiles()
+    {
+        var fixture = Create();
+        PutLegacyBackup(fixture);
+        Put(fixture.Fs, fixture.Install, "pm_cache/sub/cache.bin", "cache"u8.ToArray());
+        Put(fixture.Fs, fixture.Install, "pm_summary.log", "log"u8.ToArray());
+        Put(fixture.Fs, fixture.Install, "Redux/Config/player.json", "settings"u8.ToArray());
+        using var services = (ServiceProvider)Services(fixture);
+        Mock.Get(services.GetRequiredService<ICacheRestore>()).Setup(cache => cache.Restore(false, true))
+            .Callback(() => fixture.Fs.File.Delete(BackupPath(fixture)));
+
+        await services.GetRequiredService<IInstallPlanService>().ApplyToFolder(await SelectedPlan(fixture),
+            fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        Assert.That(fixture.Fs.Directory.Exists(At(fixture.Fs, fixture.Install, "pm_cache")), Is.False);
+        Assert.That(fixture.Fs.File.Exists(At(fixture.Fs, fixture.Install, "pm_summary.log")), Is.False);
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, "Redux/Config/player.json")), Is.EqualTo("settings"));
+        Assert.That(fixture.CleanupMessages.Where(message => message.Contains("operation=legacy-artifacts")), Is.EqualTo(new[]
+        {
+            $"Starting cleanup operation=legacy-artifacts root=\"{fixture.Install}\"",
+            $"Cleanup operation=legacy-artifacts root=\"{fixture.Install}\" removedFiles=2 removedBytes=8 complete=True"
+        }));
+    }
+
+    [TestCase("pm_cache/sub/replaced.bin", true)]
+    [TestCase("pm_cache/sub/replaced.bin", false)]
+    [TestCase("pm_summary.log", false)]
+    public async Task LegacyUpgrade_ReportsPartialCleanupAndPreservesAReplacement(string changed, bool earlierFile)
+    {
+        var fixture = Create();
+        PutLegacyBackup(fixture);
+        if (earlierFile)
+            Put(fixture.Fs, fixture.Install, "pm_cache/first.bin", "first"u8.ToArray());
+        Put(fixture.Fs, fixture.Install, changed, "original"u8.ToArray());
+        // A player can replace a file while the first log write is in progress.
+        fixture.Diagnostics.Setup(log => log.Info(It.Is<string>(line => line.StartsWith("Starting cleanup operation=legacy-artifacts")),
+                It.IsAny<string>(), It.IsAny<string>()))
+            .Callback(() => Put(fixture.Fs, fixture.Install, changed, "personal"u8.ToArray()));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Coordinator().UpgradeLegacyAsync(fixture.Entry.Id, () =>
+        {
+            fixture.Fs.File.Delete(BackupPath(fixture));
+            return Task.CompletedTask;
+        }, () => throw new InvalidOperationException("The release should not be prepared."), _ => { }, CancellationToken.None, fixture.Install));
+
+        string retained = fixture.Fs.Directory.GetDirectories(fixture.Root, ".redux-rollback-*-failed").Single();
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, retained, changed)), Is.EqualTo("personal"));
+        Assert.That(fixture.Fs.File.ReadAllText(At(fixture.Fs, fixture.Install, changed)), Is.EqualTo("original"));
+        string totals = earlierFile ? "removedFiles=1 removedBytes=5" : "removedFiles=0 removedBytes=0";
+        Assert.That(fixture.CleanupMessages, Does.Contain(
+            $"Cleanup operation=legacy-artifacts root=\"{fixture.Install}\" {totals} complete=False"));
+    }
+
     [TestCase(false, false, false), TestCase(true, false, false), TestCase(false, false, true)]
     [TestCase(false, true, false), TestCase(true, true, false), TestCase(false, true, true)]
     public async Task LegacyUpgrade_SelectedPlanUninstallsBeforeStockVerification(bool damageStock, bool viaCli, bool badAuthority)

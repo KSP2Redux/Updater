@@ -17,6 +17,35 @@ public partial class InstallTransactionEngine
 
     internal CleanupAudit TrackCleanup(string operation, string root) => new(CleanupLog, operation, root);
 
+    // Reuse the required validation walk. A failed recursive delete has no reliable partial count.
+    internal void DeleteValidatedDirectory(string path, CleanupAudit audit, Action<IFileSystem, string> delete)
+    {
+        int count = 0;
+        long bytes = 0;
+        foreach (var child in _fileSystem.DirectoryInfo.New(path).EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
+        {
+            ValidateControlledPath(child.FullName);
+            if (CleanupLog is null || child is not IFileInfo file)
+                continue;
+            count++;
+            try
+            {
+                bytes += file.Length;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                audit.TotalsKnown = false;
+            }
+        }
+        if (count != 0)
+            audit.Start();
+        bool known = audit.TotalsKnown;
+        audit.TotalsKnown = false;
+        delete(_fileSystem, path);
+        audit.Removed(bytes, count);
+        audit.TotalsKnown = known;
+    }
+
     private const string RETIREMENT_INTENT = "payload-retirement.json";
     private const string RETIREMENT_CANDIDATE = "payload-retirement.pending";
     private const string RETIREMENT_COMPLETE = "payload-retirement.complete";
