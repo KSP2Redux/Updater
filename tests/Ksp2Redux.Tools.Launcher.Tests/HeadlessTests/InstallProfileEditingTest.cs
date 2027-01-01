@@ -2,14 +2,17 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.NUnit;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using CodeHollow.FeedReader;
 using Ksp2Redux.Tools.Launcher.Localization;
+using Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 using Ksp2Redux.Tools.Launcher.Services.Install;
 using Ksp2Redux.Tools.Launcher.ViewModels;
 using Ksp2Redux.Tools.Launcher.ViewModels.Settings;
 using Ksp2Redux.Tools.Launcher.Views;
+using Ksp2Redux.Tools.Launcher.Views.Home;
 using Ksp2Redux.Tools.Launcher.Views.Settings;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -46,6 +49,83 @@ public class InstallProfileEditingTest
 
     private static SettingsTabView SettingsView(MainWindow window) =>
         window.GetVisualDescendants().OfType<SettingsTabView>().Single();
+
+    [AvaloniaTest]
+    [TestCase(false, "continue", true)]
+    [TestCase(true, "enter", false)]
+    [TestCase(false, "cancel", null)]
+    [TestCase(true, "escape", null)]
+    [TestCase(false, "close", null)]
+    [TestCase(true, "cancel-install", null)]
+    public async Task StockBackupWindowUpdatesSpaceAndOnlyContinuesOnConfirmation(bool keep, string action, bool? expected)
+    {
+        var owner = new Window();
+        owner.Show();
+        var dialog = new StockBackupWindow(keep, "12 GB", "30 GB");
+        try
+        {
+            using var cancellation = new CancellationTokenSource();
+            Task<bool?> choice = dialog.ShowChoiceAsync(owner, cancellation.Token);
+            RunJobs();
+            var estimate = dialog.FindControl<TextBlock>("SpaceEstimate")!;
+            var yes = dialog.FindControl<RadioButton>("KeepBackup")!;
+            var no = dialog.FindControl<RadioButton>("SkipBackup")!;
+            Assert.That(estimate.Text, Is.EqualTo(keep ? "30 GB" : "12 GB"));
+            Assert.That(yes.IsChecked == true, Is.EqualTo(keep));
+            Assert.That(no.IsChecked == true, Is.EqualTo(!keep));
+            (keep ? no : yes).IsChecked = true;
+            RunJobs();
+            Assert.That(estimate.Text, Is.EqualTo(keep ? "12 GB" : "30 GB"));
+            switch (action)
+            {
+                case "enter":
+                    dialog.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+                    break;
+                case "escape":
+                    dialog.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                    break;
+                case "close":
+                    dialog.Close();
+                    break;
+                case "cancel-install":
+                    await Task.Run(cancellation.Cancel);
+                    break;
+                default:
+                    dialog.FindControl<Button>(action == "continue" ? "ContinueButton" : "CancelButton")!
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    break;
+            }
+            RunJobs();
+            Assert.That(await choice.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(expected));
+            Assert.That(dialog.IsVisible, Is.False);
+        }
+        finally
+        {
+            if (dialog.IsVisible)
+                dialog.Close();
+            owner.Close();
+        }
+    }
+
+    [AvaloniaTest]
+    public void ACommittedBackupChoiceRefreshesTheExistingSettingsRow()
+    {
+        var (window, settings) = Start();
+        var config = TestAppBuilder.ServiceProvider.GetRequiredService<ILauncherConfigService>();
+        var entry = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>().ActiveEntry!;
+        var row = settings.SelectedInstall!;
+        bool selected = !row.KeepStockBackup;
+        int saves = 0;
+        config.ConfigSaved += () => saves++;
+
+        entry.KeepStockBackup = selected;
+        config.Save();
+        RunJobs();
+
+        Assert.That(row.KeepStockBackup, Is.EqualTo(selected));
+        Assert.That(saves, Is.EqualTo(1));
+        window.Close();
+    }
 
     [AvaloniaTest]
     public void BackupChoiceCannotChangeWhileAnInstallIsRunning()

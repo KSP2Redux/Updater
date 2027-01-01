@@ -9,6 +9,7 @@ using MsBox.Avalonia.Models;
 
 using Ksp2Redux.Tools.Launcher.Localization;
 using Ksp2Redux.Tools.Launcher.Views;
+using Ksp2Redux.Tools.Launcher.Views.Home;
 
 namespace Ksp2Redux.Tools.Launcher.Services.Infrastructure;
 
@@ -35,6 +36,9 @@ public interface IMessageBoxService
     /// </summary>
     /// <param name="folderOnlyMessage">The required original edition when Steam cannot supply it, or null to offer both options.</param>
     Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync(string? folderOnlyMessage = null);
+
+    /// <summary>Returns the selected stock backup policy, or null if the player cancels.</summary>
+    Task<bool?> ShowStockBackupChoiceAsOwnedAsync(bool keep, string withoutBackup, string withBackup, CancellationToken ct);
 
     /// <summary>
     /// Confirms something that already happened with a short message at the bottom of the main window,
@@ -85,6 +89,11 @@ public class MessageBoxService(ILocalizationService localization) : IMessageBoxS
 
     public Task<ButtonResult> ShowStockSourceChoiceAsOwnedAsync(string? folderOnlyMessage = null) =>
         ShowStockSourceChoiceAsync(OwnerWindow, folderOnlyMessage);
+
+    public Task<bool?> ShowStockBackupChoiceAsOwnedAsync(bool keep, string withoutBackup, string withBackup, CancellationToken ct) =>
+        OwnerWindow is { } owner
+            ? new StockBackupWindow(keep, withoutBackup, withBackup).ShowChoiceAsync(owner, ct)
+            : Task.FromResult<bool?>(null);
 
     internal async Task<ButtonResult> ShowStockSourceChoiceAsync(Window? owner, string? folderOnlyMessage = null)
     {

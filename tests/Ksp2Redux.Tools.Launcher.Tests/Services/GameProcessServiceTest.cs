@@ -56,6 +56,46 @@ public class GameProcessServiceTest
     }
 
     [Test]
+    public async Task MacGameTrackingRetriesTransientProcessListErrors()
+    {
+        int attempt = 0;
+        var service = new GameProcessService(Mock.Of<IOperatingSystemService>(os => os.IsMacOS()),
+            Mock.Of<IWineRuntimeService>(), Mock.Of<ILogService>(), new MockFileSystem())
+        {
+            FindMacPlayers = () => ++attempt switch
+            {
+                1 or 3 or 5 => throw new IOException("ps failed"),
+                2 or 4 => [(123, true)],
+                _ => []
+            }
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Assert.That(await service.WaitForStartAsync("/game", TimeSpan.FromSeconds(5), timeout.Token), Is.True);
+        Assert.That(await service.WaitForStartAsync(TimeSpan.FromSeconds(5), timeout.Token), Is.True);
+        await service.WaitForExitAsync(timeout.Token);
+        Assert.That(attempt, Is.EqualTo(6));
+    }
+
+    [Test]
+    public async Task FailedMacInspectionCannotSignalExitOrBypassGuards()
+    {
+        int attempts = 0;
+        var service = new GameProcessService(Mock.Of<IOperatingSystemService>(os => os.IsMacOS()),
+            Mock.Of<IWineRuntimeService>(), Mock.Of<ILogService>(), new MockFileSystem())
+        {
+            FindMacPlayers = () => { attempts++; throw new IOException("ps is unavailable"); }
+        };
+        Assert.That(service.IsRunning(), Is.True);
+        Assert.Throws<IOException>(() => service.IsRunning("/game"));
+        Assert.That(attempts, Is.EqualTo(2));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAsync<IOException>(() => service.WaitForExitAsync(timeout.Token));
+        Assert.That(attempts, Is.InRange(4, 6));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        await Assert.CatchAsync<OperationCanceledException>(() => service.WaitForStartAsync(TimeSpan.FromSeconds(10), cancellation.Token));
+    }
+
+    [Test]
     public async Task ProtonGameIsDetectedAfterUnityRenamesTheMainThread()
     {
         var fs = new MockFileSystem(options => options.SimulatingOperatingSystem(SimulationMode.Linux));

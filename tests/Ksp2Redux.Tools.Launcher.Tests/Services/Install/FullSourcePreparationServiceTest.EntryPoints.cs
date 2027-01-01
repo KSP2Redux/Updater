@@ -53,7 +53,7 @@ public partial class FullSourcePreparationServiceTest
         {
             Assert.That(estimate.KeepStockBackup, Is.EqualTo(keep));
             prompts++;
-            return Task.FromResult(false);
+            return Task.FromResult<bool?>(null);
         };
         using var services = (ServiceProvider)Services(fixture);
         var service = services.GetRequiredService<IInstallPlanService>();
@@ -429,7 +429,7 @@ public partial class FullSourcePreparationServiceTest
     }
 
     private static async Task<HomeTabViewModel> OpenHomeAsync(Fixture fixture, IServiceProvider? services = null,
-        IMessageBoxService? messages = null)
+        IMessageBoxService? messages = null, ISteamDialogService? stockDialogs = null)
     {
         services ??= Services(fixture);
         var installs = services.GetRequiredService<IKsp2InstallService>();
@@ -441,36 +441,74 @@ public partial class FullSourcePreparationServiceTest
             services.GetRequiredService<IInstallPlanService>(), Mock.Of<IUpdateService>(), fixture.Os.Object,
             messages ?? Mock.Of<IMessageBoxService>(), services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,
             Mock.Of<ILogService>(), Mock.Of<IWineRuntimeService>(), services.GetRequiredService<IGameProcessService>(),
-            services.GetRequiredService<IInstallationStateService>());
+            services.GetRequiredService<IInstallationStateService>(), steamDialogs: stockDialogs);
     }
 
     [AvaloniaTest]
-    [TestCase(false, ButtonResult.No)]
-    [TestCase(true, ButtonResult.Cancel)]
-    [TestCase(false, ButtonResult.Yes)]
-    [TestCase(true, ButtonResult.Yes)]
-    public async Task FirstOmniInstall_HomeExplainsRecoveryAndRespectsTheAnswer(bool keep, ButtonResult answer)
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task PickingAnotherStockFolderOnlyRepeatsTheBackupQuestionIfThePreferenceChanged(bool changed)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = true;
+        fixture.Entry.FullSourceRetainedUnownedFiles.Add(BUNDLE);
+        Put(fixture.Fs, fixture.Install, BUNDLE, fixture.Fs.File.ReadAllBytes(At(fixture.Fs, fixture.Root, "frozen-target/" + BUNDLE)));
+        var messages = new Mock<IMessageBoxService>();
+        messages.Setup(m => m.ShowStockBackupChoiceAsOwnedAsync(true, It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        messages.Setup(m => m.ShowStockBackupChoiceAsOwnedAsync(false, It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        messages.SetupSequence(m => m.ShowStockSourceChoiceAsOwnedAsync(It.IsAny<string?>()))
+            .ReturnsAsync(ButtonResult.Yes).ReturnsAsync(ButtonResult.Cancel);
+        var folders = new Mock<ISteamDialogService>();
+        folders.Setup(dialog => dialog.PickStockSourceAsync(false)).ReturnsAsync(() =>
+        {
+            if (changed)
+                fixture.Entry.KeepStockBackup = false;
+            return fixture.StockRoot;
+        });
+        var home = await OpenHomeAsync(fixture, messages: messages.Object, stockDialogs: folders.Object);
+        home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
+
+        await home.UpdateRedux();
+
+        folders.Verify(dialog => dialog.PickStockSourceAsync(false), Times.Once);
+        Assert.That(fixture.Entry.StockSourceFolder, Is.EqualTo(fixture.StockRoot));
+        Assert.That(fixture.Entry.KeepStockBackup, Is.EqualTo(changed));
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.True);
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.EqualTo(changed));
+        messages.Verify(m => m.ShowStockBackupChoiceAsOwnedAsync(It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Exactly(changed ? 2 : 1));
+    }
+
+    [AvaloniaTest]
+    [TestCase(false, null)]
+    [TestCase(true, null)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    public async Task FirstOmniInstall_HomeOffersBothSpaceEstimatesAndRespectsTheAnswer(bool keep, bool? answer)
     {
         var fixture = Create();
         fixture.Entry.KeepStockBackup = keep;
         var messages = new Mock<IMessageBoxService>();
-        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.IsAny<string>(), It.IsAny<string>(),
-            ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(answer);
+        messages.Setup(m => m.ShowStockBackupChoiceAsOwnedAsync(keep, It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(answer);
         var home = await OpenHomeAsync(fixture, messages: messages.Object);
         home.SelectedVersion = home.Versions.Single(version => version.Channel == CHANNEL);
         await home.UpdateRedux();
 
-        messages.Verify(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.Contains("Omni")),
-            It.Is<string>(text => text.Contains(VERSION) && text.Contains("game drive") && text.Contains("MiB") &&
-                text.Contains("saves") && text.Contains(keep ? "will keep" : "won't keep") && text.Contains("Settings") == !keep),
-            ButtonEnum.YesNo, Icon.Question, null, Avalonia.Controls.WindowStartupLocation.CenterOwner), Times.Once);
-        bool installed = answer == ButtonResult.Yes;
+        messages.Verify(m => m.ShowStockBackupChoiceAsOwnedAsync(keep,
+            It.Is<string>(text => text.Contains("game drive") && text.Contains("MiB")),
+            It.Is<string>(text => text.Contains("game drive") && text.Contains("MiB")),
+            It.IsAny<CancellationToken>()), Times.Once);
+        bool installed = answer.HasValue;
         Assert.That(home.LastInstallAttempt.InstallId, Is.EqualTo(fixture.Entry.Id));
         Assert.That(home.LastInstallAttempt.Description, Does.Contain($"stock to Omni {VERSION}"));
         if (installed)
             Assert.That(home.LastInstallAttempt.Description, Does.Contain("route=Stock"));
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.EqualTo(installed));
-        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.EqualTo(installed && keep));
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.EqualTo(answer == true));
+        Assert.That(fixture.Entry.KeepStockBackup, Is.EqualTo(answer ?? keep));
         AssertTree(fixture.Fs, fixture.Install, installed ? fixture.Target : fixture.Stock);
     }
 
@@ -586,9 +624,8 @@ public partial class FullSourcePreparationServiceTest
         var feeds = services.GetRequiredService<IReleasesFeedService>();
         feeds.Add(feed);
         var messages = new Mock<IMessageBoxService>();
-        messages.Setup(m => m.ShowMessageBoxAsOwnedAsync(It.Is<string>(title => title.Contains("Omni")),
-            It.Is<string>(text => text.Contains(VERSION)), ButtonEnum.YesNo, Icon.Question, null,
-            Avalonia.Controls.WindowStartupLocation.CenterOwner)).ReturnsAsync(ButtonResult.Yes);
+        messages.Setup(m => m.ShowStockBackupChoiceAsOwnedAsync(fixture.Entry.KeepStockBackup, It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(fixture.Entry.KeepStockBackup);
         var home = new HomeTabViewModel(installs, fixture.Configuration.Object, feeds,
             services.GetRequiredService<IInstallPlanService>(), Mock.Of<IUpdateService>(), fixture.Os.Object,
             messages.Object, services.GetRequiredService<IEnvironmentProvider>(), fixture.Fs,

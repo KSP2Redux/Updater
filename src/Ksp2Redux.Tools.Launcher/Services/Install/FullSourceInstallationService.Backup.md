@@ -1,6 +1,17 @@
 # Original backup adoption and legacy upgrades
 
-Stock backup retention defaults to off for new profiles. Existing choices are preserved.
+Stock backup retention defaults to off for new profiles. The first interactive
+installation that offers this option shows the profile setting and both choices.
+The space estimate follows the selected option. The launcher checks the selected
+budget before copying or removing the old install. The choice stays with the
+installation plan until commit, when the launcher saves it for this profile.
+Cancellation and rollback leave the profile unchanged. Subsequent updates, repairs
+and CLI installs use the profile preference without a prompt.
+
+An installation without an archive records `BackupOmitted` in its catalog.
+Launcher 0.6.5.3 rejects that record even though its format number is still 1.
+Use a compatible launcher to restore stock or select an older game build.
+
 When enabled the catalog pins the original
 stock archive across updates and repairs. A complete canonical uninstall.zip can also be
 adopted after verification against the selected publisher-pinned stock contract.
@@ -36,6 +47,9 @@ the upgrade stops before uninstall. After a successful upgrade, files from the
 rollback snapshot that cannot be identified as game content or a surviving
 copy are kept separately. The launcher logs the preserved folder for review.
 Legacy uninstall first checks that its snapshot covers the files it will remove.
+The log identifies the temporary rollback folder when copying begins and reports
+the verified path before uninstall. If the launcher stops unexpectedly, leave
+that folder in place while checking the installation and its recovery state.
 It reverts BundleConversion through its journal and unrecorded-edit scan, then
 restores uninstall.zip. Parking a directory or preference removes permission to
 replace that path, including its descendants. Unexpected arrivals stop cleanup.

@@ -259,12 +259,13 @@ public partial class FullSourcePreparationService
             log?.Invoke(Loc.Message("Install.PrepatchPreserved", previous));
     }
 
-    private async Task<RecipeSource> PreparePrepatchSourceAsync(FullSourceReleaseDescriptor descriptor,
+    private async Task<RecipeSource> PreparePrepatchSourceAsync(AuthorityRelease release,
         StockBaselineManifest prepatch, ReleaseRecipeManifest recipe, FullSourceTargetRetention? retention,
         FullSourceStockPreparation? stockPreparation, CancellationToken ct, Action<LogMessage>? reportPreparation,
         Guid? installationId, bool ownStage, ManagedInstallBudget? budget, RecipeSource? admitted)
     {
         using var timing = RecipePerformance.Measure("install-prepatch-total");
+        var descriptor = release.Descriptor;
         if (_os.IsWindows())
             await Task.Run(() => DiscardVerifiedPrepatchCopies(prepatch, ct), ct);
         string final = BaselineRoot(prepatch);
@@ -316,7 +317,7 @@ public partial class FullSourcePreparationService
             if (stockPreparation is { ExistingArchive: null, SourceRoot.Length: > 0 })
                 admitted = new RecipeSource(stockPreparation.Stock, stockPreparation.SourceRoot);
             (original, distribution) = await SelectPrepatchOriginalAsync(descriptor, prepatch, admitted, ct,
-                reportPreparation, installationId, inputs, selectedFolderChecked);
+                reportPreparation, installationId, inputs, selectedFolderChecked, release.ConfirmedStockBackup);
             if (_os.IsWindows())
             {
                 // Recheck against the selected storefront and exact original files.
@@ -542,11 +543,12 @@ public partial class FullSourcePreparationService
     /// <param name="installationId">The installation requesting stock inputs.</param>
     /// <param name="recipeInputs">Required normalized files when preparing a Windows release.</param>
     /// <param name="selectedFolderChecked">True if the selected folder was already checked before trying other archives.</param>
+    /// <param name="confirmedStockBackup">The choice for this installation, or null to use the saved setting.</param>
     /// <returns>The complete storefront contract and source, marked as projected if only the overlay inputs were verified.</returns>
     internal async Task<(RecipeSource Source, string Distribution)> SelectPrepatchOriginalAsync(
         FullSourceReleaseDescriptor descriptor, StockBaselineManifest prepatch, RecipeSource? admitted,
         CancellationToken ct, Action<LogMessage>? reportPreparation = null, Guid? installationId = null,
-        StockBaselineManifest? recipeInputs = null, bool selectedFolderChecked = false)
+        StockBaselineManifest? recipeInputs = null, bool selectedFolderChecked = false, bool? confirmedStockBackup = null)
     {
         using var timing = RecipePerformance.Measure("install-prepatch-original-source");
         ct.ThrowIfCancellationRequested();
@@ -561,8 +563,9 @@ public partial class FullSourcePreparationService
         {
             var definitions = BaselineDefinitions(descriptor);
             original = paths is null
-                ? await SelectBaselineAsync(definitions, ct, reportPreparation: reportPreparation, installationId: installationId)
-                : await SelectVerifiedBaselineAsync(definitions, ct, null, null, reportPreparation, installationId, paths);
+                ? await SelectBaselineAsync(definitions, ct, reportPreparation: reportPreparation, installationId: installationId,
+                    confirmedStockBackup: confirmedStockBackup)
+                : await SelectVerifiedBaselineAsync(definitions, ct, null, null, reportPreparation, installationId, paths, confirmedStockBackup);
         }
         string distribution = MatchPrepatchDistribution(descriptor, prepatch, original)
             ?? throw new InvalidDataException("No pinned storefront prepatch matches the verified original stock contract.");

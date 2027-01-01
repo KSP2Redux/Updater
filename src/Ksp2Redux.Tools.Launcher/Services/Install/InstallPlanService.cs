@@ -258,7 +258,8 @@ public class InstallPlanService(IFileSystem fileSystem, ICacheService cacheServi
                 return;
             }
             Func<StockBaselineManifest, ManagedInstallBudget>? preflightUpdate = hasCatalog && fullSource is FullSourceInstallationService managed
-                ? target => managed.PreflightManagedInstall(entry.Id, install, installedRelease, target, installPlan.IsFullSourceRepair, ct)
+                ? target => managed.PreflightManagedInstall(entry.Id, install, installedRelease, target, installPlan.IsFullSourceRepair, ct,
+                    installPlan.ConfirmedStockBackup)
                 : null;
             var (prepared, stock) = preparation is FullSourcePreparationService production
                 ? await production.FetchOwnedSelectedPlanAsync(installPlan, entry.Id, hasCatalog, installedRelease, ct, downloadProgress, log, preflight,

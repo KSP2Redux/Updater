@@ -64,6 +64,9 @@ public record FullSourcePreparedTarget(FullSourceReleaseIdentity Identity, Stock
     // The ordinary feed-selected installer owns this prepared stage for a single apply.
     internal bool MayConsumeSource { get; init; }
 
+    // A first install can choose a different policy after the coordinator acquired its profile lease.
+    internal bool? ConfirmedStockBackup { get; init; }
+
     internal PreparedStockArchive? PreparedArchive { get; init; }
     internal (string Path, StockBaselineManifest Stock)? VerifiedBackupSource { get; init; }
 
@@ -114,7 +117,10 @@ public record FullSourceStockPreparation(StockBaselineManifest Stock, string Sou
     StockBaselineManifest CurrentOwned, IReadOnlyList<string> RetainedUnownedFiles,
     IReadOnlyList<string> UnownedDirectories, Guid? InstallationId = null,
     FullSourceReleaseIdentity? Release = null, FeedInfo? AuthorityFeed = null, StockBaselineFile? ExistingArchive = null,
-    StockArchiveSources? RecoverySources = null);
+    StockArchiveSources? RecoverySources = null)
+{
+    internal bool? ConfirmedStockBackup { get; init; }
+}
 
 /// <summary>
 /// The release and storefront authentication boundary used by both launcher interfaces.

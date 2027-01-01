@@ -245,9 +245,15 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         if (_launcherConfigService.Config.AutoSwitchedToStable ||
             _ksp2InstallService.ActiveEntry is not { ReleaseChannel: ReleaseChannels.SNAPSHOT } entry ||
-            _ksp2InstallService.Ksp2 is not { Distribution: Distribution.Redux, GameVersion: { } installed } ||
+            _ksp2InstallService.Ksp2 is not { Distribution: Distribution.Redux, GameVersion: { } installed } install ||
             !_releasesFeedService.ReleasesFeed.TryGetValue(ReleaseChannels.STABLE, out var feed) ||
-            feed.GetLatestVersion()?.IsNewerThan(installed) != true)
+            feed.GetLatestVersion() is not { } latest || !latest.IsNewerThan(installed))
+            return;
+
+        // Follow the picker for early builds with a stale embedded version and managed games
+        // that would need an explicit switch back to a legacy patch.
+        var plan = feed.GetFullSourcePlan(latest);
+        if (install.IsInstalledVersion(latest, plan) || install.RequiresExplicitSelection(latest, plan))
             return;
 
         _launcherConfigService.Config.AutoSwitchedToStable = true;

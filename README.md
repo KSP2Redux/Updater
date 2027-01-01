@@ -1,6 +1,23 @@
 # KSP2 Redux Updater
 This is the installer, updater and uninstaller application for KSP2 Redux.
 
+## Original game backup
+
+The first time a build offers an optional backup, the launcher asks **Keep a
+backup of the original game files?** Select either option to see how much free
+space the installation needs on each drive. A new profile starts with **Skip
+the backup** selected. The launcher remembers your choice for that profile
+when the installation succeeds. You can change it later in **Settings → Install Profile**.
+
+A backup lets the launcher restore the original game offline. If you skip it,
+some repairs and downgrades may need a clean copy of KSP2 from the same store.
+To set the preference in the CLI, use `redux-launcher-cli installs set Testing
+--keep-stock-backup on` or `off`, replacing `Testing` with the profile name.
+CLI installs use the profile setting without asking.
+
+Keep the launcher up to date even when installing an older game build.
+Launcher 0.6.5.3 cannot read the installation record created without a backup.
+
 ## macOS
 
 The launcher supports Apple Silicon Macs running macOS 14 or later. Download
@@ -40,6 +57,9 @@ Unity uses that Editor folder instead. The launcher leaves both folders in place
 and writes the same configuration, so the two stay in step. Commands that change that configuration, such
 as `installs add` or `settings set`, ask you to close the launcher window first, because the window
 would overwrite the change when it next saves.
+Commands such as `current`, `installs show` and `doctor --offline` can inspect profiles
+while the window is open. They leave configuration migrations and pending installation
+recovery to the launcher or a command with exclusive access.
 
 Install it with one line. Nothing needs administrator rights.
 
@@ -167,11 +187,16 @@ hosted beside the release's packs and holds its complete file lists. The entry p
 size and SHA-256 of that file. The launcher reads it only for the build being installed
 or repaired, and always rechecks the build against a fresh copy of the feed.
 
-The first Omni build raises a feed to schema 4. Launchers before 0.6.5.5 cannot read that
-schema and must be updated before they can list or install builds from the channel, older
-ones included. Do not publish an Omni build to a channel before that launcher is released.
+The first Omni build raises a feed to schema 4. Stable launcher 0.6.5.3 cannot read that
+schema and must be updated before it can list or install builds from the channel, older
+ones included. Release stable launcher 0.6.5.5 or newer before publishing an Omni build
+to either public channel.
 A new launcher still reads schema 3 feeds, where the file lists were inside the feed. The
 uploader moves those lists to each entry's own GitHub release the next time it publishes.
+Keep the referenced releases available for that migration. Update all writers of a
+shared internal feed before switching it to schema 4, even if its name ends in `.v3.json`.
+A version can have several legacy patch routes or one Omni entry. Retrying the same
+Omni release preserves its original date after the descriptor and destinations match.
 
 Before the first Omni build on a public channel, its feed must exist and every legacy
 patch in it must use hosted chunks. The uploader refuses to continue otherwise, and also

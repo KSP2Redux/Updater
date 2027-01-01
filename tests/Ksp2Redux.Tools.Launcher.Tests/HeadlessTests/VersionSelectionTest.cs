@@ -70,7 +70,26 @@ public class VersionSelectionTest
         VerifyInstalledVersion(expectedDisplay, expectedChannel, alreadySwitched);
     }
 
-    private static void ArrangePromotableBuild()
+    [AvaloniaTest]
+    [TestCase("0.2.7.0.101933", false)]
+    [TestCase("0.2.7.1.101965", false)]
+    [TestCase("0.2.7.2.102001", true)]
+    public void StablePromotionRespectsEarlyBuildNumbers(string publishedVersion, bool promote)
+    {
+        ArrangePromotableBuild("0.2.3.0.101965");
+        MockPublishedBuild(OtherChannel, null, publishedVersion, false);
+        var config = TestAppBuilder.ServiceProvider.GetRequiredService<ILauncherConfigService>().Config;
+        config.AutoSwitchedToStable = false;
+        var window = new MainWindow { DataContext = TestAppBuilder.ServiceProvider.GetRequiredService<MainWindowViewModel>() };
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+
+        var install = TestAppBuilder.ServiceProvider.GetRequiredService<IKsp2InstallService>();
+        Assert.That(install.ActiveEntry!.ReleaseChannel, Is.EqualTo(promote ? OtherChannel : DefaultChannel));
+        Assert.That(config.AutoSwitchedToStable, Is.EqualTo(promote));
+    }
+
+    private static void ArrangePromotableBuild(string version = "0.2.8.5.103184")
     {
         TestAppBuilder.OperatingSystemService.Setup(o => o.IsLinux()).Returns(false);
         TestHelpers.MockKsp2StockSteamInstall();
@@ -84,7 +103,7 @@ public class VersionSelectionTest
         TestAppBuilder.ModuleDefinitionService
             .Setup(m => m.ReadModule($@"{INSTALL_DIR}\KSP2_x64_Data\Managed\Assembly-CSharp.dll"))
             .Returns(() => TestHelpers.GenerateMockVersionID(
-                ("VERSION_TEXT", "0.2.8.5.103184"),
+                ("VERSION_TEXT", version),
                 ("CHANNEL_NAME", "beta"),
                 ("DEBUG_INFO", "ffc94930")).module);
     }

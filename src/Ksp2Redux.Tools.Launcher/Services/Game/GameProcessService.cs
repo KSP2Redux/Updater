@@ -20,6 +20,7 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
     private static readonly TimeSpan StartPollInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan ExitPollInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan KillTimeout = TimeSpan.FromSeconds(10);
+    internal Func<IReadOnlyList<(int Pid, bool UnderWine)>> FindMacPlayers { get; init; } = GameProcessFinder.FindOnMacOS;
 
     /// <inheritdoc />
     public void Start(ProcessStartInfo startInfo)
@@ -79,17 +80,8 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
     }
 
     /// <inheritdoc />
-    public async Task<bool> WaitForStartAsync(string installRoot, TimeSpan timeout, CancellationToken cancellationToken)
-    {
-        var waited = Stopwatch.StartNew();
-        while (!await Task.Run(() => IsRunning(installRoot), cancellationToken))
-        {
-            if (waited.Elapsed >= timeout)
-                return false;
-            await Task.Delay(StartPollInterval, cancellationToken);
-        }
-        return true;
-    }
+    public Task<bool> WaitForStartAsync(string installRoot, TimeSpan timeout, CancellationToken cancellationToken) =>
+        WaitForGameAsync(() => IsRunning(installRoot), timeout, cancellationToken);
 
     /// <summary>Wait for the native Mac player or its early exit, whichever happens first.</summary>
     /// <param name="games">The launcher's game process detector.</param>
@@ -127,30 +119,41 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
         }
     }
 
-    public async Task<bool> WaitForStartAsync(TimeSpan timeout, CancellationToken cancellationToken)
-    {
-        var waited = Stopwatch.StartNew();
-        // Called from the UI thread, and on macOS each check runs ps, which takes tens of milliseconds.
-        while (!await Task.Run(() => FindGame().Count > 0, cancellationToken))
-        {
-            if (waited.Elapsed >= timeout) return false;
-            await Task.Delay(StartPollInterval, cancellationToken);
-        }
-        return true;
-    }
+    public Task<bool> WaitForStartAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+        WaitForGameAsync(() => FindGame().Count > 0, timeout, cancellationToken);
 
-    public async Task WaitForExitAsync(CancellationToken cancellationToken)
+    public Task WaitForExitAsync(CancellationToken cancellationToken) =>
+        WaitForGameAsync(() => FindGame().Count > 0, null, cancellationToken);
+
+    private async Task<bool> WaitForGameAsync(Func<bool> isRunning, TimeSpan? startTimeout, CancellationToken cancellationToken)
     {
-        while (await Task.Run(() => FindGame().Count > 0, cancellationToken))
+        bool starting = startTimeout.HasValue;
+        var waited = starting ? Stopwatch.StartNew() : null;
+        int failures = 0;
+        while (true)
         {
-            await Task.Delay(ExitPollInterval, cancellationToken);
+            try
+            {
+                // Keep ps off the UI thread. Only a successful poll can confirm a start or exit.
+                if (await Task.Run(isRunning, cancellationToken) == starting)
+                    return true;
+                failures = 0;
+            }
+            catch (IOException failure) when (operatingSystem.IsMacOS() && failures < 2)
+            {
+                failures++;
+                log.Warn($"Could not check for KSP2 on macOS: {failure.Message}");
+            }
+            if (startTimeout is { } timeout && waited!.Elapsed >= timeout)
+                return false;
+            await Task.Delay(starting ? StartPollInterval : ExitPollInterval, cancellationToken);
         }
     }
 
     public async Task StopAsync()
     {
         var errors = operatingSystem.IsMacOS()
-            ? await StopMacGamesAsync(GameProcessFinder.FindOnMacOS(), wineRuntime, message => log.Warn(message), CancellationToken.None)
+            ? await StopMacGamesAsync(FindMacPlayers(), wineRuntime, message => log.Warn(message), CancellationToken.None)
             : await KillPlayersAsync(FindGame(), CancellationToken.None);
 
         if (errors.Count == 0) return;
@@ -225,7 +228,7 @@ public class GameProcessService(IOperatingSystemService operatingSystem, IWineRu
 
     private IReadOnlyList<int> FindGame(bool requireReliableInspection = false)
     {
-        if (operatingSystem.IsMacOS()) return GameProcessFinder.FindOnMacOS().Select(game => game.Pid).ToList();
+        if (operatingSystem.IsMacOS()) return FindMacPlayers().Select(game => game.Pid).ToList();
         if (operatingSystem.IsLinux()) return GameProcessFinder.FindUnderProton(fileSystem);
 
         var exeName = Ksp2Install.KSP2_EXE_NAME;

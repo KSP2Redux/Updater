@@ -595,7 +595,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         // Only the durable pending repair clears the missing pin. Reconciliation can then adopt a newly verified ZIP.
         if (repairMissingBackup)
             catalog = catalog with { Archive = null, BackupOmitted = true, ExistingBackup = null, RecoverySources = null };
-        bool omitBackup = !entry.KeepStockBackup;
+        bool omitBackup = !(target.ConfirmedStockBackup ?? entry.KeepStockBackup);
         string? archiveSource = stock?.SourceRoot;
         if (!omitBackup && catalog.Archive is null && archiveSource is null && catalog.ExistingBackup is null &&
             !Exists(ReleasedStockArchivePath(entry, catalog.Stock)))
@@ -666,7 +666,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             log(Loc.Message("Install.Apply.CheckingStagedRelease"));
             operation = operation with { Archive = archive };
             return ApplyPrepared(entry, catalog, operation, log, ct, verifiedCurrent, sourceVerified: verifyCopy,
-                freshStock: isInitialConversion && !legacyUpgrade && !repair && verifiedCurrent is not null);
+                freshStock: isInitialConversion && !legacyUpgrade && !repair && verifiedCurrent is not null,
+                confirmedStockBackup: target.ConfirmedStockBackup);
         }
         catch (OperationCanceledException failure)
         {
@@ -771,7 +772,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
 
     private FullSourceInstallationStatus ApplyPrepared(Ksp2InstallEntry entry, Catalog catalog, Operation operation,
         Action<LogMessage> log, CancellationToken ct, StockBaselineManifest? verifiedCurrent = null, bool sourceVerified = false,
-        bool freshStock = false)
+        bool freshStock = false, bool? confirmedStockBackup = null)
     {
         InstallTransactionPlan plan = BuildPlan(entry, catalog, operation);
         using var pins = plan.UsesDirectPublication ? _engine.SelectPublicationPins(plan) : null;
@@ -810,7 +811,7 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         Operation ready = operation;
         operation = operation with { Phase = "terminal", Result = result };
         Write(OperationPath(entry, operation.TransactionId), operation, "operation-result", ready);
-        Catalog published = Publish(entry, catalog, operation, result);
+        Catalog published = Publish(entry, catalog, operation, result, confirmedStockBackup);
         log(Loc.Message(CanRetirePayloads ? "Install.Cleanup.CheckingTemporaryFiles" : "Install.Apply.GenerationSaved"));
         using var retirementTiming = RecipePerformance.Measure("install-postcommit-total");
         if (CanRetirePayloads)
@@ -1033,7 +1034,8 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             throw Loc.Message("Install.Error.MacStorageGroup").ToException(message => new InvalidDataException(message));
     }
 
-    private Catalog Publish(Ksp2InstallEntry entry, Catalog catalog, Operation operation, InstallTransactionResult result)
+    private Catalog Publish(Ksp2InstallEntry entry, Catalog catalog, Operation operation, InstallTransactionResult result,
+        bool? confirmedStockBackup = null)
     {
         byte[] ownership = catalog.Ownership;
         FullSourceReleaseIdentity? release = catalog.Release;
@@ -1075,11 +1077,11 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
         // The head still holds the earlier build's bytes when its pending operation was rolled back here.
         Write(HeadPath(entry), published, "catalog-ownership", catalog.LegacyStored ?? catalog);
         published = FinishBackupRemoval(entry, published);
-        ProjectIdentity(entry, published);
+        ProjectIdentity(entry, published, result == InstallTransactionResult.Committed ? confirmedStockBackup : null);
         return published;
     }
 
-    private void ProjectIdentity(Ksp2InstallEntry entry, Catalog catalog)
+    private void ProjectIdentity(Ksp2InstallEntry entry, Catalog catalog, bool? confirmedStockBackup = null)
     {
         Ksp2InstallEntry? configured = _configuration.Config.Ksp2Installs.SingleOrDefault(candidate => candidate.Id == entry.Id);
         if (configured is null || !string.Equals(configured.ExePath, entry.ExePath,
@@ -1100,13 +1102,19 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
                 BuildNumber = components[4], Channel = release.Channel
             };
         }
-        if ((configured.LastInstalledVersion?.Equals(version) == true && configured.LastInstalledVersion.Channel == version!.Channel) ||
-            (version is null && configured.LastInstalledVersion is null))
+        if (confirmedStockBackup is null &&
+            ((configured.LastInstalledVersion?.Equals(version) == true && configured.LastInstalledVersion.Channel == version!.Channel) ||
+             (version is null && configured.LastInstalledVersion is null)))
             return;
         // Configuration is a UI projection. Its save can fail without revoking the durable catalog result.
         Boundary("identity-projection", () =>
         {
             configured.LastInstalledVersion = version;
+            if (confirmedStockBackup is { } keep)
+            {
+                configured.KeepStockBackup = keep;
+                configured.StockBackupChoiceMade = true;
+            }
             if (catalog.Release is { } identity)
                 configured.ReleaseChannel = identity.Channel;
             _configuration.Save();
@@ -1392,9 +1400,10 @@ public partial class FullSourceInstallationService : IFullSourceInstallationServ
             new IOException(message, cause) { Data = { [RECOVERY_GUIDANCE] = true } });
 
     internal ManagedInstallBudget PreflightManagedInstall(Guid id, string expectedRoot, FullSourceReleaseIdentity? expectedRelease,
-        StockBaselineManifest target, bool repair, CancellationToken ct)
+        StockBaselineManifest target, bool repair, CancellationToken ct, bool? confirmedStockBackup = null)
     {
         Ksp2InstallEntry entry = Entry(id, expectedRoot);
+        entry.KeepStockBackup = confirmedStockBackup ?? entry.KeepStockBackup;
         using var lease = Lock(entry);
         Catalog catalog = ReadPublished(entry);
         if (catalog.Release != expectedRelease)

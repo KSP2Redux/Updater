@@ -1590,6 +1590,39 @@ public partial class FullSourcePreparationServiceTest
         fixture.Steam.VerifyNoOtherCalls();
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task FirstInstallUsesTheChosenPolicyWhenMissingStockRequiresAnotherSource(bool keep)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = !keep;
+        fixture.Entry.FullSourceRetainedUnownedFiles.Add(BUNDLE);
+        Put(fixture.Fs, fixture.Install, BUNDLE, Encoding.UTF8.GetBytes("user-owned replacement"));
+        var baseline = fixture.Patch.FullSource!.Baselines[0] with { SteamDepots = [new FullSourceSteamDepot(954851, 123456)] };
+        fixture.Patch = fixture.Patch with { FullSource = fixture.Patch.FullSource with { Baselines = [baseline] } };
+        fixture.Steam.Setup(service => service.DownloadDepotsAsync(954850, It.IsAny<IReadOnlyList<SteamDepot>>(),
+                It.IsAny<string>(), It.IsAny<IProgress<SteamDownloadProgress>>(), It.IsAny<CancellationToken>()))
+            .Returns((uint _, IReadOnlyList<SteamDepot> _, string root, IProgress<SteamDownloadProgress> _, CancellationToken _) =>
+            {
+                CopyTree(fixture.Fs, fixture.StockRoot, root, fixture.Stock);
+                return Task.CompletedTask;
+            });
+        var plan = await SelectedPlan(fixture);
+        plan.ConfirmConversionAsync = _ => Task.FromResult<bool?>(keep);
+
+        var preparing = fixture.Preparation.FetchSelectedPlanAsync(plan, fixture.Entry.Id, false, null, CancellationToken.None);
+        if (keep)
+            await preparing;
+        else
+        {
+            var failure = await Assert.ThrowsAsync<InvalidDataException>(async () => await preparing);
+            Assert.That(failure.Data["MissingStockSource"], Is.EqualTo(fixture.Entry.Id));
+        }
+        fixture.Steam.Verify(service => service.DownloadDepotsAsync(954850, It.IsAny<IReadOnlyList<SteamDepot>>(),
+            It.IsAny<string>(), It.IsAny<IProgress<SteamDownloadProgress>>(), It.IsAny<CancellationToken>()), keep ? Times.Once() : Times.Never());
+        Assert.That(fixture.Entry.KeepStockBackup, Is.EqualTo(!keep));
+    }
+
     /// <summary>
     /// Resume a complete stock backup source when the installation retains a user-owned replacement.
     /// </summary>
@@ -1730,13 +1763,17 @@ public partial class FullSourcePreparationServiceTest
         next.ConfirmConversionAsync = estimate =>
         {
             minimum = estimate.InstallBytes;
-            return Task.FromResult(false);
+            return Task.FromResult<bool?>(null);
         };
         await Assert.CatchAsync<OperationCanceledException>(() => Run(next));
         Assert.That(minimum, Is.Positive);
         fixture.Entry.KeepStockBackup = true;
         fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(minimum + 8192);
-        next.ConfirmConversionAsync = estimate => Task.FromResult(estimate.InstallBytes == minimum);
+        next.ConfirmConversionAsync = estimate =>
+        {
+            Assert.That(estimate.InstallBytes == minimum, Is.EqualTo(originalRoot));
+            return Task.FromResult<bool?>(true);
+        };
         if (!originalRoot)
         {
             await Assert.ThrowsAsync<InsufficientDiskSpaceException>(() => Run(next));
@@ -1793,13 +1830,17 @@ public partial class FullSourcePreparationServiceTest
         next.ConfirmConversionAsync = estimate =>
         {
             minimum = estimate.InstallBytes;
-            return Task.FromResult(false);
+            return Task.FromResult<bool?>(null);
         };
         await Assert.CatchAsync<OperationCanceledException>(() => Run(next));
         Assert.That(minimum, Is.Positive);
         fixture.Entry.KeepStockBackup = true;
         fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(minimum + 8192);
-        next.ConfirmConversionAsync = estimate => Task.FromResult(estimate.InstallBytes == minimum);
+        next.ConfirmConversionAsync = estimate =>
+        {
+            Assert.That(estimate.InstallBytes == minimum, Is.EqualTo(matchingStore));
+            return Task.FromResult<bool?>(true);
+        };
         if (!matchingStore)
         {
             await Assert.ThrowsAsync<InsufficientDiskSpaceException>(() => Run(next));
@@ -1832,7 +1873,7 @@ public partial class FullSourcePreparationServiceTest
         {
             shown = estimate.InstallBytes;
             fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(shown);
-            return Task.FromResult(true);
+            return Task.FromResult<bool?>(true);
         };
 
         await installer.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);

@@ -287,7 +287,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         _messageBoxService = messageBoxService;
         _environmentProvider = environmentProvider;
         _log = log;
-        _launcherConfigService.ConfigSaved += () => Dispatcher.UIThread.Post(SyncDownloadSettings);
+        _launcherConfigService.ConfigSaved += () => Dispatcher.UIThread.Post(SyncSavedSettings);
 
         _ksp2InstallService.InstallsChanged += (_, _) => RebuildInstalls();
         _ksp2InstallService.ActiveInstallChanged += (_, _) =>
@@ -352,7 +352,7 @@ public partial class SettingsTabViewModel : ViewModelBase
         }
     }
 
-    private void SyncDownloadSettings()
+    private void SyncSavedSettings()
     {
         _suppressSettingsSave = true;
         try
@@ -360,6 +360,10 @@ public partial class SettingsTabViewModel : ViewModelBase
             PatchDownloadSource = _launcherConfigService.Config.PatchDownloadSource;
             MaxConcurrentChunkDownloads = _launcherConfigService.Config.MaxConcurrentChunkDownloads;
             ParallaxMotion = _launcherConfigService.Config.ParallaxMotion;
+            foreach (var row in Installs)
+            {
+                row.RefreshStockBackup();
+            }
         }
         finally
         {

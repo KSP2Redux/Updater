@@ -182,6 +182,7 @@ public partial class FullSourceInstallationService
             try
             {
                 StockArchive.CreateDirectory(_fs, snapshot);
+                _log.Info($"Saving a rollback copy of '{root}' in '{snapshot}'.");
                 foreach (string directory in contract.Directories)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -210,6 +211,7 @@ public partial class FullSourceInstallationService
                     failure.Data[RECOVERY_GUIDANCE] = true;
                     throw failure;
                 }
+                log(Loc.Message("Install.LegacySnapshotVerified", snapshot));
                 return contract;
             }
             catch

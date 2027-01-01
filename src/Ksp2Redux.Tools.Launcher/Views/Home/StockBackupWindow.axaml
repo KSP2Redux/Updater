@@ -1,0 +1,58 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="using:Ksp2Redux.Tools.Launcher.Localization"
+        x:Class="Ksp2Redux.Tools.Launcher.Views.Home.StockBackupWindow"
+        Title="{loc:T Install.StockBackup.Title}"
+        Width="540" SizeToContent="Height" MaxHeight="600" CanResize="False"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        Background="{StaticResource SurfacePanelBrush}" Foreground="{StaticResource TextPrimaryBrush}"
+        FontFamily="{DynamicResource JetBrainsMonoRegular}">
+    <Window.Styles>
+        <Style Selector="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style Selector="TextBlock.label">
+            <Setter Property="FontFamily" Value="{DynamicResource JetBrainsMonoBold}" />
+        </Style>
+        <Style Selector="TextBlock.description">
+            <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="RadioButton">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="10,6" />
+        </Style>
+    </Window.Styles>
+    <DockPanel Margin="26,22">
+        <StackPanel DockPanel.Dock="Bottom" Spacing="16" Margin="0,16,0,0">
+            <Border Padding="14,12" CornerRadius="{StaticResource RadiusMedium}" Background="{StaticResource InputSurfaceBrush}">
+                <TextBlock Name="SpaceEstimate" FontSize="13" AutomationProperties.LiveSetting="Polite" />
+            </Border>
+            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+                <Button Name="CancelButton" Click="Cancel" IsCancel="True" Background="Transparent" Padding="16,8"
+                        CornerRadius="{StaticResource RadiusMedium}" Content="{loc:T Common.Cancel}" />
+                <Button Name="ContinueButton" Click="Continue" IsDefault="True" Classes="tonal" Padding="16,8"
+                        Content="{loc:T Common.Continue}" />
+            </StackPanel>
+        </StackPanel>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="10">
+                <TextBlock Classes="label" FontSize="18" Text="{loc:T Install.StockBackup.Title}" />
+                <TextBlock Classes="description" Margin="0,0,0,6" Text="{loc:T Install.StockBackup.Message}" />
+                <RadioButton Name="SkipBackup" GroupName="Backup" AutomationProperties.Name="{loc:T Install.StockBackup.Skip}">
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="label" Text="{loc:T Install.StockBackup.Skip}" />
+                        <TextBlock Classes="description" Text="{loc:T Install.StockBackup.SkipDescription}" />
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton Name="KeepBackup" GroupName="Backup" AutomationProperties.Name="{loc:T Install.StockBackup.Keep}">
+                    <StackPanel Spacing="4">
+                        <TextBlock Classes="label" Text="{loc:T Install.StockBackup.Keep}" />
+                        <TextBlock Classes="description" Text="{loc:T Install.StockBackup.KeepDescription}" />
+                    </StackPanel>
+                </RadioButton>
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

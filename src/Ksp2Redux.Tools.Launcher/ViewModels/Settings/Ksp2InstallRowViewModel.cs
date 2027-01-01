@@ -20,6 +20,8 @@ public partial class Ksp2InstallRowViewModel : ViewModelBase
     [ObservableProperty]
     public partial bool KeepStockBackup { get; set; }
 
+    internal void RefreshStockBackup() => KeepStockBackup = _entry.KeepStockBackup;
+
     partial void OnKeepStockBackupChanged(bool value)
     {
         if (_entry.KeepStockBackup == value) return;

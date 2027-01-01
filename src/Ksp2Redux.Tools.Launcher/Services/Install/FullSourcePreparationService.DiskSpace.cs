@@ -58,7 +58,7 @@ public partial class FullSourcePreparationService
     // can show a cold-cache estimate using only the release descriptor, before fetching its recipe.
     private InstallPlan.OmniConversion EstimateConversionSpace(Guid id, FullSourceReleaseDescriptor descriptor,
         StockBaselineManifest? prepatch, CancellationToken ct, ReleaseRecipeManifest? recipe = null,
-        long restoreGrowth = 0, long legacyZipBytes = 0, long rollbackBytes = 0, bool cached = false)
+        long restoreGrowth = 0, long legacyZipBytes = 0, long rollbackBytes = 0, bool cached = false, bool offerChoice = false)
     {
         var entry = Entry(id);
         string install = InstallRoot(entry);
@@ -69,7 +69,7 @@ public partial class FullSourcePreparationService
         var target = StockBaselineManifest.FromJson(descriptor.TargetManifest);
         // A profile can move while its old archive stays beside the previous game.
         // Count a backup until we can match its root and stock contract.
-        long archive = entry.KeepStockBackup
+        long archive = entry.KeepStockBackup || offerChoice
             ? EstimateBackupGrowth(install, storage, baselines, legacyZipBytes > 0, ct) : 0;
         long transaction = baselines.Min(source => EstimateTransaction(install, storage, source, target, source));
         long packs = prepatch is null ? baselines.Min(RequiredPackBytes) : RequiredPackBytes(prepatch);
@@ -84,11 +84,16 @@ public partial class FullSourcePreparationService
             cacheBytes = checked(working + cachedStage + packs + PREPARATION_RESERVE_BYTES);
         }
         // Extraction can reclaim the overlay immediately, but the ZIP remains until extraction succeeds.
-        long peak = shared ? checked(working + EstimateSharedPeak(stages, install, target.TotalBytes, archive, packs, transaction))
-            : EstimateGamePeak(target.TotalBytes, archive, transaction, stageOnGameDrive);
-        long afterRestore = checked(restoreGrowth - legacyZipBytes + peak);
-        long required = checked(rollbackBytes + Math.Max(0, Math.Max(restoreGrowth, afterRestore)));
-        return new InstallPlan.OmniConversion(required, cacheBytes, entry.KeepStockBackup);
+        long sharedPeak = shared ? checked(working + EstimateSharedPeak(stages, install, target.TotalBytes, 0, packs, transaction)) : 0;
+        return new InstallPlan.OmniConversion(Required(0), Required(archive), cacheBytes, entry.KeepStockBackup);
+
+        long Required(long backupBytes)
+        {
+            long peak = shared ? checked(sharedPeak + backupBytes)
+                : EstimateGamePeak(target.TotalBytes, backupBytes, transaction, stageOnGameDrive);
+            long afterRestore = checked(restoreGrowth - legacyZipBytes + peak);
+            return checked(rollbackBytes + Math.Max(0, Math.Max(restoreGrowth, afterRestore)));
+        }
 
         long RequiredPackBytes(StockBaselineManifest source) => recipe is null ? descriptor.DownloadBytes
             : EstimatePackCacheGrowth(ReleaseRecipePipeline.GetRequiredPackIndices(recipe, source).Select(index => recipe.Packs[index]), ct);
@@ -205,7 +210,8 @@ public partial class FullSourcePreparationService
 
         string install = InstallRoot(Entry(id));
         string storage = At(_fs.Path.GetDirectoryName(install)!, $".redux-fullsource-{id:N}");
-        bool createArchive = Entry(id).KeepStockBackup && stock is { ExistingArchive: null } && !HasReusableBackup(install, storage, stock, ct);
+        bool createArchive = stock is { ExistingArchive: null } && (stock.ConfirmedStockBackup ?? Entry(id).KeepStockBackup) &&
+            !HasReusableBackup(install, storage, stock, ct);
         var newBackup = createArchive ? stock!.Stock : installed?.NewBackup;
         long archive = newBackup is null ? 0 : EstimateArchiveSpace(newBackup);
         var filePaths = target.Files.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);

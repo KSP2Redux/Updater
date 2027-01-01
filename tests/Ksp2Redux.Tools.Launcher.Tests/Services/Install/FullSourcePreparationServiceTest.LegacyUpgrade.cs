@@ -90,6 +90,126 @@ public partial class FullSourcePreparationServiceTest
         }
     }
 
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task FirstInstallRemembersTheChosenBackupAcrossUpdatesAndReinstall(bool legacy, bool keep)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = !keep;
+        using var services = (ServiceProvider)Services(fixture);
+        if (legacy)
+        {
+            PutLegacyBackup(fixture);
+            Mock.Get(services.GetRequiredService<ICacheRestore>()).Setup(cache => cache.Restore(false, true))
+                .Callback(() => fixture.Fs.File.Delete(BackupPath(fixture)));
+        }
+        var installer = services.GetRequiredService<IInstallPlanService>();
+        var plan = await SelectedPlan(fixture);
+        string? saved = null;
+        fixture.Configuration.Setup(config => config.Save()).Callback(() => saved = JsonSerializer.Serialize(fixture.Entry));
+        int prompts = 0;
+        plan.ConfirmConversionAsync = estimate =>
+        {
+            prompts++;
+            Assert.That(estimate.KeepStockBackup, Is.EqualTo(!keep));
+            return Task.FromResult<bool?>(keep);
+        };
+
+        Task Run() => installer.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+        await Run();
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.EqualTo(keep));
+        Assert.That(fixture.Entry.KeepStockBackup, Is.EqualTo(keep));
+        var restored = JsonSerializer.Deserialize<Ksp2InstallEntry>(saved!)!;
+        Assert.That(restored.KeepStockBackup, Is.EqualTo(keep));
+        Assert.That(restored.StockBackupChoiceMade, Is.True);
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+        await Run();
+        Assert.That(prompts, Is.EqualTo(1));
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.EqualTo(keep));
+
+        // An uninstall clears the managed release. A new install on this profile
+        // must still honor the choice, even when the player skipped the backup.
+        fixture.Entry.StockSourceFolder = fixture.StockRoot;
+        await fixture.Coordinator().UninstallToStockAsync(fixture.Entry.Id, _ => { }, CancellationToken.None, fixture.Install);
+        Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
+        await Run();
+        Assert.That(prompts, Is.EqualTo(1));
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.EqualTo(keep));
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+    }
+
+    [TestCase("moved")]
+    [TestCase("removed")]
+    [TestCase("preference")]
+    [TestCase("cancelled")]
+    public async Task BackupChoiceCannotFollowAChangedProfileOrCancelledInstall(string change)
+    {
+        var fixture = Create();
+        PutLegacyBackup(fixture);
+        string hash = BackupHash(fixture);
+        using var cancellation = new CancellationTokenSource();
+        using var services = (ServiceProvider)Services(fixture);
+        var plan = await SelectedPlan(fixture);
+        plan.ConfirmConversionAsync = estimate =>
+        {
+            switch (change)
+            {
+                case "moved": fixture.Entry.ExePath = At(fixture.Fs, fixture.Root, "other/KSP2_x64.exe"); break;
+                case "removed": fixture.Config.Ksp2Installs.Remove(fixture.Entry); break;
+                case "preference": fixture.Entry.KeepStockBackup = !estimate.KeepStockBackup; break;
+                case "cancelled": cancellation.Cancel(); break;
+            }
+            return Task.FromResult<bool?>(!estimate.KeepStockBackup);
+        };
+
+        await Assert.CatchAsync<OperationCanceledException>(() => services.GetRequiredService<IInstallPlanService>()
+            .ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, cancellation.Token));
+        Assert.That(BackupHash(fixture), Is.EqualTo(hash));
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
+        AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task LegacyUpgradeChecksTheSelectedSpaceBeforeRemovingTheOldGame(bool keep)
+    {
+        var fixture = Create();
+        fixture.Entry.KeepStockBackup = !keep;
+        PutLegacyBackup(fixture);
+        string hash = BackupHash(fixture);
+        using var services = (ServiceProvider)Services(fixture);
+        var restore = Mock.Get(services.GetRequiredService<ICacheRestore>());
+        restore.Setup(cache => cache.Restore(false, true)).Callback(() => fixture.Fs.File.Delete(BackupPath(fixture)));
+        var installer = services.GetRequiredService<IInstallPlanService>();
+        var plan = await SelectedPlan(fixture);
+        Task Run() => installer.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { }, (_, _) => { }, CancellationToken.None);
+
+        // The game only fits without a new ZIP. Both options must still be reachable.
+        plan.ConfirmConversionAsync = estimate =>
+        {
+            Assert.That(estimate.WithBackupBytes, Is.GreaterThan(estimate.WithoutBackupBytes));
+            fixture.Space.Setup(space => space.GetAvailableFreeSpace(It.IsAny<string>())).Returns(estimate.WithBackupBytes - 1);
+            return Task.FromResult<bool?>(null);
+        };
+        await Assert.CatchAsync<OperationCanceledException>(Run);
+        plan.ConfirmConversionAsync = _ => Task.FromResult<bool?>(keep);
+        if (keep)
+        {
+            await Assert.ThrowsAsync<InsufficientDiskSpaceException>(Run);
+            restore.Verify(cache => cache.Restore(false, true), Times.Never);
+            Assert.That(BackupHash(fixture), Is.EqualTo(hash));
+            Assert.That(fixture.Entry.KeepStockBackup, Is.False);
+            Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
+            return;
+        }
+
+        await Run();
+        Assert.That(fixture.Fs.File.Exists(BackupPath(fixture)), Is.False);
+        AssertTree(fixture.Fs, fixture.Install, fixture.Target);
+    }
+
     [TestCase(true, false, false)]
     [TestCase(true, true, true)]
     [TestCase(false, false, true)]
@@ -113,7 +233,7 @@ public partial class FullSourcePreparationServiceTest
         plan.ConfirmConversionAsync = conversion =>
         {
             prompts.Add(conversion);
-            return Task.FromResult(false);
+            return Task.FromResult<bool?>(null);
         };
         var installer = services.GetRequiredService<IInstallPlanService>();
         Assert.That(async () => await installer.ApplyToFolder(plan, fixture.Install, _ => { }, (_, _) => { },
@@ -123,6 +243,8 @@ public partial class FullSourcePreparationServiceTest
         Assert.That(prompts[0].KeepStockBackup, Is.EqualTo(keepBackup));
         Assert.That(prompts[0].InstallBytes, Is.Positive);
         Assert.That(prompts[0].CacheBytes > 0, Is.EqualTo(separateCache));
+        Assert.That(fixture.Entry.KeepStockBackup, Is.EqualTo(keepBackup));
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
         Assert.That(Reads(), Is.EqualTo(readsBefore), "Declining must not require a stock scan.");
         Assert.That(fixture.Requests.Select(request => new Uri(request.Url).Segments.Last()),
             Is.EqualTo(legacy ? new[] { "release.json" } : Array.Empty<string>()));
@@ -167,6 +289,7 @@ public partial class FullSourcePreparationServiceTest
         int oneScan = 0;
         int prepared = 0;
         int beforeTransaction = 0;
+        var messages = new List<string>();
         var phases = new ConcurrentQueue<InstallPhaseProgress>();
         using var clock = new InstallProgressClock(_ => { }, phases.Enqueue);
         using var context = clock.Enter();
@@ -177,6 +300,9 @@ public partial class FullSourcePreparationServiceTest
         });
         Task Upgrade() => coordinator.UpgradeLegacyAsync(fixture.Entry.Id, () =>
         {
+            string snapshot = fixture.Fs.Directory.GetDirectories(fixture.Root, ".redux-rollback-*").Single();
+            Assert.That(messages.Any(line => line.Contains(snapshot, StringComparison.Ordinal)), Is.True,
+                "The verified copy must be discoverable before the old game is removed.");
             var completed = phases.Where(p => p.Total > 0 && p.Completed == p.Total).ToArray();
             int check = Array.FindIndex(completed, p => p.Caption.StartsWith("Checking files for rollback", StringComparison.Ordinal));
             int copy = Array.FindIndex(completed, p => p.Caption.StartsWith("Copying files for rollback", StringComparison.Ordinal));
@@ -195,7 +321,7 @@ public partial class FullSourcePreparationServiceTest
             if (changedAfterPreparation)
                 fixture.Fs.File.WriteAllBytes(path, new byte[fixture.Fs.FileInfo.New(path).Length]);
             return result;
-        }, _ => { }, CancellationToken.None, fixture.Install);
+        }, messages.Add, CancellationToken.None, fixture.Install);
 
         if (changedAfterPreparation)
         {
@@ -680,6 +806,12 @@ public partial class FullSourcePreparationServiceTest
             ? fixture.Response(url, offset) : throw new InvalidDataException("Release pack unavailable.");
         var log = new List<string>();
         var plan = await SelectedPlan(fixture);
+        int prompts = 0;
+        plan.ConfirmConversionAsync = _ =>
+        {
+            prompts++;
+            return Task.FromResult<bool?>(false);
+        };
         Task Apply() => services.GetRequiredService<IInstallPlanService>().ApplyToFolder(
             plan, fixture.Install, message => log.Add(message.English), (_, _) => { }, (_, _) => { }, CancellationToken.None);
 
@@ -690,9 +822,14 @@ public partial class FullSourcePreparationServiceTest
         AssertTree(fixture.Fs, fixture.Install, fixture.Stock);
         Assert.That(fixture.Coordinator().HasCatalog(fixture.Install), Is.False);
 
+        Assert.That(fixture.Entry.KeepStockBackup, Is.True);
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.False);
         fixture.ResponseOverride = null;
         corruptOnUninstall = false;
         await Apply();
+        Assert.That(prompts, Is.EqualTo(2));
+        Assert.That(fixture.Entry.KeepStockBackup, Is.False);
+        Assert.That(fixture.Entry.StockBackupChoiceMade, Is.True);
         AssertTree(fixture.Fs, fixture.Install, fixture.Target);
         Assert.That(fixture.Requests.Count(request => request.Url.EndsWith("/release.json", StringComparison.Ordinal)),
             Is.EqualTo(corruptCachedMarker ? 2 : 1));
